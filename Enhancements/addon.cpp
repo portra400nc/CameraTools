@@ -10,6 +10,7 @@
 #include "core/png.h"
 #include "core/scene_files.h"
 #include "core/shaders.h"
+#include "core/sky.h"
 #include "core/trace_files.h"
 #include "gpu.h"
 #include "scene_gpu.h"
@@ -198,6 +199,13 @@ namespace enhancements
         };
         TraceScene trace_scene;
         TraceState trace_logged = TraceState::none; // the state the log last said
+        // The physical sky: the live view's, from the pushed camera, and the traced scene's, from the light it was captured
+        // with, each built on a thread of its own, and what each was last asked for. The live view's waits for the first
+        // camera push with a sun, which CameraTools sends once its free camera has been on.
+        SkyBuilder live_sky_builder, traced_sky_builder;
+        std::optional<SkyRequest> live_sky_asked, traced_sky_asked;
+        std::shared_ptr<const SkyResult> live_sky;
+        bool ambient_physical_said = false;     // the log said the ambient pass took the physical sky's color
 
         // An ENHANCEMENTS_SCENE_TRACE capture's triangles as the writer thread writes its faces.
         struct TraceBuild
@@ -279,6 +287,10 @@ namespace enhancements
         std::chrono::steady_clock::time_point last_present;
         float frame_seconds = 0;
         float dof_focus = 0;
+        // The auto exposure's stops ReShade.log last named, and when; it names them again once they move half a stop, at
+        // most every 5 seconds.
+        std::optional<float> logged_exposure;
+        std::chrono::steady_clock::time_point logged_exposure_at;
         float flare_visibility = 0;
 
         // The depth of field's display place. Its bloom step leaves dof_display for the back buffer, which runs it within the
@@ -794,9 +806,86 @@ namespace enhancements
             // A shot's traced lights, in the scene's frame; none outside a shot.
             const GatherLights lights = gathered && shot_frame ? gather_lights(shot_lights, trace_scene.reference) : GatherLights {};
             const ReflectConstants reflect = gathered ? reflect_constants(settings.reflect) : ReflectConstants {};
-            trace_frame = trace_gpu.preview(trace_key(trace_gpu.generation(), map.render, camera, toward, settings.trace, gathered, lights, reflect), settings.trace,
+            trace_frame = trace_gpu.preview(trace_key(trace_gpu.generation(), map.render, camera, toward, settings.trace, gathered, lights, reflect,
+                trace_gpu.sky_version()), settings.trace,
                 *constants, settings.gather, gathered, lights, reflect);
             trace_traced = trace_frame->traced;
+        }
+
+        // At present: asks for the physical skies this frame wants, and puts a traced scene's up once it is built for the
+        // light the scene has now. With the physical sky off, puts the scene's own sky map back.
+        void tick_sky()
+        {
+            if (!settings.sky.enabled)
+            {
+                if (trace_gpu.sky_version() != 0 && trace_gpu.light() && trace_gpu.set_sky(trace_gpu.light()->sky, 0))
+                    log(reshade::log::level::info, "the traced scene's sky is its own again.");
+                live_sky.reset();
+                return;
+            }
+            const Vec3f tint = night_tint(camera.toward_sky_sun[1]);
+            SkyRequest live;
+            live.toward_light = { camera.toward_sun[0], camera.toward_sun[1], camera.toward_sun[2] };
+            live.shade = { camera.sun_color[0], camera.sun_color[1], camera.sun_color[2] };
+            live.haze = settings.sky.haze;
+            live.tint = tint;
+            if (live.toward_light != Vec3f {} && (!live_sky_asked || sky_request_differs(*live_sky_asked, live)))
+            {
+                live_sky_builder.request(live);
+                live_sky_asked = live;
+            }
+            const uint64_t had = live_sky ? live_sky->version : 0;
+            live_sky = live_sky_builder.latest();
+            if (live_sky && had == 0)
+            {
+                const Vec3f &h = live_sky->horizon, up = sky_irradiance(live_sky->map, { 0, 1, 0 });
+                char text[220];
+                std::snprintf(text, sizeof text, "the live view's sky is the physical one: haze %.2f, its light on a floor (%.3f, %.3f, %.3f), its horizon (%.3f, %.3f, %.3f).",
+                    live_sky->request.haze, up[0], up[1], up[2], h[0], h[1], h[2]);
+                log(reshade::log::level::info, text);
+            }
+            // Without a sun's direction or light, the physical sky would be black: the scene keeps its own.
+            const SceneLight *light = trace_gpu.light();
+            if (!light || light->sun.shade == Vec3 {} || light->sun.color == Vec3 {})
+                return;
+            SkyRequest traced = live;
+            traced.toward_light = light->sun.shade;
+            traced.shade = light->sun.color;
+            if (!traced_sky_asked || sky_request_differs(*traced_sky_asked, traced))
+            {
+                traced_sky_builder.request(traced);
+                traced_sky_asked = traced;
+            }
+            const std::shared_ptr<const SkyResult> built = traced_sky_builder.latest();
+            if (built && built->version != trace_gpu.sky_version() && !sky_request_differs(built->request, *traced_sky_asked)
+                && trace_gpu.set_sky(built->map, built->version))
+            {
+                const Vec3f &h = built->horizon;
+                char text[200];
+                std::snprintf(text, sizeof text, "the traced scene's sky is the physical one, version %llu: haze %.2f, its horizon (%.3f, %.3f, %.3f).",
+                    static_cast<unsigned long long>(built->version), built->request.haze, h[0], h[1], h[2]);
+                log(reshade::log::level::info, text);
+            }
+        }
+
+        // The live view's physical sky map, while the physical sky is on and one is built.
+        const SkyMap *live_physical_sky() { return settings.sky.enabled && live_sky ? &live_sky->map : nullptr; }
+
+        // The camera the haze and the light shafts read: with the physical sky, its sky color is the physical horizon's at
+        // the pushed sky color's luminance.
+        Camera sky_camera()
+        {
+            Camera c = camera;
+            const SkyMap *physical = live_physical_sky();
+            if (!physical)
+                return c;
+            const auto luma = [](const float *v) { return 0.2126f * v[0] + 0.7152f * v[1] + 0.0722f * v[2]; };
+            const Vec3f &h = live_sky->horizon;
+            const float from = luma(h.data()), to = luma(camera.sky_color);
+            if (from > 1e-9f)
+                for (int k = 0; k < 3; k++)
+                    c.sky_color[k] = h[size_t(k)] * to / from;
+            return c;
         }
 
         // What a save holds besides the frame's images, as the trace pass has it now; TraceGpu::copy_for_save adds the
@@ -927,7 +1016,12 @@ namespace enhancements
                     switch (d.pass)  // exhaustive: a new PassId warns here until it has a run function
                     {
                     case PassId::ambient:
-                        call = gpu.run_ambient(map, settings.ambient, camera, settings.flip);
+                        call = gpu.run_ambient(map, settings.ambient, camera, settings.flip, live_physical_sky());
+                        if (call && live_physical_sky() && !ambient_physical_said)
+                        {
+                            log(reshade::log::level::info, "the ambient pass takes its light's color from the physical sky.");
+                            ambient_physical_said = true;
+                        }
                         break;
                     case PassId::sun_shadows:
                         call = gpu.run_sun_shadows(map, settings.sun_shadows, camera, sun_parse.constants, settings.flip);
@@ -939,7 +1033,7 @@ namespace enhancements
                         call = gpu.run_wetness(map, settings.wetness, wetness_amount(settings.wetness, camera), camera, settings.flip);
                         break;
                     case PassId::atmosphere:
-                        call = gpu.run_atmosphere(map, settings.atmosphere, camera, settings.flip);
+                        call = gpu.run_atmosphere(map, settings.atmosphere, sky_camera(), settings.flip);
                         break;
                     case PassId::traced_lights:
                         // Nothing to add before the trace has a sample at every pixel.
@@ -950,11 +1044,11 @@ namespace enhancements
                         call = gpu.run_character_light(map, character_light_constants(settings.character_light, camera), camera, settings.flip);
                         break;
                     case PassId::light_shafts:
-                        call = gpu.run_light_shafts(map, settings.light_shafts, camera, sun_parse.constants, settings.flip,
+                        call = gpu.run_light_shafts(map, settings.light_shafts, sky_camera(), sun_parse.constants, settings.flip,
                             report.view == View::light_shafts);
                         break;
                     case PassId::tonemap:
-                        call = gpu.run_tonemap(map, settings.tonemap, grade.copied, grade.bloom);
+                        call = gpu.run_tonemap(map, settings.tonemap, grade.copied, grade.bloom, frame_seconds, frames);
                         break;
                     case PassId::depth_of_field:
                         switch (dof_at_bloom(settings.depth_of_field.place, accumulate.mode))
@@ -2217,6 +2311,15 @@ namespace enhancements
                     dof_focus = *focus;
                 if (const std::optional<float> visibility = gpu.read_flare_visibility())
                     flare_visibility = *visibility;
+                if (const std::optional<float> stops = gpu.read_auto_exposure())
+                    if (!logged_exposure || (std::fabs(*stops - *logged_exposure) >= 0.5f && now - logged_exposure_at >= std::chrono::seconds(5)))
+                    {
+                        char text[96];
+                        std::snprintf(text, sizeof text, "the auto exposure meters %+.2f stops from the game's exposure.", *stops);
+                        log(reshade::log::level::info, text);
+                        logged_exposure = *stops;
+                        logged_exposure_at = now;
+                    }
             }
             tick_dng();
             if (report.armed)
@@ -2295,6 +2398,7 @@ namespace enhancements
             else if (camera_age != UINT32_MAX)
                 camera_age++;
             accumulate_box.take(accumulate, accumulate_seen);
+            tick_sky();
             frame_error = ENHANCEMENTS_ERROR_NONE;
             sun_frame = SunCheck::unread;
             if (!wants_sun(settings))
