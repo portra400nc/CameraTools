@@ -63,6 +63,31 @@ cbuffer Constants : register(b0)
     float tone_highlights;      // EnhancementsTones.highlights
     float accum_gain;           // EnhancementsAccumulate.gain, for present_ps.hlsl
     float auto_ease;            // the share of the way the auto exposure moves in this frame, 1 to jump
+    float cloud_coverage;       // EnhancementsClouds, and what run_clouds derives from it
+    float cloud_base;           // world meters
+    float cloud_thickness;
+    float cloud_size;
+    float cloud_stretch;
+    float cloud_density;        // extinction per meter
+    float cloud_detail;
+    float cloud_sun;
+    float2 cloud_map_center;    // the cloud map's center, in cloud space: world x and z plus the wind's drift
+    float cloud_map_extent;     // meters the map spans
+    float cloud_ambient;
+    float2 cloud_wind;          // meters the clouds drifted along world x and z
+    float cloud_fade;           // meters per e of fading into the sky behind
+    uint cloud_steps;
+    float3 cloud_toward_sun;    // the sky's sun while it is up, the main light otherwise
+    float cloud_pad;
+    float4x4 cloud_prev_world_to_view;  // last frame's camera, for the cloud history's reprojection
+    float4x4 cloud_prev_view_to_clip;
+    float cloud_phase;          // 0 to 1, the march's sample offset this frame
+    float cloud_blend;          // the share of this frame in the cloud history, 1 to start it again
+    float cloud_block;          // which pixel of each 2x2 block of the cloud history this frame marches, 0 to 3
+    float cloud_shape;          // 0 heaps, 1 streaks, 2 sheet
+    float2 cloud_wind_step;     // meters the clouds drifted since last frame
+    float cloud_camera_height;  // world meters
+    float cloud_pad4;
 };
 
 SamplerState point_clamp : register(s0);

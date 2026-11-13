@@ -330,6 +330,13 @@ namespace enhancements
         // (1 - T) on pixels with depth, where T is the transmittance of the height-fading haze along the view ray, and in
         // on the sky; copy out over the game's HDR scene. Empty when a texture of ours failed.
         std::optional<GameCall> run_atmosphere(const FrameMap &map, const AtmosphereSettings &settings, const Camera &camera, bool flip);
+        // The cloud layer: bake the cells around the camera into cloud_map_, march the slab at half size into cloud_rays_
+        // with the game's camera constants gather_sun copied, and lay the result over the sky's pixels. wind is the meters
+        // the clouds drifted. Empty when gather_sun copied nothing this frame or a texture of ours failed.
+        // The volume clouds' two noise textures, generated once on the GPU. false when one could not be made.
+        bool make_cloud_noise();
+        std::optional<GameCall> run_clouds(const FrameMap &map, const CloudSettings &settings, const Camera &camera, const SunShadowConstants &sun,
+            const float wind[2], uint64_t frame, bool flip);
         // A traced shot's lights added to the HDR scene behind their traced visibility; run_trace mirrored what it reads this frame.
         std::optional<GameCall> run_traced_lights(const FrameMap &map, const Camera &camera, bool flip, TraceGpu &trace);
         // The normals, albedo and material ids the character light pass reads at bloom, copied at the combine step while they
@@ -508,8 +515,8 @@ namespace enhancements
         ComPtr<ID3D11Device> device_;
         ComPtr<ID3D11DeviceContext1> context_;
         ComPtr<ID3D11VertexShader> fullscreen_vs_, dof_sprite_vs_;
-        ComPtr<ID3D11ComputeShader> dof_scatter_cs_;
-        ComPtr<ID3D11PixelShader> ao_ps_, ambient_ps_, contact_ps_, contact_shadows_ps_, sun_ps_, sun_shadows_ps_, atmosphere_ps_,
+        ComPtr<ID3D11ComputeShader> dof_scatter_cs_, cloud_shape_cs_, cloud_detail_cs_;
+        ComPtr<ID3D11PixelShader> ao_ps_, ambient_ps_, contact_ps_, contact_shadows_ps_, sun_ps_, sun_shadows_ps_, atmosphere_ps_, cloud_map_ps_, clouds_ps_, clouds_apply_ps_, clouds_resolve_ps_,
             tonemap_ps_, view_ps_, accumulate_ps_, present_ps_, wetness_ps_, shafts_ps_, light_shafts_ps_, traced_lights_ps_, character_light_ps_, character_shadow_ps_, apply_trace_ps_, gather_average_ps_, gather_filter_ps_,
             apply_gather_ps_, reflect_apply_ps_, dof_focus_ps_, dof_prefilter_ps_, dof_tiles_ps_, dof_dilate_ps_, dof_gather_ps_, dof_post_ps_, dof_composite_ps_, dof_soften_ps_, dof_behind_ps_,
             dof_sprite_ps_, dof_lift_ps_, dof_display_in_ps_, dof_display_out_ps_, dof_near_ps_, dof_near_mask_ps_, dof_near_fill_ps_, flare_visibility_ps_, flare_ps_,
@@ -561,6 +568,41 @@ namespace enhancements
         Scratch shafts_;            // half size, R16G16B16A16_FLOAT: rgb the mist's raw in-scatter, a its transmittance
         Scratch shafts_meters_;     // half size, R16_FLOAT: the meters each ray marched
         Scratch shafts_view_;       // R16G16B16A16_FLOAT: the mist's in-scatter at full size, for the light-shafts view
+        ComPtr<ID3D11Texture3D> cloud_shape_, cloud_detail_;     // 128 and 32 a side, R8G8B8A8_UNORM
+        ComPtr<ID3D11ShaderResourceView> cloud_shape_srv_, cloud_detail_srv_;
+        bool cloud_noise_ready_ = false;
+        Scratch cloud_map_;         // kCloudMapSize square, R16_FLOAT: the cloud cells around the camera
+        // What cloud_map_ was last baked for; the bake runs again only when any of it changes.
+        struct CloudMapKey
+        {
+            ID3D11Texture2D *texture = nullptr;
+            float center[2] = {};
+            float extent = 0, coverage = 0, size = 0, stretch = 0, wind_direction = 0, shape = 0;
+            bool operator==(const CloudMapKey &o) const
+            {
+                return texture == o.texture && center[0] == o.center[0] && center[1] == o.center[1] && extent == o.extent && coverage == o.coverage
+                    && size == o.size && stretch == o.stretch && wind_direction == o.wind_direction && shape == o.shape;
+            }
+        } cloud_map_key_;
+        Scratch cloud_rays_;        // half size, R16G16B16A16_FLOAT: rgb the clouds' in-scatter, a their transmittance
+        Scratch cloud_history_[2];  // the same averaged over frames, last frame's and this frame's in turn
+        uint32_t cloud_history_at_ = 0;     // the one holding last frame's
+        uint64_t cloud_frame_ = 0;          // the frame the history was last written
+        uint32_t cloud_still_ = 0;          // frames in a row that the camera and the clouds held still
+        float cloud_prev_wind_[2] = {};
+        float cloud_prev_world_to_view_[16] = {}, cloud_prev_view_to_clip_[16] = {};
+        // What the clouds look like, apart from the drift: a change starts the history again.
+        struct CloudLook
+        {
+            float coverage = 0, base = 0, thickness = 0, size = 0, stretch = 0, density = 0, detail = 0, sun = 0, ambient = 0, wind_direction = 0;
+            uint32_t steps = 0, shape = 0;
+            ID3D11Texture2D *texture = nullptr;
+            bool operator==(const CloudLook &o) const
+            {
+                return coverage == o.coverage && base == o.base && thickness == o.thickness && size == o.size && stretch == o.stretch && density == o.density
+                    && detail == o.detail && sun == o.sun && ambient == o.ambient && wind_direction == o.wind_direction && steps == o.steps && shape == o.shape && texture == o.texture;
+            }
+        } cloud_look_;
         Scratch trace_view_;        // R8G8B8A8_UNORM: the trace's averages, for the trace view
         // R16G16B16A16_FLOAT: the gather's averages (the bounce and the far term; the sky met and the occlusion), the
         // filter's other pair, and the gather views' picture.
