@@ -250,6 +250,13 @@ namespace CameraToolsEnhancements
         public float Haze;                  // the aerosols' optical depth straight up, 0.1 a clear day
     }
 
+    // EnhancementsAerial in enhancements.h, field for field.
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct EnhancementsAerial
+    {
+        public float Distance;              // 0 none, 1 real distances: the scene's meters times this are the air's
+    }
+
     // EnhancementsClouds in enhancements.h, field for field.
     [StructLayout(LayoutKind.Sequential)]
     internal struct EnhancementsClouds
@@ -298,6 +305,7 @@ namespace CameraToolsEnhancements
         public EnhancementsAutoExposure AutoExposure;
         public EnhancementsSky Sky;
         public EnhancementsClouds Clouds;
+        public EnhancementsAerial Aerial;
 
         // The add-on's defaults: everything off, game targets upside down, and when switched on ambient level 0.6, AO
         // strength 0.5 at a 1 m radius, half that strength on grass, vegetation and foliage, full-strength contact
@@ -499,6 +507,36 @@ namespace CameraToolsEnhancements
     // back from the GPU; Write: the file could not be written; Dropped: no write asked for it within 1800 presents.
     internal enum EnhancementsDngFailure : uint { None, NoTonemap, Develop, Readback, Write, Dropped }
 
+    // EnhancementsCelestial in enhancements.h, field for field: the sky's bodies for the physical sky, in Unity's world.
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct EnhancementsCelestial
+    {
+        public uint Size;
+        public uint Stars;
+        public float SunX, SunY, SunZ, SunW;
+        public float MoonX, MoonY, MoonZ, MoonPhase;
+        public float MoonNorthX, MoonNorthY, MoonNorthZ, MoonNorthW;
+        public float StarsXX, StarsXY, StarsXZ, StarsXW;
+        public float StarsYX, StarsYY, StarsYZ, StarsYW;
+        public float StarsZX, StarsZY, StarsZZ, StarsZW;
+        public float DayLight;
+        public float TwilightPower;
+        public float NightStops;
+        public float Days;
+        public float AmbientScale;
+        public float VegetationScale;
+    }
+
+    // EnhancementsWorldLight in enhancements.h, field for field: how the physical sky lights the world, in the game's units.
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct EnhancementsWorldLight
+    {
+        public uint Size;
+        public float SunR, SunG, SunB;
+        public float MoonR, MoonG, MoonB;
+        public float SkyShare;
+    }
+
     // EnhancementsStatus in enhancements.h, field for field. Bit fields use ENHANCEMENTS_STEP_*, ENHANCEMENTS_PASS_* and ENHANCEMENTS_ENTRY_*.
     [StructLayout(LayoutKind.Sequential)]
     internal struct EnhancementsStatus
@@ -549,7 +587,7 @@ namespace CameraToolsEnhancements
     internal static class Enhancements
     {
         private const string ModuleName = "CameraToolsEnhancements.addon64";
-        private const uint Version = 31;
+        private const uint Version = 35;
         private const float LookInterval = 1f;
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -605,10 +643,16 @@ namespace CameraToolsEnhancements
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate void SetCharacterLightsCall(ref EnhancementsCharacterLights lights);
 
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate void SetCelestialCall(ref EnhancementsCelestial celestial);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate void GetWorldLightCall(ref EnhancementsCelestial celestial, float haze, ref EnhancementsWorldLight light);
+
         private sealed record AddOn(IntPtr Module, ApplyCall Apply, SetCameraCall SetCamera, GetStatusCall GetStatus, DescribeCall Describe, CompareCall Compare,
             SetAccumulateCall SetAccumulate, DepthAtCall DepthAt, CaptureSceneCall CaptureScene, SaveTraceCall SaveTrace, SetShotCall SetShot, SaveFrameCall SaveFrame,
             DevelopDngCall DevelopDng, WriteDngCall WriteDng, SetShotLightsCall SetShotLights, SetGameLightsCall SetGameLights,
-            SetCharacterLightsCall SetCharacterLights);
+            SetCharacterLightsCall SetCharacterLights, SetCelestialCall SetCelestial, GetWorldLightCall GetWorldLight);
 
         private static readonly float[] camera = new float[52];
         private static readonly byte[] line = new byte[512];
@@ -676,6 +720,27 @@ namespace CameraToolsEnhancements
             camera[50] = towardSkySun.z;
             camera[51] = 0;
             addOn.SetCamera(camera);
+        }
+
+        // The sky's bodies for the physical sky, from the celestial model, once a frame while it runs.
+        public static void SetCelestial(EnhancementsCelestial celestial)
+        {
+            if (addOn == null)
+                return;
+            celestial.Size = (uint)Marshal.SizeOf<EnhancementsCelestial>();
+            addOn.SetCelestial(ref celestial);
+        }
+
+        // How the physical sky lights the world for the bodies of celestial and the sky's haze, in the game's units at the
+        // drawn sky's exposure; null while the add-on is not loaded or the bodies have no sun.
+        public static EnhancementsWorldLight? WorldLight(EnhancementsCelestial celestial, float haze)
+        {
+            if (addOn == null)
+                return null;
+            celestial.Size = (uint)Marshal.SizeOf<EnhancementsCelestial>();
+            var light = new EnhancementsWorldLight { Size = (uint)Marshal.SizeOf<EnhancementsWorldLight>(), SkyShare = float.NaN };
+            addOn.GetWorldLight(ref celestial, haze, ref light);
+            return float.IsNaN(light.SkyShare) ? null : light;
         }
 
         // Starts, presents or stops lens-sampled depth of field; it takes effect at the add-on's next frame boundary. While
@@ -906,14 +971,16 @@ namespace CameraToolsEnhancements
                 || !TryExport<WriteDngCall>(module, "EnhancementsWriteDng", out var writeDng)
                 || !TryExport<SetShotLightsCall>(module, "EnhancementsSetShotLights", out var setShotLights)
                 || !TryExport<SetGameLightsCall>(module, "EnhancementsSetGameLights", out var setGameLights)
-                || !TryExport<SetCharacterLightsCall>(module, "EnhancementsSetCharacterLights", out var setCharacterLights))
+                || !TryExport<SetCharacterLightsCall>(module, "EnhancementsSetCharacterLights", out var setCharacterLights)
+                || !TryExport<SetCelestialCall>(module, "EnhancementsSetCelestial", out var setCelestial)
+                || !TryExport<GetWorldLightCall>(module, "EnhancementsGetWorldLight", out var getWorldLight))
             {
                 MelonLogger.Warning($"Enhancements: {ModuleName} version {found} is missing an export.");
                 return;
             }
             rejected = IntPtr.Zero;
             addOn = new AddOn(module, apply, setCamera, getStatus, describe, compare, setAccumulate, depthAt, captureScene, saveTrace, setShot, saveFrame,
-                developDng, writeDng, setShotLights, setGameLights, setCharacterLights);
+                developDng, writeDng, setShotLights, setGameLights, setCharacterLights, setCelestial, getWorldLight);
             Connections++;
             MelonLogger.Msg($"Enhancements: connected to {ModuleName} version {found}.");
         }
