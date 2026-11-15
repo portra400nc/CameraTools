@@ -68,6 +68,14 @@ namespace enhancements
         float aerial = 0;           // EnhancementsAerial.distance
     };
 
+    struct PhysicalWaterSettings
+    {
+        bool enabled = false;
+        float clarity = 6;
+        float waves = 1;
+        float size = 1;
+    };
+
     struct ContactShadowSettings
     {
         bool enabled = false;
@@ -269,6 +277,7 @@ namespace enhancements
         AmbientSettings ambient;
         PhysicalSkySettings sky;
         CloudSettings clouds;
+        PhysicalWaterSettings water;
         ContactShadowSettings contact_shadows;
         AtmosphereSettings atmosphere;
         TonemapSettings tonemap;
@@ -330,6 +339,7 @@ namespace enhancements
         float days = 0;
         float ambient_scale = 1;
         float vegetation_scale = 1;
+        float water_seconds = 0;
     };
 
     // Null for a null pointer or one too short to hold the sun. A sun that is zero or not finite becomes zero, for the
