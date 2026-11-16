@@ -87,7 +87,7 @@ cbuffer Constants : register(b0)
     float cloud_shape;          // 0 heaps, 1 streaks, 2 sheet
     float2 cloud_wind_step;     // meters the clouds drifted since last frame
     float cloud_camera_height;  // world meters
-    float cloud_pad4;
+    float cloud_pattern;        // 0 our noise, 1 to 6 the pattern texture's ENHANCEMENTS_CLOUD_PATTERN_*
     float3 sky_toward_sun;      // the physical sky's sun, unit, world
     float sky_haze;             // the aerosols' optical depth straight up
     float3 sky_toward_moon;     // unit, world
@@ -112,8 +112,21 @@ cbuffer Constants : register(b0)
     float water_wind;           // radians from world +x toward +z, the way the wind blows the waves
     float water_size;           // EnhancementsWater.size
     float sky_moon_face;        // a full moon's face at the sky's scale, on average
-    float auto_pad;
+    float reflection_overcast;  // how far the ambient pass grays the game's reflections, 0 to 1, by the clouds' cover
     float sky_sunset;           // EnhancementsSunset.strength
+    float sky_overcast;         // how overcast the clouds make the sky, 0 to 1: the air scatters less sunlight and grays
+    float rain_amount;          // rain_ps.hlsl's: the share of cells holding a drop
+    float rain_time;            // seconds on the game's clock
+    float rain_wind;            // radians from world +x toward +z, the way the wind blows
+    float rain_flash;           // lightning's flash, 0 to 1.5: Lightning in core/sky.h
+    float rain_bolt;            // its bolt's brightness, 0 while none shows
+    float rain_bolt_azimuth;    // radians from the camera's heading, the way world +x turns toward +z
+    float rain_bolt_seed;       // shapes the bolt's path
+    float mist_patchiness;      // EnhancementsMist's, for atmosphere_ps.hlsl
+    float mist_size;            // meters across a bank
+    float2 mist_drift;          // meters the banks drifted along world x and z
+    float scene_gain;           // 2 ^ EnhancementsSceneLight.exposure_ev, for scene_light_ps.hlsl
+    float3 scene_pad;
 };
 
 SamplerState point_clamp : register(s0);

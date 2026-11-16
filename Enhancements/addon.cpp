@@ -226,8 +226,38 @@ namespace enhancements
         uint64_t celestial_seen = 0;
         std::optional<SkyDraw> sky_draw;
         uint64_t dome_frame = UINT64_MAX;   // the frame whose dome draw drew the physical sky
+        float logged_rain = 0;              // the rain the log last named
+        bool logged_lift = false;           // whether the log last said the scene's light ran
+        bool water_scene_stale = false;     // whether the game drew since physical water's copy of the scene
         bool after_dome = false;        // the dome drew the physical sky and no targets were bound since
         bool ambient_physical_said = false;     // the log said the ambient pass took the physical sky's color
+
+        // How overcast the physical sky's clouds make it, 0 to 1: nothing at 60% coverage and below, all of it at 100%.
+        float overcast()
+        {
+            if (!settings.sky.enabled || !settings.clouds.enabled)
+                return 0;
+            const float t = std::clamp((settings.clouds.coverage - 0.6f) / 0.4f, 0.0f, 1.0f);
+            return t * t * (3 - 2 * t);
+        }
+
+        // The camera's sun and sky light as an overcast lets them light the mist: a tenth of the sun under a whole one, and
+        // the physical horizon's own light, at the drawn sky's exposure, grayed and halved, so a thick weather mist fades
+        // into the sky it stands against rather than into the game's sky color, which no overcast dims.
+        Camera overcast_camera(Camera c)
+        {
+            const float o = overcast();
+            if (o <= 0 || !live_sky)
+                return c;
+            const Vec3f &h = live_sky->horizon;
+            const float gray = (0.2126f * h[0] + 0.7152f * h[1] + 0.0722f * h[2]) * 0.5f;
+            for (int k = 0; k < 3; k++)
+            {
+                c.sun_color[k] *= 1 - 0.9f * o;
+                c.sky_color[k] += (gray - c.sky_color[k]) * o;
+            }
+            return c;
+        }
 
         // The ambient pass's and the traced ambient's level: with the physical sky, at its share of a day's sky light.
         float ambient_level()
@@ -897,6 +927,7 @@ namespace enhancements
             draw.aerial = settings.sky.aerial;
             draw.vegetation = bodies.vegetation_scale;
             draw.auto_share = auto_exposure_share(live.sun);
+            draw.overcast = overcast();
             game_lights_box.take(game_lights, game_lights_seen);
             sky_draw = draw;
             if (live_sky->version != trace_gpu.sky_version() && trace_gpu.set_sky(live_sky->map, live_sky->version))
@@ -1036,7 +1067,10 @@ namespace enhancements
             // The lit opaque scene before the game draws anything see-through over it, which it sorts anew each frame: what
             // physical water sees through and mirrors.
             if (step == Step::forward && settings.enabled && settings.sky.enabled && settings.water.enabled)
+            {
                 gpu.copy_water_scene(map, frames);
+                water_scene_stale = false;
+            }
             // The HDR scene before any pass of ours: a LIGHT capture's face's, and a trace save's.
             if (step == Step::bloom)
             {
@@ -1075,7 +1109,8 @@ namespace enhancements
                     switch (d.pass)  // exhaustive: a new PassId warns here until it has a run function
                     {
                     case PassId::ambient:
-                        call = gpu.run_ambient(map, scaled_ambient(), camera, settings.flip, live_physical_sky(), settings.sky.enabled && celestial ? celestial->ambient_scale : 1.0f);
+                        call = gpu.run_ambient(map, scaled_ambient(), camera, settings.flip, live_physical_sky(), settings.sky.enabled && celestial ? celestial->ambient_scale : 1.0f,
+                            overcast());
                         if (call && live_physical_sky() && !ambient_physical_said)
                         {
                             log(reshade::log::level::info, "the ambient pass takes its light's color from the physical sky.");
@@ -1091,8 +1126,21 @@ namespace enhancements
                     case PassId::wetness:
                         call = gpu.run_wetness(map, settings.wetness, wetness_amount(settings.wetness, camera), camera, settings.flip);
                         break;
+                    case PassId::rain:
+                        if (std::fabs(settings.rain - logged_rain) > 0.1f)
+                        {
+                            logged_rain = settings.rain;
+                            log(reshade::log::level::info, "rain at " + std::to_string(static_cast<int>(settings.rain * 100)) + "%.");
+                        }
+                        call = gpu.run_rain(map, settings.rain, lightning_at(celestial ? celestial->water_seconds : 0.0, settings.lightning), overcast_camera(sky_camera()), settings.flip, celestial ? celestial->water_seconds : 0.0f,
+                            settings.clouds.wind_direction * 0.01745329f);
+                        break;
                     case PassId::atmosphere:
-                        call = gpu.run_atmosphere(map, settings.atmosphere, sky_camera(), settings.flip);
+                    {
+                        // The mist's banks drift a meter and a half a second on the clouds' wind, on the game's clock.
+                        const float drift = 1.5f * (celestial ? celestial->water_seconds : 0.0f), wind = settings.clouds.wind_direction * 0.01745329f;
+                        call = gpu.run_atmosphere(map, settings.atmosphere, overcast_camera(sky_camera()), settings.flip, drift * std::cos(wind), drift * std::sin(wind));
+                    }
                         break;
                     case PassId::clouds:
                     {
@@ -1213,6 +1261,21 @@ namespace enhancements
             {
                 accumulate_at_bloom(map);
                 copy_depth_at_bloom(map);
+            }
+            if (step == Step::tonemap_read && settings.scene_light != 0)
+            {
+                bool lifted = false;
+                if (const char *moved = gpu.run_scene_light(map, settings.scene_light, lifted))
+                {
+                    trip(moved);
+                    return false;
+                }
+                if (lifted != logged_lift)
+                {
+                    logged_lift = lifted;
+                    log(reshade::log::level::info, lifted ? "the scene's light lifts the tone map's output." : "the scene's light cannot lift the tone map's output, of format "
+                        + std::to_string(static_cast<unsigned>(map[Entry::tonemap_out]->format)) + ".");
+                }
             }
             if (step == Step::tonemap_read && flare_display && flare_display->settings.place == FlarePlace::scene)
                 run_flare(nullptr, &map);
@@ -1507,12 +1570,21 @@ namespace enhancements
             {
                 if (!settings.water.enabled)
                     return false;
+                // A water draw after other draws sees what they drew under it, such as the far sea a map's edge draws before
+                // its water: our water adds its change to the copy, which would otherwise subtract a sky the scene no longer
+                // shows there.
+                if (water_scene_stale && tracker.matched().has(Step::forward))
+                {
+                    gpu.copy_water_scene(tracker.map(), frames);
+                    water_scene_stale = false;
+                }
                 // The game's own time, so the waves stand still while it is paused.
                 const float seconds = celestial ? celestial->water_seconds : 0.0f;
                 return gpu.draw_water(draw, tracker.map(), *sky_draw, settings.water, camera, settings.flip, frames, seconds,
                     settings.clouds.wind_direction * 0.01745329f);
             }
             default:
+                water_scene_stale = true;
                 return false;
             }
         }

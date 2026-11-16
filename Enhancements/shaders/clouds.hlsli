@@ -1,9 +1,12 @@
-// The cloud layer's shape, shared by its three draws: cloud_map_ps.hlsl bakes the cells into a 2D map around the camera
-// each frame, clouds_ps.hlsl marches the slab through it, and clouds_apply_ps.hlsl lays the result over the sky.
+// The cloud layer's shape, shared by its draws: cloud_map_ps.hlsl bakes the cells into a 2D map around the camera each
+// frame, clouds_ps.hlsl marches the slab through it, and clouds_apply_ps.hlsl lays the result over the sky; with a
+// pattern texture, clouds_painted_ps.hlsl draws the layer in their place.
 // Include it after common.hlsli.
 
 Texture3D<float> lattice : register(t6);    // noise_lattice() in core/plan.h, as the light shafts read it
+Texture2D<float4> pattern_texture : register(t11);  // the pattern's Azurite Weathers II texture: painted gray, alpha the cover
 SamplerState linear_wrap : register(s3);
+SamplerState anisotropic_wrap : register(s4);
 
 static const float kCloudNoiseSize = 64;    // kNoiseSize in core/plan.h
 static const uint kCloudMapSize = 2048;     // kCloudMapSize in gpu.cpp
@@ -162,6 +165,26 @@ float stratus_thickness(float2 c)
     float roll = 0.5 + 0.5 * sin(6.2831853 * (uv.x + warp) / 0.8);
     float rolls = smoothstep(0.45, 0.7, cloud_fbm(float3(uv / 4, 5.5), 2));
     return exp(2.5 * (mottle - 0.5) * 2 + 2 * cloud_detail * (fine - 0.5) * 2) * (1 - cloud_detail * roll * rolls);
+}
+
+// Cloud sizes one pattern texture spans, by ENHANCEMENTS_CLOUD_PATTERN_*: a cloud of the painting about Cloud size across.
+static const float kPatternTile[7] = { 1, 25, 25, 25, 45, 45, 40 };
+
+// The pattern texture at a point of cloud space, its u along the wind: the cover, 0 to 1, as Coverage grows or thins it,
+// and the painted gray. Two lookups, the second smaller, turned a little and moved, blend by broad noise, so the texture's
+// repeat and its seams do not show. Anisotropic, with the pixel's derivatives: call it before any branch.
+float2 pattern_at(float2 c)
+{
+    float tile = cloud_size * kPatternTile[min((uint)cloud_pattern, 6u)];
+    float2 uv = cloud_wind_space(c) / tile;
+    float2 turned = float2(0.990 * uv.x - 0.140 * uv.y, 0.140 * uv.x + 0.990 * uv.y) / 0.62 + float2(0.37, 0.71);
+    float4 a = pattern_texture.Sample(anisotropic_wrap, uv);
+    float4 b = pattern_texture.Sample(anisotropic_wrap, turned);
+    float4 p = lerp(a, b, smoothstep(0.4, 0.6, cloud_fbm(float3(uv / 1.3, 4.2), 2)));
+    // Over 0.5 the cover thickens without spreading a veil over the painting's clear sky; under it the thin parts go.
+    float k = 0.5 - cloud_coverage;
+    float cover = k >= 0 ? saturate((p.a - k) / (1 - k)) : saturate(p.a / (1 + k));
+    return float2(cover, dot(p.rgb, float3(0.2126, 0.7152, 0.0722)));
 }
 
 // The weather map's value at a point of cloud space (world x and z plus the drift): 0 clear sky to 1 where the clouds are

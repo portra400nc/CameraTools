@@ -239,6 +239,15 @@ int main()
             && clouds.ambient == 0.5f && clouds.steps == 64 && clouds.shape == CloudShape::streaks && kPasses[8].id == PassId::clouds && kPasses[8].wanted(parse_settings(raw)));
     raw.clouds.shape = 2;
     check("shape 2 reads as a sheet", parse_settings(raw).clouds.shape == CloudShape::sheet);
+    raw.cloud_pattern.pattern = ENHANCEMENTS_CLOUD_PATTERN_OVERCAST;
+    check("pattern 3 reads as the painted overcast", parse_settings(raw).clouds.pattern == CloudPattern::overcast);
+    raw.cloud_pattern.pattern = 9;
+    check("an unknown pattern reads as our noise", parse_settings(raw).clouds.pattern == CloudPattern::noise);
+    raw.cloud_pattern.pattern = ENHANCEMENTS_CLOUD_PATTERN_STREAKS;
+    raw.size = offsetof(EnhancementsSettings, cloud_pattern);
+    check("a caller from before the pattern gets our noise", parse_settings(raw).clouds.pattern == CloudPattern::noise);
+    raw.size = sizeof raw;
+    raw.cloud_pattern.pattern = 0;
     raw.clouds.shape = 7;
     check("an unknown shape reads as heaps", parse_settings(raw).clouds.shape == CloudShape::heaps);
     raw.clouds.shape = 1;
@@ -246,6 +255,60 @@ int main()
     check("a caller built before the shape draws heaps", parse_settings(raw).clouds.enabled && parse_settings(raw).clouds.shape == CloudShape::heaps);
     raw.size = offsetof(EnhancementsSettings, clouds);
     check("a caller built before the clouds draws none", !parse_settings(raw).clouds.enabled && parse_settings(raw).clouds.coverage == 0.5f);
+    {
+        EnhancementsSettings wet {};
+        wet.size = sizeof wet;
+        wet.enabled = 1;
+        wet.rain.amount = 0.6f;
+        const Settings rainy = parse_settings(wet);
+        wet.rain.amount = 7;
+        const float clamped = parse_settings(wet).rain;
+        wet.rain.amount = NAN;
+        const float unknown = parse_settings(wet).rain;
+        wet.size = offsetof(EnhancementsSettings, rain);
+        check("rain reads its amount, clamps it to 1 and a NaN to none, a caller before it has none, and only rain wants its pass at bloom",
+            rainy.rain == 0.6f && clamped == 1 && unknown == 0 && parse_settings(wet).rain == 0 && wanted_steps(rainy).has(Step::bloom));
+        EnhancementsSettings storm = wet;
+        storm.size = sizeof storm;
+        storm.rain = { 0, 0.8f };
+        const Settings lit = parse_settings(storm);
+        storm.size = offsetof(EnhancementsSettings, rain) + sizeof(float);
+        check("lightning reads its rate and wants the rain pass without rain; a version 40 caller has none",
+            lit.lightning == 0.8f && lit.rain == 0 && wanted_steps(lit).has(Step::bloom) && parse_settings(storm).lightning == 0);
+        EnhancementsSettings banks = storm;
+        banks.size = sizeof banks;
+        banks.mist = { 0.7f, 2000 };
+        const Settings banked = parse_settings(banks);
+        banks.size = offsetof(EnhancementsSettings, mist);
+        check("the mist reads its patchiness and clamps its bank size to 500 m; a version 41 caller has an even haze 40 m banks would make",
+            banked.atmosphere.patchiness == 0.7f && banked.atmosphere.patch_size == 500 && parse_settings(banks).atmosphere.patchiness == 0
+            && parse_settings(banks).atmosphere.patch_size == 40);
+        EnhancementsSettings lifted = banks;
+        lifted.size = sizeof lifted;
+        lifted.atmosphere.enabled = 0;
+        lifted.scene_light = { 9 };
+        const Settings lit_scene = parse_settings(lifted);
+        lifted.size = offsetof(EnhancementsSettings, scene_light);
+        check("the scene's light reads its stops, clamped to 3, and wants the tone map's reader; a version 42 caller has none",
+            lit_scene.scene_light == 3 && wanted_steps(lit_scene).has(Step::tonemap_read) && parse_settings(lifted).scene_light == 0);
+        int strikes = 0, bolts = 0;
+        float brightest = 0, struck = -1, bolted = -1;
+        bool dark_without = true, repeats = true;
+        for (int i = 0; i < 700 * 50; i++)
+        {
+            const double t = 1000 + i / 50.0;
+            const Lightning l = lightning_at(t, 1), again = lightning_at(t, 1);
+            if (l.flash > 0.3f && l.azimuth != struck)
+                strikes++, struck = l.azimuth;
+            if (l.bolt > 0 && l.azimuth != bolted)
+                bolts++, bolted = l.azimuth;
+            brightest = std::max(brightest, l.flash);
+            dark_without = dark_without && lightning_at(t, 0).flash == 0;
+            repeats = repeats && l.flash == again.flash && l.azimuth == again.azimuth;
+        }
+        check("lightning at rate 1 strikes about every 7 seconds over 700, most with a bolt, never past 1.5, none at rate 0, and the same at the same time",
+            strikes > 70 && strikes < 140 && bolts > 40 && brightest > 0.8f && brightest <= 1.5f && dark_without && repeats);
+    }
     {
         // The world's light at the drawn sky's exposure, for a day light of 1.5 and the default exposure.
         const Atmosphere clear = make_atmosphere(SkySettings {});

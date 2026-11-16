@@ -297,6 +297,39 @@ namespace CameraToolsEnhancements
     // ENHANCEMENTS_CLOUD_SHAPE_* in enhancements.h, in order.
     internal enum EnhancementsCloudShape : uint { Heaps, Streaks, Sheet }
 
+    // ENHANCEMENTS_CLOUD_PATTERN_* in enhancements.h, in order.
+    internal enum EnhancementsCloudPatternKind : uint { Noise, Heaps, Broken, Overcast, Puffs, Patches, Streaks }
+
+    // EnhancementsSceneLight in enhancements.h, field for field.
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct EnhancementsSceneLight
+    {
+        public float ExposureEv;            // lifts the tone-mapped picture by 2 ^ this, keeping black and white, -3 to 3
+    }
+
+    // EnhancementsMist in enhancements.h, field for field.
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct EnhancementsMist
+    {
+        public float Patchiness;            // 0 an even haze to 1 banks with clear air between them
+        public float Size;                  // meters across a bank, 5 to 500
+    }
+
+    // EnhancementsRain in enhancements.h, field for field.
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct EnhancementsRain
+    {
+        public float Amount;                // the share of cells holding a drop, 0 none to 1 a downpour
+        public float Lightning;             // 0 none to 1 a strike about every 7 seconds
+    }
+
+    // EnhancementsCloudPattern in enhancements.h, field for field.
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct EnhancementsCloudPattern
+    {
+        public EnhancementsCloudPatternKind Pattern;
+    }
+
     // EnhancementsSettings in enhancements.h, field for field.
     [StructLayout(LayoutKind.Sequential)]
     internal struct EnhancementsSettings
@@ -325,6 +358,10 @@ namespace CameraToolsEnhancements
         public EnhancementsAerial Aerial;
         public EnhancementsWater Water;
         public EnhancementsSunset Sunset;
+        public EnhancementsCloudPattern CloudPattern;
+        public EnhancementsRain Rain;
+        public EnhancementsMist Mist;
+        public EnhancementsSceneLight SceneLight;
 
         // The add-on's defaults: everything off, game targets upside down, and when switched on ambient level 0.6, AO
         // strength 0.5 at a 1 m radius, half that strength on grass, vegetation and foliage, full-strength contact
@@ -376,6 +413,7 @@ namespace CameraToolsEnhancements
             },
             Sky = new EnhancementsSky { Physical = 0, Haze = 0.1f },
             Water = new EnhancementsWater { Enabled = 0, Clarity = 6f, Waves = 1f, Size = 1f },
+            Mist = new EnhancementsMist { Patchiness = 0, Size = 40 },
             Clouds = new EnhancementsClouds
             {
                 Enabled = 0, Coverage = 0.5f, Base = 2500, Thickness = 400, Size = 380, Stretch = 1.5f, Density = 0.06f, Detail = 0.8f,
@@ -608,7 +646,7 @@ namespace CameraToolsEnhancements
     internal static class Enhancements
     {
         private const string ModuleName = "CameraToolsEnhancements.addon64";
-        private const uint Version = 38;
+        private const uint Version = 43;
         private const float LookInterval = 1f;
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]

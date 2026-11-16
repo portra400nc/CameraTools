@@ -42,6 +42,7 @@ namespace enhancements
 
     // EnhancementsSky's.
     enum class CloudShape : uint8_t { heaps, streaks, sheet, count };  // ENHANCEMENTS_CLOUD_SHAPE_*
+    enum class CloudPattern : uint8_t { noise, heaps, broken, overcast, puffs, patches, streaks, count };  // ENHANCEMENTS_CLOUD_PATTERN_*
 
     struct CloudSettings
     {
@@ -59,6 +60,7 @@ namespace enhancements
         float ambient = 1.0f;
         uint32_t steps = 16;
         CloudShape shape = CloudShape::heaps;
+        CloudPattern pattern = CloudPattern::noise;     // EnhancementsCloudPattern's
     };
 
     struct PhysicalSkySettings
@@ -93,6 +95,8 @@ namespace enhancements
         float height_falloff = 0.02f;
         float sun_scatter = 1.0f;
         float anisotropy = 0.7f;
+        float patchiness = 0;                   // EnhancementsMist
+        float patch_size = 40;
     };
 
     enum class Curve : uint8_t { game, agx, neutral, count };  // ENHANCEMENTS_CURVE_*, one branch each in shaders/tonemap_ps.hlsl
@@ -279,6 +283,9 @@ namespace enhancements
         PhysicalSkySettings sky;
         CloudSettings clouds;
         PhysicalWaterSettings water;
+        float rain = 0;                         // EnhancementsRain.amount
+        float lightning = 0;                    // EnhancementsRain.lightning
+        float scene_light = 0;                  // EnhancementsSceneLight.exposure_ev
         ContactShadowSettings contact_shadows;
         AtmosphereSettings atmosphere;
         TonemapSettings tonemap;
@@ -441,7 +448,7 @@ namespace enhancements
     enum class GameCall : bool { keep, skip };
 
     // The ENHANCEMENTS_PASS_* bit order, not the run order.
-    enum class PassId : uint8_t { ambient, contact_shadows, atmosphere, tonemap, sun_shadows, wetness, light_shafts, trace, depth_of_field, lens_flare, traced_lights, character_light, clouds, sky, count };
+    enum class PassId : uint8_t { ambient, contact_shadows, atmosphere, tonemap, sun_shadows, wetness, light_shafts, trace, depth_of_field, lens_flare, traced_lights, character_light, clouds, sky, rain, count };
 
     // ENHANCEMENTS_TRACE_STATE_*: where the traced scene the trace pass needs is. The names follow in kTraceStateNames.
     enum class TraceState : uint8_t { none, building, uploading, ready, stale, failed, count };

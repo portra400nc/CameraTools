@@ -33,7 +33,7 @@ namespace enhancements
 
     // Our shaders declare registers only inside these ranges, and StateGuard saves and restores exactly these.
     constexpr UINT kSrvSlots = 15;      // t0..t14; the trace kernel uses t0..t6, the gather kernel t0..t8, the reflection kernel all
-    constexpr UINT kSamplerSlots = 4;   // s0..s3
+    constexpr UINT kSamplerSlots = 5;   // s0..s4
     constexpr UINT kCbSlots = 5;        // b0..b4
     constexpr UINT kUavSlots = 6;       // u0..u5, u5 the reflection kernel's sums; before it u0..u4, compute only: the trace kernels' history and counters, the gather's two buffers, and
                                         // the traced lights' visibility
@@ -54,6 +54,7 @@ namespace enhancements
         float aerial = 0;           // PhysicalSkySettings::aerial
         float vegetation = 1;       // Celestial::vegetation_scale
         float auto_share = 1;       // auto_exposure_share's
+        float overcast = 0;         // how overcast the clouds make the sky, 0 to 1
     };
 
     // Captures, on construction, the pipeline state our work can change, nulls the stages we never use (GS, HS, DS and
@@ -286,9 +287,9 @@ namespace enhancements
         // out = in * level * lerp(1, blurred ao, strength) on world pixels and in elsewhere, where strength is
         // ao_strength, times foliage_ao_strength on grass, vegetation and foliage; copy out over the game's irradiance.
         // With physical, in's color is the physical sky's for the pixel's normal at in's luminance. Empty when a texture of
-        // ours failed.
+        // ours failed. overcast, 0 to 1, grays the game's reflections on world pixels, whose probes see no clouds.
         std::optional<GameCall> run_ambient(const FrameMap &map, const AmbientSettings &settings, const Camera &camera, bool flip,
-            const SkyMap *physical = nullptr, float reflection_scale = 1);
+            const SkyMap *physical = nullptr, float reflection_scale = 1, float overcast = 0);
 
         // At the game's shadow-mask draw, before it runs: copies the draw's pixel shader constants b0 to b3 into our own
         // buffers for this frame's sun-shadow pass and into frame's staging buffer for sun_constants, and the atlas into
@@ -343,16 +344,27 @@ namespace enhancements
         // shafts_view_ for snapshot_light_shafts. Empty when gather_sun copied nothing this frame or a texture of ours failed.
         std::optional<GameCall> run_light_shafts(const FrameMap &map, const LightShaftSettings &settings, const Camera &camera,
             const SunShadowConstants &sun, bool flip, bool view);
+        // Rain over the scene: streaks of falling drops in layers around the camera, amount the share of cells holding one,
+        // on seconds of the game's clock, slanted by the wind, lit by camera's sky color, with splashes on near ground and
+        // the lightning's flash and bolt.
+        // The scene's light: lifts the tone map's output in place by 2 ^ exposure_ev, keeping black and white. Returns what
+        // moved the game's state, if anything did; ran is whether it drew.
+        const char *run_scene_light(const FrameMap &map, float exposure_ev, bool &ran);
+        std::optional<GameCall> run_rain(const FrameMap &map, float amount, const Lightning &lightning, const Camera &camera, bool flip, float seconds, float wind_radians);
 
         // The atmosphere pass: mirror in the HDR scene and depth; draw out = in * T + (sky + sun * sun_scatter * phase) *
         // (1 - T) on pixels with depth, where T is the transmittance of the height-fading haze along the view ray, and in
-        // on the sky; copy out over the game's HDR scene. Empty when a texture of ours failed.
-        std::optional<GameCall> run_atmosphere(const FrameMap &map, const AtmosphereSettings &settings, const Camera &camera, bool flip);
+        // on the sky; copy out over the game's HDR scene. The mist's banks have drifted drift_x and drift_z meters along world
+        // x and z. Empty when a texture of ours failed.
+        std::optional<GameCall> run_atmosphere(const FrameMap &map, const AtmosphereSettings &settings, const Camera &camera, bool flip, float drift_x, float drift_z);
         // The cloud layer: bake the cells around the camera into cloud_map_, march the slab at half size into cloud_rays_
         // with the game's camera constants gather_sun copied, and lay the result over the sky's pixels. wind is the meters
         // the clouds drifted. Empty when gather_sun copied nothing this frame or a texture of ours failed.
         // The volume clouds' two noise textures, generated once on the GPU. false when one could not be made.
         bool make_cloud_noise();
+        // cloud_pattern_ made from the pattern's embedded texture when the pattern changed. false for noise, or when the
+        // texture could not be made.
+        bool sync_cloud_pattern(CloudPattern pattern);
         // With physical, the clouds take its sunlight or moonlight at their height in place of the camera's sun.
         std::optional<GameCall> run_clouds(const FrameMap &map, const CloudSettings &settings, const Camera &camera,
             const float wind[2], uint64_t frame, bool flip, const SkyDraw *physical);
@@ -567,7 +579,7 @@ namespace enhancements
         ComPtr<ID3D11Device> device_;
         ComPtr<ID3D11DeviceContext1> context_;
         ComPtr<ID3D11VertexShader> fullscreen_vs_, dof_sprite_vs_, stars_vs_;
-        ComPtr<ID3D11PixelShader> sky_view_ps_, sky_ps_, sky_dome_ps_, stars_ps_, aerial_lit_ps_, water_ps_;
+        ComPtr<ID3D11PixelShader> sky_view_ps_, sky_ps_, sky_dome_ps_, stars_ps_, aerial_lit_ps_, water_ps_, rain_ps_, scene_light_ps_;
         ComPtr<ID3D11BlendState> water_blend_;  // target 0: the color added; the others untouched
         ComPtr<ID3D11Buffer> night_lamps_constants_;  // core/night_lamps.h NightLamps at b4
         // The physical sky's air tables, R32G32B32A32_FLOAT, uploaded from sky_air_; the moon's face, R8G8B8A8_UNORM 512 a side;
@@ -581,12 +593,12 @@ namespace enhancements
         // The physical sky's tables from atmosphere when it is not the one uploaded. false when a texture failed.
         bool sync_sky_tables(const std::shared_ptr<const Atmosphere> &atmosphere);
         ComPtr<ID3D11ComputeShader> dof_scatter_cs_, cloud_shape_cs_, cloud_detail_cs_;
-        ComPtr<ID3D11PixelShader> ao_ps_, ambient_ps_, ambient_specular_ps_, contact_ps_, contact_shadows_ps_, sun_ps_, sun_shadows_ps_, atmosphere_ps_, cloud_map_ps_, clouds_ps_, clouds_apply_ps_, clouds_resolve_ps_,
+        ComPtr<ID3D11PixelShader> ao_ps_, ambient_ps_, ambient_specular_ps_, contact_ps_, contact_shadows_ps_, sun_ps_, sun_shadows_ps_, atmosphere_ps_, cloud_map_ps_, clouds_ps_, clouds_apply_ps_, clouds_resolve_ps_, clouds_painted_ps_,
             tonemap_ps_, view_ps_, accumulate_ps_, present_ps_, wetness_ps_, shafts_ps_, light_shafts_ps_, traced_lights_ps_, character_light_ps_, character_shadow_ps_, apply_trace_ps_, gather_average_ps_, gather_filter_ps_,
             apply_gather_ps_, reflect_apply_ps_, dof_focus_ps_, dof_prefilter_ps_, dof_tiles_ps_, dof_dilate_ps_, dof_gather_ps_, dof_post_ps_, dof_composite_ps_, dof_soften_ps_, dof_behind_ps_,
             dof_sprite_ps_, dof_lift_ps_, dof_display_in_ps_, dof_display_out_ps_, dof_near_ps_, dof_near_mask_ps_, dof_near_fill_ps_, flare_visibility_ps_, flare_ps_,
             dng_ps_, dng_flare_ps_, exposure_meter_ps_, exposure_adapt_ps_;
-        ComPtr<ID3D11SamplerState> point_, linear_, lit_compare_, wrap_;
+        ComPtr<ID3D11SamplerState> point_, linear_, lit_compare_, wrap_, anisotropic_wrap_;
         ComPtr<ID3D11Texture3D> lattice_;                   // noise_lattice(), R8_UNORM
         ComPtr<ID3D11ShaderResourceView> lattice_srv_;
         ComPtr<ID3D11Buffer> constants_;
@@ -639,17 +651,19 @@ namespace enhancements
         ComPtr<ID3D11Texture3D> cloud_shape_, cloud_detail_;     // 128 and 32 a side, R8G8B8A8_UNORM
         ComPtr<ID3D11ShaderResourceView> cloud_shape_srv_, cloud_detail_srv_;
         bool cloud_noise_ready_ = false;
+        ComPtr<ID3D11ShaderResourceView> cloud_pattern_srv_;    // BC7 with its mips, as the pattern's DDS file holds it, for clouds_painted_ps_
+        CloudPattern cloud_pattern_ = CloudPattern::noise;      // the one cloud_pattern_srv_ holds
         Scratch cloud_map_;         // kCloudMapSize square, R16_FLOAT: the cloud cells around the camera
         // What cloud_map_ was last baked for; the bake runs again only when any of it changes.
         struct CloudMapKey
         {
             ID3D11Texture2D *texture = nullptr;
             float center[2] = {};
-            float extent = 0, coverage = 0, size = 0, stretch = 0, wind_direction = 0, shape = 0;
+            float extent = 0, coverage = 0, size = 0, stretch = 0, wind_direction = 0, shape = 0, pattern = 0;
             bool operator==(const CloudMapKey &o) const
             {
                 return texture == o.texture && center[0] == o.center[0] && center[1] == o.center[1] && extent == o.extent && coverage == o.coverage
-                    && size == o.size && stretch == o.stretch && wind_direction == o.wind_direction && shape == o.shape;
+                    && size == o.size && stretch == o.stretch && wind_direction == o.wind_direction && shape == o.shape && pattern == o.pattern;
             }
         } cloud_map_key_;
         Scratch cloud_rays_;        // half size, R16G16B16A16_FLOAT: rgb the clouds' in-scatter, a their transmittance
@@ -663,12 +677,13 @@ namespace enhancements
         struct CloudLook
         {
             float coverage = 0, base = 0, thickness = 0, size = 0, stretch = 0, density = 0, detail = 0, sun = 0, ambient = 0, wind_direction = 0;
-            uint32_t steps = 0, shape = 0;
+            uint32_t steps = 0, shape = 0, pattern = 0;
             ID3D11Texture2D *texture = nullptr;
             bool operator==(const CloudLook &o) const
             {
                 return coverage == o.coverage && base == o.base && thickness == o.thickness && size == o.size && stretch == o.stretch && density == o.density
-                    && detail == o.detail && sun == o.sun && ambient == o.ambient && wind_direction == o.wind_direction && steps == o.steps && shape == o.shape && texture == o.texture;
+                    && detail == o.detail && sun == o.sun && ambient == o.ambient && wind_direction == o.wind_direction && steps == o.steps && shape == o.shape
+                    && pattern == o.pattern && texture == o.texture;
             }
         } cloud_look_;
         Scratch trace_view_;        // R8G8B8A8_UNORM: the trace's averages, for the trace view

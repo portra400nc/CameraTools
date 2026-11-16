@@ -7,7 +7,7 @@
 
 #include <stdint.h>
 
-#define ENHANCEMENTS_VERSION 38
+#define ENHANCEMENTS_VERSION 43
 
 // The native tests compile this header on macOS, where there is nothing to export.
 #ifdef _WIN32
@@ -103,6 +103,7 @@ enum
     ENHANCEMENTS_PASS_CHARACTER_LIGHT = 1u << 11,
     ENHANCEMENTS_PASS_CLOUDS = 1u << 12,
     ENHANCEMENTS_PASS_SKY = 1u << 13,
+    ENHANCEMENTS_PASS_RAIN = 1u << 14,
 };
 
 // The tonemap pass's curves, values of EnhancementsTonemap.curve.
@@ -570,6 +571,52 @@ typedef struct EnhancementsClouds
     uint32_t shape;             // ENHANCEMENTS_CLOUD_SHAPE_*; unknown values read as HEAPS, the default
 } EnhancementsClouds;
 
+// Where the clouds' cover comes from, values of EnhancementsCloudPattern.pattern: our noise, or a painted cloud texture of
+// Azurite Weathers II (data/SOURCES.txt). A texture's alpha is the cover: the weather map of HEAPS, and where STREAKS and
+// SHEET are; its painted gray is how thick a SHEET is. Coverage grows or thins the painted cover, as painted at 0.5.
+enum
+{
+    ENHANCEMENTS_CLOUD_PATTERN_NOISE = 0,  // our noise, the default
+    ENHANCEMENTS_CLOUD_PATTERN_HEAPS,      // skyrimcloudslower01: heaps with blue between them
+    ENHANCEMENTS_CLOUD_PATTERN_BROKEN,     // skyrimcloudslower02: a layer broken by blue gaps
+    ENHANCEMENTS_CLOUD_PATTERN_OVERCAST,   // skyrimclouds01: an overcast, thicker in darker patches
+    ENHANCEMENTS_CLOUD_PATTERN_PUFFS,      // skyrimcloudsupper04: small puffs in rows
+    ENHANCEMENTS_CLOUD_PATTERN_PATCHES,    // skyrimcloudsupper02: small patches and wisps
+    ENHANCEMENTS_CLOUD_PATTERN_STREAKS,    // skyrimcloudsupper01: feathery cirrus streaks along the wind
+    ENHANCEMENTS_CLOUD_PATTERN_COUNT,
+};
+
+// The clouds' pattern. Version 39 added it.
+typedef struct EnhancementsCloudPattern
+{
+    uint32_t pattern;           // ENHANCEMENTS_CLOUD_PATTERN_*; unknown values read as NOISE
+} EnhancementsCloudPattern;
+
+// Rain: streaks of falling drops in layers around the camera, slanted by the clouds' wind, falling on the game's clock and
+// lit by the sky's light, over the scene after the mist, with splashes on the ground and a thunderstorm's lightning.
+// Version 40 added it, version 41 lightning.
+typedef struct EnhancementsRain
+{
+    float amount;               // the share of the layers' cells that hold a drop: 0 (the default) none, 1 a downpour
+    float lightning;            // 0 (the default) none, 1 a strike about every 7 seconds; clamped
+} EnhancementsRain;
+
+// The mist's banks: the atmosphere pass's haze, near the camera, thick in patches and thin between them, drifting with the
+// clouds' wind; on average as dense as the haze without them. Version 42 added it.
+typedef struct EnhancementsMist
+{
+    float patchiness;           // 0 (the default) an even haze, 1 banks with clear air between them; clamped
+    float size;                 // meters across a bank; 0 or less the default, 40; clamped to 5 to 500
+} EnhancementsMist;
+
+// The scene's light: a lift of the tone-mapped picture, each channel x to x g / (1 + (g - 1) x) with g = 2 ^ exposure_ev,
+// which keeps black and white, for a weather the game lights darker than it should look. A lift of the HDR scene would not
+// hold: the game's eye adaptation meters it and takes it back. Version 43 added it.
+typedef struct EnhancementsSceneLight
+{
+    float exposure_ev;          // 0 (the default) as the game lights it; clamped to -3 to 3
+} EnhancementsSceneLight;
+
 // The whole desired state. A later version appends one block per pass; size tells the add-on which fields the caller
 // knows, and fields past it keep their defaults.
 typedef struct EnhancementsSettings
@@ -599,6 +646,10 @@ typedef struct EnhancementsSettings
     EnhancementsAerial aerial;
     EnhancementsWater water;
     EnhancementsSunset sunset;
+    EnhancementsCloudPattern cloud_pattern;
+    EnhancementsRain rain;
+    EnhancementsMist mist;
+    EnhancementsSceneLight scene_light;
 } EnhancementsSettings;
 
 // Lens-sampled depth of field: over several frames, the caller moves the camera to points of a virtual aperture and
