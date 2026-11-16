@@ -105,13 +105,15 @@ cbuffer Constants : register(b0)
     float sky_aerial;           // EnhancementsAerial.distance: the scene's meters times this are the air's
     float sky_vegetation;       // EnhancementsCelestial.vegetation_scale; 1 while the pass has no albedo
     float sky_aerial_lit;       // 1: aerial_lit_ps.hlsl's share of lit air is bound for the haze; 0: all the air is lit
-    float sky_pad;
+    float sky_dome;             // 1: sky_dome_ps.hlsl drew the sky this frame, which the sky pass keeps
     float water_clarity;        // EnhancementsWater's
     float water_waves;
     float water_time;           // seconds, for the waves' motion
     float water_wind;           // radians from world +x toward +z, the way the wind blows the waves
     float water_size;           // EnhancementsWater.size
-    float3 water_pad;
+    float sky_moon_face;        // a full moon's face at the sky's scale, on average
+    float auto_pad;
+    float sky_sunset;           // EnhancementsSunset.strength
 };
 
 SamplerState point_clamp : register(s0);

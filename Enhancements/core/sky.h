@@ -22,6 +22,7 @@ namespace enhancements
         float ground_albedo = 0.3f; // the planet's ground below the horizon
         float altitude_km = 0.2f;   // the viewer's height above the ground
         float ozone = 1;            // multiplies the ozone layer's absorption: 1 the earth's, which keeps the twilight sky blue
+        float sunset = 0;           // turns light the air reddened toward pink, 0 not at all to 1: the stylized sunset
     };
 
     // The atmosphere's lookup tables for a setting: the transmittance to the atmosphere's top, and the multiple
@@ -63,6 +64,8 @@ namespace enhancements
 
     // The moon's angular radius at its mean distance, in radians.
     constexpr float kMoonRadius = 0.004528f;
+    // The drawn moon's width over the real one's, about 9 degrees across as games draw it.
+    constexpr float kMoonDrawn = 20;
 
     // The sunlit moon's radiance over its albedo (its mean's multiple) and its Lommel-Seeliger shading
     // cos i / (cos i + cos e), in the sun's units, at a phase angle: the disc then sends moon_illuminance's light, the
@@ -87,17 +90,23 @@ namespace enhancements
     // How the physical sky shows in the game's units until the night has an exposure of its own: the sun straight
     // overhead lights a white surface facing it as the game's day light does, white, so the sun's color through the air
     // at the zenith is the white balance. Once the light on a level floor falls below the sun's at 10 degrees up, the
-    // exposure follows it by twilight_power (1 would keep a floor as bright as then) for at most night_stops stops, so
-    // the blue hour stays blue and the stars show.
+    // exposure follows it by 0.85 (1 would keep a floor as bright as then), so the blue hour stays blue, and once it falls
+    // below the sun's at 6 degrees down, by night_power, which Night brightness sets; for at most night_stops stops.
     struct SkyExposure
     {
         float day_light = 1.5f;     // the luminance the game's day sun shows on a white surface facing it
-        float twilight_power = 0.85f;
+        float night_power = 0.85f;
         float night_stops = 17;
     };
 
     // The provisional exposure's multiple over a day's: 1 until the light on a level floor falls below the sun's at 10 degrees.
     float exposure_gain(const Atmosphere &atmosphere, const SkyLight &sun, const SkyLight &moon, const SkyExposure &exposure);
+
+    // The share of auto exposure the night leaves: all of it till the sun is 6 degrees down, none once it is 12 down. At
+    // night auto exposure aimed for a day's middle gray and showed the night as day; Night brightness alone sets it.
+    float auto_exposure_share(const SkyLight &sun);
+    // The stops auto exposure lifted the blue hour by, which the provisional exposure takes over as auto exposure fades.
+    constexpr float kNightLiftStops = 3;
 
     // Game units per unit of the sun's light above the atmosphere, per channel.
     Vec3f sky_scale(const Atmosphere &atmosphere, const SkyLight &sun, const SkyLight &moon, const SkyExposure &exposure);
@@ -111,9 +120,15 @@ namespace enhancements
         SkyLight sun, moon;
         SkyExposure exposure;
         float haze = 0.1f;          // SkySettings::aerosol_depth
+        float sunset = 0;           // SkySettings::sunset
     };
 
+    // The moon's direct light on the world over its real light: at its real light the moonlit ground showed black under a
+    // bright moonlit sky, so the world takes more of it, which the drawn sky and the exposure do not.
+    constexpr float kMoonOnWorld = 3;
+
     // How the physical sky lights the world, in the game's units at sky_scale, so the world takes the drawn sky's exposure.
+    // The moon's direct light is kMoonOnWorld times its real light.
     struct WorldLight
     {
         Vec3f sun, moon;            // each body's direct light on a white surface facing it
@@ -126,7 +141,8 @@ namespace enhancements
     Vec3f sky_light(const Atmosphere &atmosphere, const Vec3f &view, const SkyRequest &request, const Vec3f &scale);
 
     // The light that lights clouds altitude_km above the ground: the sun while its light there passes the moon's, else
-    // the moon.
+    // the moon. The stylized sunset lights them as if they stood up to kSunsetLiftKm higher, as shaders/clouds_ps.hlsl does.
+    constexpr float kSunsetLiftKm = 8;
     SkyLight cloud_light(const Atmosphere &atmosphere, const SkyRequest &request, float altitude_km);
 
     // The physical sky as the tracer's sky map, at sky_scale. Every texel is real.

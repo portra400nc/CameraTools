@@ -121,13 +121,15 @@ namespace enhancements
         float sky_aerial;
         float sky_vegetation;
         float sky_aerial_lit;
-        float sky_pad;
+        float sky_dome;
         float water_clarity;
         float water_waves;
         float water_time;
         float water_wind;
         float water_size;
-        float water_pad[3];
+        float sky_moon_face;
+        float auto_pad;
+        float sky_sunset;
     };
     static_assert(sizeof(Constants) == 896 && offsetof(Constants, water_clarity) == 864 && offsetof(Constants, sky_aerial) == 848 && offsetof(Constants, sky_vegetation) == 852 && offsetof(Constants, sky_toward_sun) == 736 && offsetof(Constants, sky_cloud_illuminance) == 844 && offsetof(Constants, cloud_prev_world_to_view) == 576 && offsetof(Constants, cloud_phase) == 704
         && sizeof(Constants) % 16 == 0 && offsetof(Constants, cloud_coverage) == 496 && offsetof(Constants, cloud_map_center) == 528
@@ -169,9 +171,12 @@ namespace enhancements
             c.sky_moon_illuminance = sky.request.moon.illuminance;
             c.sky_moon_radiance = sky.stars ? moon_radiance(sky.moon_phase) : 0;
             c.sky_earthshine = sky.stars ? earthshine_radiance(sky.moon_phase) : 0;
+            // A full moon's face at the sky's scale, on average: its Lommel-Seeliger shading is a half at the center.
+            c.sky_moon_face = 0.5f * moon_radiance(0) * (0.2126f * sky.scale[0] + 0.7152f * sky.scale[1] + 0.0722f * sky.scale[2]);
             c.sky_cloud_physical = 0;
             c.sky_cloud_illuminance = 0;
             c.sky_aerial = sky.aerial;
+            c.sky_sunset = sky.request.sunset;
             c.sky_vegetation = sky.vegetation;
         }
 
@@ -819,6 +824,7 @@ namespace enhancements
             && SUCCEEDED(device->CreatePixelShader(kSkyPs, sizeof kSkyPs, nullptr, &made.sky_ps_))
             && SUCCEEDED(device->CreatePixelShader(kAerialLitPs, sizeof kAerialLitPs, nullptr, &made.aerial_lit_ps_))
             && SUCCEEDED(device->CreatePixelShader(kWaterPs, sizeof kWaterPs, nullptr, &made.water_ps_))
+            && SUCCEEDED(device->CreatePixelShader(kSkyDomePs, sizeof kSkyDomePs, nullptr, &made.sky_dome_ps_))
             && SUCCEEDED(device->CreateBlendState(&water_blend, &made.water_blend_))
             && SUCCEEDED(device->CreateVertexShader(kStarsVs, sizeof kStarsVs, nullptr, &made.stars_vs_))
             && SUCCEEDED(device->CreatePixelShader(kStarsPs, sizeof kStarsPs, nullptr, &made.stars_ps_))
@@ -1445,8 +1451,8 @@ namespace enhancements
         return true;
     }
 
-    std::optional<GameCall> Gpu::run_clouds(const FrameMap &map, const CloudSettings &settings, const Camera &camera, const SunShadowConstants &sun,
-        const float wind[2], uint64_t frame, bool flip, const SkyDraw *physical)
+    std::optional<GameCall> Gpu::run_clouds(const FrameMap &map, const CloudSettings &settings, const Camera &camera, const float wind[2], uint64_t frame,
+        bool flip, const SkyDraw *physical)
     {
         constexpr uint32_t kCloudMapSize = 2048;    // kCloudMapSize in shaders/clouds.hlsli
         const Texture &scene = *map[Entry::hdr_scene], &depth = *map[Entry::depth];
@@ -1454,12 +1460,17 @@ namespace enhancements
         const Size half = { (map.render.width + 1) / 2, (map.render.height + 1) / 2 }, quarter = { (half.width + 1) / 2, (half.height + 1) / 2 };
         ID3D11Device *d = device_.Get();
         Constants constants;
-        if (!sun_ready_ || !scene_in_.sync(d, native(scene), scene_format, false) || !scene_out_.sync(d, native(scene), scene_format, true)
+        if (!scene_in_.sync(d, native(scene), scene_format, false) || !scene_out_.sync(d, native(scene), scene_format, true)
             || !depth_.sync(d, native(depth), static_cast<DXGI_FORMAT>(depth.format), false)
             || !cloud_map_.sync(d, { kCloudMapSize, kCloudMapSize }, DXGI_FORMAT_R16_FLOAT) || !cloud_rays_.sync(d, quarter, DXGI_FORMAT_R16G16B16A16_FLOAT)
             || !cloud_history_[0].sync(d, half, DXGI_FORMAT_R16G16B16A16_FLOAT) || !cloud_history_[1].sync(d, half, DXGI_FORMAT_R16G16B16A16_FLOAT)
             || !pass_constants(camera, map.render, flip, constants))
             return std::nullopt;
+        // The camera's place in the world, from its world-to-view matrix's rotation and translation.
+        const float *m = camera.world_to_view;
+        float eye[3];
+        for (int k = 0; k < 3; k++)
+            eye[k] = -(m[k] * m[3] + m[4 + k] * m[7] + m[8 + k] * m[11]);
         constants.cloud_coverage = settings.coverage;
         constants.cloud_base = settings.base;
         constants.cloud_thickness = settings.thickness;
@@ -1477,12 +1488,12 @@ namespace enhancements
         // The map reaches the rays that leave the layer's base about 3 degrees above the horizon, at 8 to 16 texels a cell,
         // in quarter octaves so the map is baked again only when the layer or the camera's height moves it far. Its center
         // moves in steps of 64 texels, and the fade has fallen to e^-2.8 at its edge.
-        const float above = std::max(settings.base - sun.camera[1], settings.thickness);
+        const float above = std::max(settings.base - eye[1], settings.thickness);
         const float wanted = std::clamp(40.0f * above, settings.size * kCloudMapSize / 16, settings.size * kCloudMapSize / 8);
         constants.cloud_map_extent = std::exp2(std::round(std::log2(wanted) * 4) / 4);
         constants.cloud_fade = constants.cloud_map_extent * 0.18f;
         const float step = constants.cloud_map_extent / kCloudMapSize * 64;
-        const float camera_x = sun.camera[0], camera_z = sun.camera[2];
+        const float camera_x = eye[0], camera_z = eye[2];
         constants.cloud_map_center[0] = std::round((camera_x + wind[0]) / step) * step;
         constants.cloud_map_center[1] = std::round((camera_z + wind[1]) / step) * step;
         // The march's sample offsets turn by the golden ratio each frame, and the history follows the camera's turn and keeps
@@ -1501,7 +1512,7 @@ namespace enhancements
         cloud_still_ = still ? cloud_still_ + 1 : 0;
         constants.cloud_wind_step[0] = continues ? wind[0] - cloud_prev_wind_[0] : 0.0f;
         constants.cloud_wind_step[1] = continues ? wind[1] - cloud_prev_wind_[1] : 0.0f;
-        constants.cloud_camera_height = sun.camera[1];
+        constants.cloud_camera_height = eye[1];
         cloud_prev_wind_[0] = wind[0];
         cloud_prev_wind_[1] = wind[1];
         constants.cloud_blend = !continues ? 1.0f : std::max(0.3f / (1.0f + static_cast<float>(cloud_still_) / 16.0f), 0.03f);
@@ -1584,7 +1595,7 @@ namespace enhancements
     }
 
     std::optional<GameCall> Gpu::run_sky(const FrameMap &map, const SkyDraw &sky, const Camera &camera, bool flip,
-        const std::vector<EnhancementsShotLight> &lamps, const SunShadowConstants *sun)
+        const std::vector<EnhancementsShotLight> &lamps, const SunShadowConstants *sun, bool dome)
     {
         constexpr Size kView = { 256, 128 };   // kSkyViewSize in shaders/sky.hlsli
         const Texture &scene = *map[Entry::hdr_scene], &depth = *map[Entry::depth];
@@ -1610,6 +1621,7 @@ namespace enhancements
         if (!vegetation)
             constants.sky_vegetation = 1;
         constants.sky_aerial_lit = shaded ? 1.0f : 0.0f;
+        constants.sky_dome = dome ? 1.0f : 0.0f;
         if (shaded)
         {
             constants.sun_cascades = sun->cascades;
@@ -1646,7 +1658,7 @@ namespace enhancements
         draw_fullscreen(sky_view_ps_.Get(), tables, kSrvSlots, view_out, 5, kView);
         ID3D11ShaderResourceView *const drawn[kSrvSlots] = { scene_in_.srv(), sky_view_[0].srv(), depth_.srv(), sky_view_[1].srv(), sky_view_[2].srv(),
             sky_view_[3].srv(), sky_view_[4].srv(), moon_face_srv_.Get(), shaded ? aerial_lit_.srv() : nullptr, sky_transmittance_srv_.Get(), sky_multiple_srv_.Get(),
-            vegetation ? depth_.stencil_srv() : nullptr, vegetation ? normals_.srv() : nullptr, vegetation ? albedo_.srv() : nullptr };
+            vegetation ? depth_.stencil_srv() : nullptr, vegetation ? normals_.srv() : nullptr, vegetation ? albedo_.srv() : nullptr, last_auto_exposure() };
         draw_fullscreen(sky_ps_.Get(), drawn, kSrvSlots, scene_out_.rtv(), map.render);
         if (sky.stars && star_count_ > 0)
         {
@@ -2200,10 +2212,9 @@ namespace enhancements
         water_frame_ = frame;
     }
 
-    bool Gpu::draw_water(const WaterDraw &w, const FrameMap &map, const SkyDraw &sky, const PhysicalWaterSettings &water, const Camera &camera,
+    bool Gpu::draw_water(const GameDraw &w, const FrameMap &map, const SkyDraw &sky, const PhysicalWaterSettings &water, const Camera &camera,
         bool flip, uint64_t frame, float seconds, float wind_radians)
     {
-        ID3D11DeviceContext1 *c = context_.Get();
         // A frame whose forward step came after some of its water copies the scene at its first water draw instead, so
         // no water of the frame is left to the game.
         if (frame != water_frame_)
@@ -2219,22 +2230,10 @@ namespace enhancements
         k.water_wind = wind_radians;
         upload(k);
 
-        // The game's bindings, which its next draws still expect.
-        constexpr UINT kSlots = 22, kSamplers = 4;
-        ID3D11ShaderResourceView *game_srvs[kSlots] = {};
-        ID3D11SamplerState *game_samplers[kSamplers] = {};
-        ID3D11Buffer *game_cb = nullptr;
-        UINT cb_first = 0, cb_count = 0;
-        ComPtr<ID3D11PixelShader> game_ps;
-        ID3D11ClassInstance *classes[256] = {};
-        UINT class_count = 256;
-        c->PSGetShaderResources(0, kSlots, game_srvs);
-        c->PSGetSamplers(0, kSamplers, game_samplers);
-        c->PSGetConstantBuffers1(0, 1, &game_cb, &cb_first, &cb_count);
-        c->PSGetShader(&game_ps, classes, &class_count);
-
-        ID3D11ShaderResourceView *ours[kSlots] = {};
-        ours[0] = game_srvs[0];
+        ID3D11ShaderResourceView *game_depth = nullptr;
+        context_->PSGetShaderResources(0, 1, &game_depth);
+        ID3D11ShaderResourceView *ours[kGameSlots] = {};
+        ours[0] = game_depth;
         ours[9] = sky_transmittance_srv_.Get();
         ours[10] = sky_multiple_srv_.Get();
         ours[16] = water_scene_.srv();
@@ -2243,18 +2242,65 @@ namespace enhancements
         ours[19] = sky_view_[2].srv();
         ours[20] = sky_view_[3].srv();
         ours[21] = sky_view_[4].srv();
-        ID3D11SamplerState *const samplers[kSamplers] = { point_.Get(), linear_.Get(), lit_compare_.Get(), wrap_.Get() };
-        ID3D11Buffer *const buffers[] = { constants_.Get() };
-        c->PSSetShaderResources(0, kSlots, ours);
-        c->PSSetSamplers(0, kSamplers, samplers);
-        c->PSSetConstantBuffers(0, 1, buffers);
+        draw_in_place(w, water_ps_.Get(), ours, water_blend_.Get());
+        if (game_depth)
+            game_depth->Release();
+        return true;
+    }
+
+    bool Gpu::draw_sky_dome(const GameDraw &w, const FrameMap &map, const SkyDraw &sky, const Camera &camera, bool flip)
+    {
+        Constants k;
+        if (!sky.atmosphere || !sky_view_[4].srv() || !sync_sky_tables(sky.atmosphere) || !pass_constants(camera, map.render, flip, k))
+            return false;
+        put_sky(sky, k);
+        upload(k);
+        ID3D11ShaderResourceView *ours[kGameSlots] = {};
+        ours[1] = sky_view_[0].srv();
+        ours[3] = sky_view_[1].srv();
+        ours[4] = sky_view_[2].srv();
+        ours[5] = sky_view_[3].srv();
+        ours[6] = sky_view_[4].srv();
+        ours[7] = moon_face_srv_.Get();
+        ours[9] = sky_transmittance_srv_.Get();
+        ours[10] = sky_multiple_srv_.Get();
+        ours[14] = last_auto_exposure();
+        draw_in_place(w, sky_dome_ps_.Get(), ours, nullptr);
+        return true;
+    }
+
+    void Gpu::draw_in_place(const GameDraw &w, ID3D11PixelShader *ps, ID3D11ShaderResourceView *const *srvs, ID3D11BlendState *blend)
+    {
+        ID3D11DeviceContext1 *c = context_.Get();
+        // The game's bindings, which its next draws still expect.
+        constexpr UINT kSamplers = 4;
+        ID3D11ShaderResourceView *game_srvs[kGameSlots] = {};
+        ID3D11SamplerState *game_samplers[kSamplers] = {};
+        ID3D11Buffer *game_cb = nullptr;
+        UINT cb_first = 0, cb_count = 0;
+        ComPtr<ID3D11PixelShader> game_ps;
+        ID3D11ClassInstance *classes[256] = {};
+        UINT class_count = 256;
+        c->PSGetShaderResources(0, kGameSlots, game_srvs);
+        c->PSGetSamplers(0, kSamplers, game_samplers);
+        c->PSGetConstantBuffers1(0, 1, &game_cb, &cb_first, &cb_count);
+        c->PSGetShader(&game_ps, classes, &class_count);
         ComPtr<ID3D11BlendState> game_blend;
         FLOAT game_factor[4];
         UINT game_mask = 0;
         c->OMGetBlendState(&game_blend, game_factor, &game_mask);
-        const FLOAT factor[4] = { 0, 0, 0, 0 };
-        c->OMSetBlendState(water_blend_.Get(), factor, 0xffffffff);
-        c->PSSetShader(water_ps_.Get(), nullptr, 0);
+
+        ID3D11SamplerState *const samplers[kSamplers] = { point_.Get(), linear_.Get(), lit_compare_.Get(), wrap_.Get() };
+        ID3D11Buffer *const buffers[] = { constants_.Get() };
+        c->PSSetShaderResources(0, kGameSlots, srvs);
+        c->PSSetSamplers(0, kSamplers, samplers);
+        c->PSSetConstantBuffers(0, 1, buffers);
+        if (blend)
+        {
+            const FLOAT factor[4] = { 0, 0, 0, 0 };
+            c->OMSetBlendState(blend, factor, 0xffffffff);
+        }
+        c->PSSetShader(ps, nullptr, 0);
         if (w.indexed)
             c->DrawIndexedInstanced(w.count, w.instances, w.first, w.vertex_offset, w.first_instance);
         else
@@ -2262,7 +2308,7 @@ namespace enhancements
 
         c->OMSetBlendState(game_blend.Get(), game_factor, game_mask);
         c->PSSetShader(game_ps.Get(), classes, class_count);
-        c->PSSetShaderResources(0, kSlots, game_srvs);
+        c->PSSetShaderResources(0, kGameSlots, game_srvs);
         c->PSSetSamplers(0, kSamplers, game_samplers);
         c->PSSetConstantBuffers1(0, 1, &game_cb, &cb_first, &cb_count);
         for (ID3D11ShaderResourceView *v : game_srvs)
@@ -2276,13 +2322,19 @@ namespace enhancements
         for (UINT i = 0; i < class_count; i++)
             if (classes[i])
                 classes[i]->Release();
-        return true;
     }
 
     uint64_t Gpu::bound_pixel_shader() const
     {
         ComPtr<ID3D11PixelShader> shader;
         context_->PSGetShader(&shader, nullptr, nullptr);
+        return reinterpret_cast<uintptr_t>(shader.Get());
+    }
+
+    uint64_t Gpu::bound_vertex_shader() const
+    {
+        ComPtr<ID3D11VertexShader> shader;
+        context_->VSGetShader(&shader, nullptr, nullptr);
         return reinterpret_cast<uintptr_t>(shader.Get());
     }
 

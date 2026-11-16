@@ -32,7 +32,7 @@ namespace enhancements
     struct TraceSave;   // core/trace_files.h
 
     // Our shaders declare registers only inside these ranges, and StateGuard saves and restores exactly these.
-    constexpr UINT kSrvSlots = 14;      // t0..t13; the trace kernel uses t0..t6, the gather kernel t0..t8, the reflection kernel all
+    constexpr UINT kSrvSlots = 15;      // t0..t14; the trace kernel uses t0..t6, the gather kernel t0..t8, the reflection kernel all
     constexpr UINT kSamplerSlots = 4;   // s0..s3
     constexpr UINT kCbSlots = 5;        // b0..b4
     constexpr UINT kUavSlots = 6;       // u0..u5, u5 the reflection kernel's sums; before it u0..u4, compute only: the trace kernels' history and counters, the gather's two buffers, and
@@ -53,6 +53,7 @@ namespace enhancements
         SkyLight cloud_light;       // cloud_light's at the clouds' base
         float aerial = 0;           // PhysicalSkySettings::aerial
         float vegetation = 1;       // Celestial::vegetation_scale
+        float auto_share = 1;       // auto_exposure_share's
     };
 
     // Captures, on construction, the pipeline state our work can change, nulls the stages we never use (GS, HS, DS and
@@ -353,13 +354,14 @@ namespace enhancements
         // The volume clouds' two noise textures, generated once on the GPU. false when one could not be made.
         bool make_cloud_noise();
         // With physical, the clouds take its sunlight or moonlight at their height in place of the camera's sun.
-        std::optional<GameCall> run_clouds(const FrameMap &map, const CloudSettings &settings, const Camera &camera, const SunShadowConstants &sun,
+        std::optional<GameCall> run_clouds(const FrameMap &map, const CloudSettings &settings, const Camera &camera,
             const float wind[2], uint64_t frame, bool flip, const SkyDraw *physical);
         // The physical sky over the sky's pixels: the air's tables uploaded when the atmosphere is new, the view tables
         // drawn for this frame's lights, the sky, the sun and the moon drawn over the mirrored HDR scene, the stars added
         // where the sky shows, and the result copied over the game's. Empty when a texture of ours failed.
+        // dome: draw_sky_dome drew the sky this frame, so the sky's pixels are kept.
         std::optional<GameCall> run_sky(const FrameMap &map, const SkyDraw &sky, const Camera &camera, bool flip,
-            const std::vector<EnhancementsShotLight> &lamps, const SunShadowConstants *sun);
+            const std::vector<EnhancementsShotLight> &lamps, const SunShadowConstants *sun, bool dome);
         // A traced shot's lights added to the HDR scene behind their traced visibility; run_trace mirrored what it reads this frame.
         std::optional<GameCall> run_traced_lights(const FrameMap &map, const Camera &camera, bool flip, TraceGpu &trace);
         // The normals, albedo and material ids the character light pass reads at bloom, copied at the combine step while they
@@ -422,22 +424,28 @@ namespace enhancements
         // That copy once the GPU has it, read without waiting: RGBA floats, rows as stored. not_ready until then.
         Readback::Read read_dng(std::vector<float> &rgba);
 
-        // The pixel shader bound now, as the handle ReShade's pipeline events name it by, or 0.
+        // The pixel and the vertex shader bound now, as the handles ReShade's pipeline events name them by, or 0.
         uint64_t bound_pixel_shader() const;
+        uint64_t bound_vertex_shader() const;
         // The HDR scene physical water sees through and mirrors, copied at the forward step of frame.
         void copy_water_scene(const FrameMap &map, uint64_t frame);
-        // One of the game's water draws, with its own geometry and state, drawn with our water pixel shader in place of
-        // its own; the pixel shader's bindings are the game's again after. The first of a frame that has no copy of the
-        // scene yet takes one. false, and nothing drawn, when no copy could be made or the sky's tables are not there.
-        struct WaterDraw
+        // A draw of the game's, to draw again with a pixel shader of ours.
+        struct GameDraw
         {
             bool indexed = false;   // DrawIndexedInstanced's arguments, else DrawInstanced's
             uint32_t count = 0, instances = 0, first = 0;
             int32_t vertex_offset = 0;
             uint32_t first_instance = 0;
         };
-        bool draw_water(const WaterDraw &draw, const FrameMap &map, const SkyDraw &sky, const PhysicalWaterSettings &water, const Camera &camera,
+        // One of the game's water draws, with its own geometry and state, drawn with our water pixel shader in place of
+        // its own; the pixel shader's bindings are the game's again after. The first of a frame that has no copy of the
+        // scene yet takes one. false, and nothing drawn, when no copy could be made or the sky's tables are not there.
+        bool draw_water(const GameDraw &draw, const FrameMap &map, const SkyDraw &sky, const PhysicalWaterSettings &water, const Camera &camera,
             bool flip, uint64_t frame, float seconds, float wind_radians);
+        // The game's sky dome draw, drawn with sky_dome_ps.hlsl in place of its own, so what the game draws over its sky
+        // after it lands on the physical sky; the sky's tables are the last sky pass's. false, and nothing drawn, before
+        // the sky pass has made them.
+        bool draw_sky_dome(const GameDraw &draw, const FrameMap &map, const SkyDraw &sky, const Camera &camera, bool flip);
         // Copies the grade a tone map shader's layout names from the game's bound pixel shader constants at b0 into
         // game_grade_. Called at the game's tone map draw before any pass of ours draws, since a pass binds its own b0.
         // false when no constants are bound or they are too small for the layout.
@@ -526,6 +534,13 @@ namespace enhancements
         std::optional<RawFrame> read_view() const { return copies_[2].read(context_.Get()); }
 
     private:
+        // The pixel shader resource slots a draw of the game's binds, which draw_in_place saves and puts back.
+        static constexpr UINT kGameSlots = 22;
+        // The stops the last tone map added, or null when it metered none.
+        ID3D11ShaderResourceView *last_auto_exposure() const { return exposure_kept_ ? exposure_[exposure_at_ ^ 1].srv() : nullptr; }
+        // Draws the game's draw with ps and srvs (kGameSlots of them) and our samplers and constants, at blend, or at the
+        // game's own blend when null, and binds the game's pixel shader, its resources, samplers and b0 again after.
+        void draw_in_place(const GameDraw &draw, ID3D11PixelShader *ps, ID3D11ShaderResourceView *const *srvs, ID3D11BlendState *blend);
         void draw_fullscreen(ID3D11PixelShader *shader, ID3D11ShaderResourceView *const *srvs, UINT srv_count, ID3D11RenderTargetView *target, Size size,
             ID3D11BlendState *blend = nullptr);
         void draw_fullscreen(ID3D11PixelShader *shader, ID3D11ShaderResourceView *const *srvs, UINT srv_count, ID3D11RenderTargetView *const *targets,
@@ -552,7 +567,7 @@ namespace enhancements
         ComPtr<ID3D11Device> device_;
         ComPtr<ID3D11DeviceContext1> context_;
         ComPtr<ID3D11VertexShader> fullscreen_vs_, dof_sprite_vs_, stars_vs_;
-        ComPtr<ID3D11PixelShader> sky_view_ps_, sky_ps_, stars_ps_, aerial_lit_ps_, water_ps_;
+        ComPtr<ID3D11PixelShader> sky_view_ps_, sky_ps_, sky_dome_ps_, stars_ps_, aerial_lit_ps_, water_ps_;
         ComPtr<ID3D11BlendState> water_blend_;  // target 0: the color added; the others untouched
         ComPtr<ID3D11Buffer> night_lamps_constants_;  // core/night_lamps.h NightLamps at b4
         // The physical sky's air tables, R32G32B32A32_FLOAT, uploaded from sky_air_; the moon's face, R8G8B8A8_UNORM 512 a side;

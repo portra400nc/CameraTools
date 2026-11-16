@@ -145,6 +145,16 @@ namespace enhancements
             return exp_of(scale(depth, -1));
         }
 
+        // The stylized sunset: light the air reddened, by how much its blue fell behind its red, gains blue from its red
+        // and loses some green, so a peach or orange sun turns pink; white light keeps its color.
+        Vec3f rose(const SkySettings &s, const Vec3f &t)
+        {
+            if (s.sunset <= 0 || t[0] <= 0)
+                return t;
+            const float k = s.sunset * clamp01(1 - t[2] / t[0]);
+            return { t[0], t[1] * (1 - 0.35f * k), std::min(t[2] + 0.6f * k * t[0], 1.0f) };
+        }
+
         void make_transmittance(Atmosphere &a)
         {
             a.transmittance.resize(size_t(kTransmittanceWidth) * kTransmittanceHeight);
@@ -153,7 +163,7 @@ namespace enhancements
                 {
                     float r, mu;
                     transmittance_r_mu((x + 0.5f) / kTransmittanceWidth, (y + 0.5f) / kTransmittanceHeight, r, mu);
-                    a.transmittance[size_t(y) * kTransmittanceWidth + x] = integrate_transmittance(a.settings, r, mu);
+                    a.transmittance[size_t(y) * kTransmittanceWidth + x] = rose(a.settings, integrate_transmittance(a.settings, r, mu));
                 }
         }
 
@@ -251,6 +261,7 @@ namespace enhancements
         a.settings.ground_albedo = clamp01(settings.ground_albedo);
         a.settings.altitude_km = std::min(std::max(settings.altitude_km, 0.001f), 50.0f);
         a.settings.ozone = std::min(std::max(settings.ozone, 0.0f), 10.0f);
+        a.settings.sunset = clamp01(settings.sunset);
         make_transmittance(a);
         make_multiple(a);
         make_irradiance(a);
@@ -262,7 +273,7 @@ namespace enhancements
         const float r = kGround + std::min(std::max(settings.altitude_km, 0.001f), 50.0f), mu = std::min(std::max(toward_y, -1.0f), 1.0f);
         SkySettings clamped = settings;
         clamped.aerosol_depth = std::min(std::max(settings.aerosol_depth, 0.0f), 2.0f);
-        return scale(integrate_transmittance(clamped, r, mu), light_visible(r, mu));
+        return scale(rose(clamped, integrate_transmittance(clamped, r, mu)), light_visible(r, mu));
     }
 
     Vec3f sky_transmittance(const Atmosphere &atmosphere, const Vec3f &toward_light)
@@ -332,6 +343,7 @@ namespace enhancements
 
     SkyLight cloud_light(const Atmosphere &a, const SkyRequest &request, float altitude_km)
     {
+        altitude_km += request.sunset * kSunsetLiftKm;
         const float sun = request.sun.illuminance * luminance_of(transmittance_at(a, altitude_km, request.sun.toward));
         const float moon = request.moon.illuminance * luminance_of(transmittance_at(a, altitude_km, request.moon.toward));
         return sun >= moon ? request.sun : request.moon;
@@ -344,8 +356,9 @@ namespace enhancements
         // 22 magnitudes per square arcsecond, a little over half of it airglow, over the sun's -26.74 and a square
         // arcsecond's 2.35e-11 steradians.
         constexpr float kZenith = 1.35e-9f, kAirglow = 0.6f;
-        // Green from oxygen's 557.7 nm line over red from its 630 nm and the hydroxyl bands, at luminance 1.
-        constexpr Vec3f kAirglowColor = { 0.62f, 1.07f, 0.52f };
+        // A night blue at luminance 1, as the eye sees a moonless sky: a camera finds oxygen's green 557.7 nm line, which
+        // Night brightness's exposure turned into an olive sky.
+        constexpr Vec3f kAirglowColor = { 0.80f, 1.0f, 1.45f };
         const float ratio = kGround / (kGround + 90), edge_on = 1 / std::sqrt(std::max(1 - ratio * ratio * (1 - view[1] * view[1]), 1e-4f));
         const float background = kZenith * (1 - kAirglow);
         const Vec3f glow = add(scale(kAirglowColor, kZenith * kAirglow * edge_on), Vec3f { background, background, background });
@@ -380,9 +393,21 @@ namespace enhancements
     {
         const float light = level_illuminance(a, sun) + level_illuminance(a, moon) + night_floor(a);
         const float low_sun = level_illuminance(a, { { 0.98481f, 0.17365f, 0 }, 1 });
-        if (light < low_sun && light > 0)
-            return std::min(std::pow(low_sun / light, std::max(exposure.twilight_power, 0.0f)), std::exp2(std::max(exposure.night_stops, 0.0f)));
-        return 1;
+        if (!(light < low_sun && light > 0))
+            return 1;
+        const float dusk = level_illuminance(a, { { 0.99452f, -0.10453f, 0 }, 1 }) + night_floor(a);
+        float gain = std::pow(low_sun / std::max(light, dusk), 0.85f);
+        if (light < dusk)
+            gain *= std::pow(dusk / light, std::max(exposure.night_power, 0.0f));
+        // The lift auto exposure gave the blue hour, taken over as it fades out, so the night follows on without a jump.
+        gain *= std::exp2(kNightLiftStops * (1 - auto_exposure_share(sun)));
+        return std::min(gain, std::exp2(std::max(exposure.night_stops, 0.0f)));
+    }
+
+    float auto_exposure_share(const SkyLight &sun)
+    {
+        const float degrees = std::asin(std::min(std::max(sun.toward[1], -1.0f), 1.0f)) * 180 / kPi;
+        return clamp01((degrees + 12) / 6);
     }
 
     Vec3f sky_scale(const Atmosphere &a, const SkyLight &sun, const SkyLight &moon, const SkyExposure &exposure)
@@ -401,7 +426,7 @@ namespace enhancements
         };
         const float day = sky_floor(a, { { 0, 1, 0 }, 1 });
         const float now = sky_floor(a, request.sun) + sky_floor(a, request.moon) + night_floor(a);
-        return { direct(request.sun), direct(request.moon), day > 0 ? now * exposure_gain(a, request.sun, request.moon, request.exposure) / day : 0 };
+        return { direct(request.sun), scale(direct(request.moon), kMoonOnWorld), day > 0 ? now * exposure_gain(a, request.sun, request.moon, request.exposure) / day : 0 };
     }
 
     Vec3f sky_light(const Atmosphere &a, const Vec3f &view, const SkyRequest &request, const Vec3f &k)
@@ -464,8 +489,8 @@ namespace enhancements
         {
             return dot(x.toward, y.toward) < 0.9999905f || std::fabs(x.illuminance - y.illuminance) > 0.01f * std::max(x.illuminance, y.illuminance);
         };
-        return light_differs(a.sun, b.sun) || light_differs(a.moon, b.moon) || a.haze != b.haze || a.exposure.day_light != b.exposure.day_light
-            || a.exposure.twilight_power != b.exposure.twilight_power || a.exposure.night_stops != b.exposure.night_stops;
+        return light_differs(a.sun, b.sun) || light_differs(a.moon, b.moon) || a.haze != b.haze || a.sunset != b.sunset || a.exposure.day_light != b.exposure.day_light
+            || a.exposure.night_power != b.exposure.night_power || a.exposure.night_stops != b.exposure.night_stops;
     }
 
     SkyBuilder::SkyBuilder() : thread_([this] { run(); }) {}
@@ -510,10 +535,11 @@ namespace enhancements
                 request = *pending_;
                 pending_.reset();
             }
-            if (!air || air->settings.aerosol_depth != std::min(std::max(request.haze, 0.0f), 2.0f))
+            if (!air || air->settings.aerosol_depth != std::min(std::max(request.haze, 0.0f), 2.0f) || air->settings.sunset != request.sunset)
             {
                 SkySettings settings;
                 settings.aerosol_depth = request.haze;
+                settings.sunset = request.sunset;
                 air = std::make_shared<const Atmosphere>(make_atmosphere(settings));
             }
             auto result = std::make_shared<SkyResult>();

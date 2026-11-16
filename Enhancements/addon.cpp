@@ -44,9 +44,13 @@ namespace enhancements
     namespace
     {
         // What the physical sky is built for from EnhancementsSetCelestial's bodies; the sun stays zero when they have none.
-        SkyRequest sky_request(const Celestial &bodies, float haze)
+        // The sunset's strength the add-on runs, for EnhancementsGetWorldLight, which its caller asks without the settings.
+        std::atomic<float> running_sunset { 0.0f };
+
+        SkyRequest sky_request(const Celestial &bodies, float haze, float sunset)
         {
             SkyRequest r;
+            r.sunset = std::clamp(sunset, 0.0f, 1.0f);
             r.sun = { bodies.toward_sun, 1 };
             if (bodies.stars)
                 r.moon = { bodies.toward_moon, moon_illuminance(bodies.moon_phase) };
@@ -221,6 +225,8 @@ namespace enhancements
         std::optional<Celestial> celestial;     // EnhancementsSetCelestial's newest
         uint64_t celestial_seen = 0;
         std::optional<SkyDraw> sky_draw;
+        uint64_t dome_frame = UINT64_MAX;   // the frame whose dome draw drew the physical sky
+        bool after_dome = false;        // the dome drew the physical sky and no targets were bound since
         bool ambient_physical_said = false;     // the log said the ambient pass took the physical sky's color
 
         // The ambient pass's and the traced ambient's level: with the physical sky, at its share of a day's sky light.
@@ -857,7 +863,8 @@ namespace enhancements
             }
             // The sky's sun from the bodies, or from the camera's sky sun before any came.
             const Celestial bodies = celestial.value_or(Celestial {});
-            SkyRequest live = sky_request(bodies, settings.sky.haze);
+            running_sunset = settings.sky.sunset;
+            SkyRequest live = sky_request(bodies, settings.sky.haze, settings.sky.sunset);
             if (live.sun.toward == Vec3f {})
                 live.sun.toward = { camera.toward_sky_sun[0], camera.toward_sky_sun[1], camera.toward_sky_sun[2] };
             if (live.sun.toward != Vec3f {} && (!live_sky_asked || sky_request_differs(*live_sky_asked, live)))
@@ -889,6 +896,7 @@ namespace enhancements
             draw.cloud_light = cloud_light(*draw.atmosphere, live, settings.clouds.base * 0.001f);
             draw.aerial = settings.sky.aerial;
             draw.vegetation = bodies.vegetation_scale;
+            draw.auto_share = auto_exposure_share(live.sun);
             game_lights_box.take(game_lights, game_lights_seen);
             sky_draw = draw;
             if (live_sky->version != trace_gpu.sky_version() && trace_gpu.set_sky(live_sky->map, live_sky->version))
@@ -1091,13 +1099,13 @@ namespace enhancements
                         const float radians = settings.clouds.wind_direction * 0.01745329f, step = settings.clouds.wind_speed * frame_seconds;
                         cloud_wind[0] = std::fmod(cloud_wind[0] + std::cos(radians) * step, 1.0e5f);
                         cloud_wind[1] = std::fmod(cloud_wind[1] + std::sin(radians) * step, 1.0e5f);
-                        call = gpu.run_clouds(map, settings.clouds, cloud_camera(), sun_parse.constants, cloud_wind, frames, settings.flip,
+                        call = gpu.run_clouds(map, settings.clouds, cloud_camera(), cloud_wind, frames, settings.flip,
                             sky_draw ? &*sky_draw : nullptr);
                         break;
                     }
                     case PassId::sky:
                         // Nothing to draw before the first map's atmosphere: the game's sky shows.
-                        call = sky_draw ? gpu.run_sky(map, *sky_draw, camera, settings.flip, game_lights, d.uses_sun ? &sun_parse.constants : nullptr) : std::optional<GameCall>(GameCall::keep);
+                        call = sky_draw ? gpu.run_sky(map, *sky_draw, camera, settings.flip, game_lights, d.uses_sun ? &sun_parse.constants : nullptr, dome_frame == frames) : std::optional<GameCall>(GameCall::keep);
                         break;
                     case PassId::traced_lights:
                         // Nothing to add before the trace has a sample at every pixel.
@@ -1112,7 +1120,12 @@ namespace enhancements
                             report.view == View::light_shafts);
                         break;
                     case PassId::tonemap:
-                        call = gpu.run_tonemap(map, settings.tonemap, grade.copied, grade.bloom, frame_seconds, frames);
+                    {
+                        // Auto exposure fades out at night, where Night brightness alone sets how bright it is.
+                        TonemapSettings tonemap = settings.tonemap;
+                        tonemap.auto_exposure *= sky_draw ? sky_draw->auto_share : 1.0f;
+                        call = gpu.run_tonemap(map, tonemap, grade.copied, grade.bloom, frame_seconds, frames);
+                    }
                         break;
                     case PassId::depth_of_field:
                         switch (dof_at_bloom(settings.depth_of_field.place, accumulate.mode))
@@ -1389,6 +1402,8 @@ namespace enhancements
 
         void on_bind_render_targets(command_list *cmd_list, uint32_t count, const resource_view *rtvs, resource_view dsv)
         {
+            if (cmd_list == immediate)
+                after_dome = false;
             if (!armed.load(std::memory_order_relaxed))
                 return;
             device *const dev = cmd_list->get_device();
@@ -1428,33 +1443,78 @@ namespace enhancements
             return feed(cmd_list, Draw { native });
         }
 
-        // The game's water pixel shaders, as a FrameCensus capture of 2026-11-15 found them drawing rivers and the sea after
-        // the deferred lighting: each reads the scene's depth and a reflection cubemap.
-        static constexpr uint64_t kWaterShaders[] = { 0xd0cbb44c71ad2188ull, 0x9a78a24d5649b66aull, 0xbf3f16de3240e952ull, 0xa90d4039bf47bcdeull };
-        uint64_t water_checked = 0;     // the pixel shader object last looked up, and whether it was water's
-        bool water_last = false;
+        // The game's water pixel shaders, as FrameCensus captures of 2026-11-15 and 16 found them drawing rivers, lakes and
+        // the sea after the deferred lighting: each reads the scene's depth and a reflection cubemap. Their vertex shaders
+        // drew nothing else in any capture, so a variant of the pixel shaders not seen yet is known by them.
+        static constexpr uint64_t kWaterShaders[] = { 0xd0cbb44c71ad2188ull, 0x9a78a24d5649b66aull, 0xbf3f16de3240e952ull, 0xa90d4039bf47bcdeull,
+            0x7d0d356e359a7d33ull };
+        static constexpr uint64_t kWaterVertexShaders[] = { 0xf33198578260cbc6ull, 0x4f8bfd2796105d86ull, 0x65aaa919ea82fe42ull };
+        // The game's sky dome. The sky objects, its sun, moon and stars, are the draws after it until the game binds other
+        // targets; the see-through things it draws later, such as the giant tree over Snezhnaya, are drawn over the sky at
+        // depth 0 too and stay.
+        static constexpr uint64_t kSkyDome = 0x7b771d2354311b7bull;
+        enum class GameShader : uint8_t { other, water, dome };
+        uint64_t shader_checked = 0;    // the pixel shader object last looked up, and what it draws
+        GameShader shader_kind = GameShader::other;
+        uint64_t vertex_checked = 0;    // the vertex shader object last looked up, and whether it is water's
+        bool vertex_water = false;
 
-        // A draw of the game's water, past the combine step with physical water on: drawn with our water instead. true
-        // when it was, and the game's draw is to be skipped.
-        bool draw_water(command_list *cmd_list, bool indexed, uint32_t count, uint32_t instances, uint32_t first, int32_t vertex_offset,
+        GameShader bound_shader()
+        {
+            const uint64_t bound = gpu.bound_pixel_shader();
+            if (bound != shader_checked)
+            {
+                shader_checked = bound;
+                const std::optional<ShaderCode> code = shaders.find(bound);
+                const uint64_t hash = code ? code->hash : 0;
+                shader_kind = std::find(std::begin(kWaterShaders), std::end(kWaterShaders), hash) != std::end(kWaterShaders) ? GameShader::water
+                    : hash == kSkyDome ? GameShader::dome
+                    : GameShader::other;
+            }
+            if (shader_kind != GameShader::other)
+                return shader_kind;
+            const uint64_t vertex = gpu.bound_vertex_shader();
+            if (vertex != vertex_checked)
+            {
+                vertex_checked = vertex;
+                const std::optional<ShaderCode> code = shaders.find(vertex);
+                vertex_water = code && std::find(std::begin(kWaterVertexShaders), std::end(kWaterVertexShaders), code->hash) != std::end(kWaterVertexShaders);
+            }
+            return vertex_water ? GameShader::water : GameShader::other;
+        }
+
+        // A draw of the game's sky or water, past the combine step with the physical sky on: its dome drawn with the
+        // physical sky, its sun, moon and stars left out after that, and with physical water on, its water drawn with ours. true
+        // when the game's draw is to be skipped.
+        bool draw_physical(command_list *cmd_list, bool indexed, uint32_t count, uint32_t instances, uint32_t first, int32_t vertex_offset,
             uint32_t first_instance)
         {
-            if (!armed.load(std::memory_order_relaxed) || cmd_list != immediate || !settings.enabled || !settings.sky.enabled || !settings.water.enabled
-                || !tracker.matched().has(Step::combine) || !gpu.ready())
+            if (!armed.load(std::memory_order_relaxed) || cmd_list != immediate || !settings.enabled || !settings.sky.enabled
+                || !tracker.matched().has(Step::combine) || !gpu.ready() || !sky_draw)
                 return false;
-            const uint64_t bound = gpu.bound_pixel_shader();
-            if (bound != water_checked)
+            if (after_dome)
+                return true;
+            const Gpu::GameDraw draw { indexed, count, instances, first, vertex_offset, first_instance };
+            switch (bound_shader())
             {
-                water_checked = bound;
-                const std::optional<ShaderCode> code = shaders.find(bound);
-                water_last = code && std::find(std::begin(kWaterShaders), std::end(kWaterShaders), code->hash) != std::end(kWaterShaders);
+            case GameShader::dome:
+                if (!gpu.draw_sky_dome(draw, tracker.map(), *sky_draw, camera, settings.flip))
+                    return false;
+                dome_frame = frames;
+                after_dome = true;
+                return true;
+            case GameShader::water:
+            {
+                if (!settings.water.enabled)
+                    return false;
+                // The game's own time, so the waves stand still while it is paused.
+                const float seconds = celestial ? celestial->water_seconds : 0.0f;
+                return gpu.draw_water(draw, tracker.map(), *sky_draw, settings.water, camera, settings.flip, frames, seconds,
+                    settings.clouds.wind_direction * 0.01745329f);
             }
-            if (!water_last || !sky_draw)
+            default:
                 return false;
-            // The game's own time, so the waves stand still while it is paused.
-            const float seconds = celestial ? celestial->water_seconds : 0.0f;
-            return gpu.draw_water({ indexed, count, instances, first, vertex_offset, first_instance }, tracker.map(), *sky_draw, settings.water, camera,
-                settings.flip, frames, seconds, settings.clouds.wind_direction * 0.01745329f);
+            }
         }
 
         // The scene capture's checks cost one branch while it does not run. DrawAuto comes as a draw of 0 vertices, which
@@ -1464,7 +1524,7 @@ namespace enhancements
             if (armed.load(std::memory_order_relaxed) && cmd_list == immediate && scene_frame && in_gbuffer && vertices != 0)
                 replay_scene({ ReplayKind::draw, vertices, instances, first_vertex, 0, first_instance, nullptr, 0 });
             const bool skip = on_draw_any(cmd_list);
-            return draw_water(cmd_list, false, vertices, instances, first_vertex, 0, first_instance) || skip;
+            return draw_physical(cmd_list, false, vertices, instances, first_vertex, 0, first_instance) || skip;
         }
 
         bool on_draw_indexed(command_list *cmd_list, uint32_t indices, uint32_t instances, uint32_t first_index, int32_t vertex_offset, uint32_t first_instance)
@@ -1472,7 +1532,7 @@ namespace enhancements
             if (armed.load(std::memory_order_relaxed) && cmd_list == immediate && scene_frame && in_gbuffer)
                 replay_scene({ ReplayKind::indexed, indices, instances, first_index, vertex_offset, first_instance, nullptr, 0 });
             const bool skip = on_draw_any(cmd_list);
-            return draw_water(cmd_list, true, indices, instances, first_index, vertex_offset, first_instance) || skip;
+            return draw_physical(cmd_list, true, indices, instances, first_index, vertex_offset, first_instance) || skip;
         }
 
 
@@ -2664,17 +2724,18 @@ extern "C" void EnhancementsGetWorldLight(const EnhancementsCelestial *raw, floa
     const std::optional<Celestial> bodies = parse_celestial(raw);
     if (!bodies || out == nullptr || out->size < offsetof(EnhancementsWorldLight, sky_share) + sizeof out->sky_share)
         return;
-    const SkyRequest request = sky_request(*bodies, haze);
+    const SkyRequest request = sky_request(*bodies, haze, running_sunset.load());
     if (request.sun.toward == Vec3f {})
         return;
-    // One caller, CameraTools' main thread; the tables are kept while the haze stays.
+    // One caller, CameraTools' main thread; the tables are kept while the haze and the sunset stay.
     static std::mutex lock;
     static std::shared_ptr<const Atmosphere> air;
     std::lock_guard<std::mutex> hold(lock);
-    if (!air || air->settings.aerosol_depth != request.haze)
+    if (!air || air->settings.aerosol_depth != request.haze || air->settings.sunset != request.sunset)
     {
         SkySettings settings;
         settings.aerosol_depth = request.haze;
+        settings.sunset = request.sunset;
         air = std::make_shared<const Atmosphere>(make_atmosphere(settings));
     }
     const WorldLight light = world_light(*air, request);
