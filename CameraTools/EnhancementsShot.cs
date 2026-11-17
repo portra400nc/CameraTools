@@ -311,7 +311,7 @@ namespace CameraTools
                     if (Enhancements.CaptureScene(new EnhancementsSceneRequest
                         {
                             Faces = TracedShot.AllFaces, Settle = TracedShot.FaceSettle, Flags = EnhancementsSceneFlags.Trace | EnhancementsSceneFlags.Light | EnhancementsSceneFlags.NoMeshes
-                                | (saveScene.Value ? EnhancementsSceneFlags.GBuffer : EnhancementsSceneFlags.None),
+                                | (saveScene.Value ? EnhancementsSceneFlags.GBuffer : EnhancementsSceneFlags.NoFiles),
                         }))
                     {
                         run.Facts = Facts(status.TraceGeneration);
@@ -380,7 +380,7 @@ namespace CameraTools
                     }
                     break;
             }
-            if (run.Phase == ShotPhase.Finishing && presents - run.RestoredAt >= TracedShot.SettledPresents && now - run.PhaseBegan >= TracedShot.EffectsSettle)
+            if (run.Phase == ShotPhase.Finishing && presents - run.RestoredAt >= TracedShot.EffectsPresents && now - run.PhaseBegan >= TracedShot.EffectsSettle)
             {
                 CameraUi.ClearToast();
                 Enter(ShotPhase.Done, now);

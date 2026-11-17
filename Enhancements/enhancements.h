@@ -352,7 +352,7 @@ typedef struct EnhancementsGather
     uint32_t enabled;           // default 0
     uint32_t samples;           // gather samples a pixel, then it stops; default 64, clamped to 1..4096
     uint32_t sky;               // ENHANCEMENTS_GATHER_SKY_*; default VISIBILITY; unknown values read as the default
-    uint32_t filter;            // 0 none, 1 one edge-aware 5x5 pass of the far light, 2 two; default 2, clamped to 0..2
+    uint32_t filter;            // 0 none, 1 one edge-aware 5x5 pass of the far light, 2 two, 3 three, each twice as wide; default 2, clamped to 0..3
     float strength;             // multiplies the bounce; default 1, clamped to 0..4
     float hit_ambient;          // the share of the game's ambient light a hit surface gets; default 0.5, clamped to 0..1
 } EnhancementsGather;
@@ -784,6 +784,8 @@ enum
     ENHANCEMENTS_SCENE_LIGHT = 1u << 6,        // with TRACE: each face also copies its G-buffer albedo, stencil and HDR scene, and the
                                             // traced scene gets its triangles' albedo, a sky map, the game's ambient light and
                                             // sun, for EnhancementsGather; with GBUFFER, each face writes those copies too
+    ENHANCEMENTS_SCENE_NO_FILES = 1u << 7,     // write only the folder's tables: no pictures, depth, meshes, trace-scene.bin or the
+                                            // light's files, for a shot that only traces, so its capture does not wait on the disk
 };
 
 // A scene capture: the geometry of every G-buffer draw, replayed with stream output, in world space, from each face.

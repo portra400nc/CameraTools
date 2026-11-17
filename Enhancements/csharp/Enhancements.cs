@@ -406,9 +406,12 @@ namespace CameraToolsEnhancements
             Trace = new EnhancementsTrace
             {
                 Outputs = EnhancementsTraceOutputs.Ao | EnhancementsTraceOutputs.Sun, Casters = EnhancementsTraceCasters.Characters | EnhancementsTraceCasters.AlphaCards,
-                AoDistance = 2, AoStrength = 1, SunSize = 0.0093f, SunStrength = 1, AoSamples = 64, SunSamples = 32, BudgetMs = 100,
+                AoDistance = 2, AoStrength = 1, SunSize = 0.0093f, SunStrength = 1, AoSamples = 64, SunSamples = 16, BudgetMs = 100,
             },
-            Gather = new EnhancementsGather { Samples = 64, Sky = EnhancementsGatherSky.Visibility, Filter = 2, Strength = 1, HitAmbient = 0.5f },
+            // 2 samples through three filter passes, each twice as wide: a thirty-second of the bounce rays of 64 through two, and
+            // with the filter's pooling about what a half-resolution bounce traces. On a sunny meadow 8, 4, 2 and 1 looked the same at
+            // 4K on the Deck (build 483); 2 keeps a margin for shade, where the bounce is more of the light.
+            Gather = new EnhancementsGather { Samples = 2, Sky = EnhancementsGatherSky.Visibility, Filter = 3, Strength = 1, HitAmbient = 0.5f },
             DepthOfField = new EnhancementsDepthOfField
             {
                 FNumber = 2.8f, SensorHeightMm = 24, FocusX = 0.5f, FocusY = 0.5f, FocusSeconds = 2, MaxBlur = 0.03f, BladeRoundness = 0.5f,
@@ -529,7 +532,7 @@ namespace CameraToolsEnhancements
     [Flags]
     internal enum EnhancementsSceneFlags : uint
     {
-        None = 0, Raw = 1 << 0, Ply = 1 << 1, Trace = 1 << 2, NoMeshes = 1 << 3, GBuffer = 1 << 4, Release = 1 << 5, Light = 1 << 6,
+        None = 0, Raw = 1 << 0, Ply = 1 << 1, Trace = 1 << 2, NoMeshes = 1 << 3, GBuffer = 1 << 4, Release = 1 << 5, Light = 1 << 6, NoFiles = 1 << 7,
     }
 
     // EnhancementsSceneRequest in enhancements.h, field for field. Zero fields read as the add-on's defaults: all seven faces
