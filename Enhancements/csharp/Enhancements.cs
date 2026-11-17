@@ -408,10 +408,10 @@ namespace CameraToolsEnhancements
                 Outputs = EnhancementsTraceOutputs.Ao | EnhancementsTraceOutputs.Sun, Casters = EnhancementsTraceCasters.Characters | EnhancementsTraceCasters.AlphaCards,
                 AoDistance = 2, AoStrength = 1, SunSize = 0.0093f, SunStrength = 1, AoSamples = 64, SunSamples = 16, BudgetMs = 100,
             },
-            // 2 samples through three filter passes, each twice as wide: a thirty-second of the bounce rays of 64 through two, and
-            // with the filter's pooling about what a half-resolution bounce traces. On a sunny meadow 8, 4, 2 and 1 looked the same at
-            // 4K on the Deck (build 483); 2 keeps a margin for shade, where the bounce is more of the light.
-            Gather = new EnhancementsGather { Samples = 2, Sky = EnhancementsGatherSky.Visibility, Filter = 3, Strength = 1, HitAmbient = 0.5f },
+            // 8 samples through three filter passes, each twice as wide: an eighth of the bounce rays of 64 through two. On a sunny
+            // meadow 8, 4, 2 and 1 looked the same at 4K on the Deck, but in shade, where the bounce is most of the light, 2 left
+            // the rocks grainy (build 487).
+            Gather = new EnhancementsGather { Samples = 8, Sky = EnhancementsGatherSky.Visibility, Filter = 3, Strength = 1, HitAmbient = 0.5f },
             DepthOfField = new EnhancementsDepthOfField
             {
                 FNumber = 2.8f, SensorHeightMm = 24, FocusX = 0.5f, FocusY = 0.5f, FocusSeconds = 2, MaxBlur = 0.03f, BladeRoundness = 0.5f,
@@ -478,6 +478,7 @@ namespace CameraToolsEnhancements
         public float Gloss;
         public float ReflectedLight;
         public uint Bounces;
+        public uint Live;           // 1: the camera may move, and the samples follow it
     }
 
     // EnhancementsShotLight in enhancements.h, field for field.
@@ -657,7 +658,7 @@ namespace CameraToolsEnhancements
     internal static class Enhancements
     {
         private const string ModuleName = "CameraToolsEnhancements.addon64";
-        private const uint Version = 44;
+        private const uint Version = 45;
         private const float LookInterval = 1f;
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -873,14 +874,15 @@ namespace CameraToolsEnhancements
         // are not 0. Status.ShotActive follows a frame later; Status.TraceConverged then says when the frame is written from
         // all its samples.
         public static void SetShot(bool active, uint samples = 0, float budgetMs = 0, float strength = float.NaN,
-            EnhancementsTraceOutputs outputs = EnhancementsTraceOutputs.None, bool reflections = false, float gloss = 0.5f, float reflectedLight = 16f, uint bounces = 1)
+            EnhancementsTraceOutputs outputs = EnhancementsTraceOutputs.None, bool reflections = false, float gloss = 0.5f, float reflectedLight = 16f, uint bounces = 1,
+            bool live = false)
         {
             if (addOn == null)
                 return;
             var shot = new EnhancementsShot
             {
                 Size = (uint)Marshal.SizeOf<EnhancementsShot>(), Active = active ? 1u : 0u, Samples = samples, BudgetMs = budgetMs, Strength = strength, Outputs = outputs,
-                Reflections = reflections ? 1u : 0u, Gloss = gloss, ReflectedLight = reflectedLight, Bounces = bounces,
+                Reflections = reflections ? 1u : 0u, Gloss = gloss, ReflectedLight = reflectedLight, Bounces = bounces, Live = live ? 1u : 0u,
             };
             addOn.SetShot(ref shot);
         }

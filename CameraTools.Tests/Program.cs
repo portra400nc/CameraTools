@@ -44,7 +44,7 @@ Check("the binding's status is enhancements.h's 168 bytes, with the restarts at 
     && Offset<EnhancementsStatus>(nameof(EnhancementsStatus.FramesSaved)) == 144 && Offset<EnhancementsStatus>(nameof(EnhancementsStatus.DofFocusMeters)) == 148);
 Check("the binding's shot is 40 bytes with its strength at 16, its outputs at 20 and its bounces at 36, its character lights 296 with the count at 36 and the lights at 40, its settings 416 with the depth of field at 236 and its highlights at 68, scatter at 76, bokeh contrast at 80, place at 84 and the eye at 88 in it, the lens flare at 332 and 68 bytes long, the ambient color at 400, the tones at 404, the lens softness at 412, the auto exposure at 416 and the sky at 420, and its scene request 20",
     Marshal.SizeOf<EnhancementsShotLight>() == 64 && Offset<EnhancementsShotLight>(nameof(EnhancementsShotLight.Reserved0)) == 48
-    && Marshal.SizeOf<EnhancementsShot>() == 40 && Offset<EnhancementsShot>(nameof(EnhancementsShot.Bounces)) == 36
+    && Marshal.SizeOf<EnhancementsShot>() == 44 && Offset<EnhancementsShot>(nameof(EnhancementsShot.Bounces)) == 36 && Offset<EnhancementsShot>(nameof(EnhancementsShot.Live)) == 40
     && Marshal.SizeOf<EnhancementsCharacterLights>() == 296 && Offset<EnhancementsCharacterLights>(nameof(EnhancementsCharacterLights.Count)) == 36
     && Offset<EnhancementsCharacterLights>(nameof(EnhancementsCharacterLights.Lights)) == 40
     && Offset<EnhancementsShot>(nameof(EnhancementsShot.BudgetMs)) == 12 && Offset<EnhancementsShot>(nameof(EnhancementsShot.Outputs)) == 20
@@ -256,7 +256,7 @@ Check("the table holds 105 fields, each at its own id's place, with the master s
             Warmth: 0.5f, Chromatic: 1f, VisibilitySeconds: 0.15f, Texture: 1f }
         && MathF.Abs(off.LensFlare.X - 0.8f) < 1e-6f && MathF.Abs(off.LensFlare.Y - 0.12f) < 1e-6f && !EnhancementsModel.FlareRuns(fresh));
     Check("a field without a row keeps the add-on's default", off.ContactShadows.Thickness == 0.25f && off.SunShadows.MinPenumbra == 0.02f
-        && off.Trace is { AoSamples: 64, SunSamples: 16, BudgetMs: 100f } && off.Gather is { Samples: 2, Filter: 3 });
+        && off.Trace is { AoSamples: 64, SunSamples: 16, BudgetMs: 100f } && off.Gather is { Samples: 8, Filter: 3 });
 }
 {
     var set = fresh.With(Enhancement.Enabled, 1).With(Enhancement.AmbientLight, 1).With(Enhancement.AmbientLevel, 1.25f).With(Enhancement.AmbientColor, 0.25f).With(Enhancement.AmbientOcclusion, 0.8f)
