@@ -143,7 +143,8 @@ namespace enhancements
         float mist_size;
         float mist_drift[2];
         float scene_gain;
-        float scene_pad[3];
+        float transmission_strength;
+        float scene_pad[2];
     };
     static_assert(sizeof(Constants) == 960 && offsetof(Constants, water_clarity) == 864 && offsetof(Constants, sky_aerial) == 848 && offsetof(Constants, sky_vegetation) == 852 && offsetof(Constants, sky_toward_sun) == 736 && offsetof(Constants, sky_cloud_illuminance) == 844 && offsetof(Constants, cloud_prev_world_to_view) == 576 && offsetof(Constants, cloud_phase) == 704
         && sizeof(Constants) % 16 == 0 && offsetof(Constants, cloud_coverage) == 496 && offsetof(Constants, cloud_map_center) == 528
@@ -841,6 +842,9 @@ namespace enhancements
             && SUCCEEDED(device->CreatePixelShader(kLightShaftsPs, sizeof kLightShaftsPs, nullptr, &made.light_shafts_ps_))
             && SUCCEEDED(device->CreatePixelShader(kApplyTracePs, sizeof kApplyTracePs, nullptr, &made.apply_trace_ps_))
             && SUCCEEDED(device->CreatePixelShader(kTracedLightsPs, sizeof kTracedLightsPs, nullptr, &made.traced_lights_ps_))
+            && SUCCEEDED(device->CreatePixelShader(kTracedFoliagePs, sizeof kTracedFoliagePs, nullptr, &made.traced_foliage_ps_))
+            && SUCCEEDED(device->CreatePixelShader(kLeafCapturePs, sizeof kLeafCapturePs, nullptr, &made.leaf_capture_ps_))
+            && SUCCEEDED(device->CreatePixelShader(kTransmissionPs, sizeof kTransmissionPs, nullptr, &made.transmission_ps_))
             && SUCCEEDED(device->CreatePixelShader(kCharacterLightPs, sizeof kCharacterLightPs, nullptr, &made.character_light_ps_))
             && SUCCEEDED(device->CreatePixelShader(kCharacterShadowPs, sizeof kCharacterShadowPs, nullptr, &made.character_shadow_ps_))
             && SUCCEEDED(device->CreatePixelShader(kGatherAveragePs, sizeof kGatherAveragePs, nullptr, &made.gather_average_ps_))
@@ -1059,13 +1063,15 @@ namespace enhancements
         const bool write_ao = frame.traced && settings.ao && !frame.gathering, write_gather = frame.traced && settings.ao && frame.gathering;
         ID3D11Buffer *const traced[] = { trace.constants() };
         c->PSSetConstantBuffers(1, 1, traced);
-        if (write_sun || write_ao || view == View::trace)
+        // Grass's and leaves' shade for the traced foliage pass at bloom.
+        traced_foliage_fresh_ = frame.traced && (settings.ao || settings.sun) && traced_foliage_.sync(d, map.render, DXGI_FORMAT_R8_UNORM);
+        if (write_sun || write_ao || view == View::trace || traced_foliage_fresh_)
         {
             ID3D11ShaderResourceView *const srvs[] = { mask ? shadow_mask_in_.srv() : nullptr, normals_.srv(), depth_.srv(), depth_.stencil_srv(), nullptr, trace.history_srv(),
                 irradiance_in_.srv() };
             ID3D11RenderTargetView *const targets[] = { write_sun ? shadow_mask_out_.rtv() : nullptr, write_ao ? irradiance_out_.rtv() : nullptr,
-                view == View::trace ? trace_view_.rtv() : nullptr };
-            draw_fullscreen(apply_trace_ps_.Get(), srvs, 7, targets, 3, map.render);
+                view == View::trace ? trace_view_.rtv() : nullptr, traced_foliage_fresh_ ? traced_foliage_.rtv() : nullptr };
+            draw_fullscreen(apply_trace_ps_.Get(), srvs, 7, targets, 4, map.render);
         }
         if (write_gather || shown != GatherView::none)
         {
@@ -1211,9 +1217,10 @@ namespace enhancements
         draw_fullscreen(ao_ps_.Get(), srvs, 4, ao_.rtv(), map.render);
         draw_fullscreen(ambient_ps_.Get(), srvs, 5, irradiance_out_.rtv(), map.render);
         irradiance_out_.copy_to(c, native(irradiance));
-        // The game's reflections at the physical sky's share of a day's light, through level, grayed by the overcast.
+        // The game's reflections, occluded as the ambient light is, at the physical sky's share of a day's light, through
+        // level, grayed by the overcast.
         const std::optional<Texture> &probes = map[Entry::ambient_specular];
-        if ((reflection_scale != 1 || overcast > 0) && probes)
+        if ((reflection_scale != 1 || overcast > 0 || settings.ao_strength > 0) && probes)
         {
             const auto format = static_cast<DXGI_FORMAT>(probes->format);
             if (!reflection_in_.sync(device_.Get(), native(*probes), format, false) || !reflection_out_.sync(device_.Get(), native(*probes), format, true))
@@ -1222,8 +1229,8 @@ namespace enhancements
             constants.reflection_overcast = overcast;
             upload(constants);
             reflection_in_.copy_from(c, native(*probes));
-            ID3D11ShaderResourceView *const reflected[] = { reflection_in_.srv(), normals_.srv(), depth_.srv(), depth_.stencil_srv() };
-            draw_fullscreen(ambient_specular_ps_.Get(), reflected, 4, reflection_out_.rtv(), map.render);
+            ID3D11ShaderResourceView *const reflected[] = { reflection_in_.srv(), normals_.srv(), depth_.srv(), depth_.stencil_srv(), ao_.srv() };
+            draw_fullscreen(ambient_specular_ps_.Get(), reflected, 5, reflection_out_.rtv(), map.render);
             reflection_out_.copy_to(c, native(*probes));
         }
         return GameCall::keep;
@@ -1476,6 +1483,73 @@ namespace enhancements
         depth_.copy_from(c, native(depth));
         ID3D11ShaderResourceView *const srvs[] = { scene_in_.srv(), nullptr, depth_.srv(), nullptr, nullptr, nullptr, lattice_srv_.Get() };
         draw_fullscreen(atmosphere_ps_.Get(), srvs, 7, scene_out_.rtv(), map.render);
+        scene_out_.copy_to(c, native(scene));
+        return GameCall::keep;
+    }
+
+    std::optional<GameCall> Gpu::run_traced_foliage(const FrameMap &map, const Camera &camera, bool flip)
+    {
+        // The shade the trace's apply draw wrote at this frame's combine step, once.
+        if (!traced_foliage_fresh_)
+            return GameCall::keep;
+        traced_foliage_fresh_ = false;
+        const Texture &scene = *map[Entry::hdr_scene], &depth = *map[Entry::depth];
+        const auto scene_format = static_cast<DXGI_FORMAT>(scene.format);
+        ID3D11Device *d = device_.Get();
+        Constants constants;
+        if (!scene_in_.sync(d, native(scene), scene_format, false) || !scene_out_.sync(d, native(scene), scene_format, true)
+            || !depth_.sync(d, native(depth), static_cast<DXGI_FORMAT>(depth.format), false) || !pass_constants(camera, map.render, flip, constants))
+            return std::nullopt;
+        upload(constants);
+        ID3D11DeviceContext1 *c = context_.Get();
+        scene_in_.copy_from(c, native(scene));
+        depth_.copy_from(c, native(depth));
+        ID3D11ShaderResourceView *const srvs[] = { scene_in_.srv(), nullptr, depth_.srv(), nullptr, traced_foliage_.srv() };
+        draw_fullscreen(traced_foliage_ps_.Get(), srvs, 5, scene_out_.rtv(), map.render);
+        scene_out_.copy_to(c, native(scene));
+        return GameCall::keep;
+    }
+
+    bool Gpu::capture_leaves(const FrameMap &map)
+    {
+        leaves_fresh_ = false;
+        const std::optional<Texture> &mask = map[Entry::shadow_mask], &albedo = map[Entry::albedo], &depth = map[Entry::depth];
+        ID3D11Device *d = device_.Get();
+        if (!mask || !albedo || !depth || !leaves_.sync(d, map.render, DXGI_FORMAT_R8G8B8A8_UNORM)
+            || !shadow_mask_in_.sync(d, native(*mask), static_cast<DXGI_FORMAT>(mask->format), false)
+            || !leaf_albedo_.sync(d, native(*albedo), static_cast<DXGI_FORMAT>(albedo->format), false)
+            || !depth_.sync(d, native(*depth), static_cast<DXGI_FORMAT>(depth->format), false))
+            return false;
+        ID3D11DeviceContext1 *c = context_.Get();
+        shadow_mask_in_.copy_from(c, native(*mask));
+        leaf_albedo_.copy_from(c, native(*albedo));
+        depth_.copy_from(c, native(*depth));
+        ID3D11ShaderResourceView *const srvs[] = { shadow_mask_in_.srv(), nullptr, depth_.srv(), depth_.stencil_srv(), nullptr, leaf_albedo_.srv() };
+        draw_fullscreen(leaf_capture_ps_.Get(), srvs, 6, leaves_.rtv(), map.render);
+        leaves_fresh_ = true;
+        return true;
+    }
+
+    std::optional<GameCall> Gpu::run_transmission(const FrameMap &map, float strength, const Camera &camera, bool flip)
+    {
+        // The leaves capture_leaves copied at this frame's combine step, once.
+        if (!leaves_fresh_)
+            return GameCall::keep;
+        leaves_fresh_ = false;
+        const Texture &scene = *map[Entry::hdr_scene], &depth = *map[Entry::depth];
+        const auto scene_format = static_cast<DXGI_FORMAT>(scene.format);
+        ID3D11Device *d = device_.Get();
+        Constants constants;
+        if (!scene_in_.sync(d, native(scene), scene_format, false) || !scene_out_.sync(d, native(scene), scene_format, true)
+            || !depth_.sync(d, native(depth), static_cast<DXGI_FORMAT>(depth.format), false) || !pass_constants(camera, map.render, flip, constants))
+            return std::nullopt;
+        constants.transmission_strength = strength;
+        upload(constants);
+        ID3D11DeviceContext1 *c = context_.Get();
+        scene_in_.copy_from(c, native(scene));
+        depth_.copy_from(c, native(depth));
+        ID3D11ShaderResourceView *const srvs[] = { scene_in_.srv(), nullptr, depth_.srv(), nullptr, leaves_.srv() };
+        draw_fullscreen(transmission_ps_.Get(), srvs, 5, scene_out_.rtv(), map.render);
         scene_out_.copy_to(c, native(scene));
         return GameCall::keep;
     }

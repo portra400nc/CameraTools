@@ -3,6 +3,8 @@
 // everywhere else, because each result is copied over the game's buffer whole. Below 16 samples a pixel takes the
 // edge-aware 4x4 blur of its neighbors' averages, so the first passes' noise does not show; from 16 on its own. The third
 // target, bound only for the trace view, gets the raw averages: occlusion red, sun green, blue where there is no sample.
+// The fourth gets grass's and leaves' shade for the traced foliage pass at bloom, which the game's foliage lighting does
+// not take from the irradiance and the mask: just under 1 at the most on foliage, and 1 elsewhere.
 #include "gbuffer.hlsli"
 
 cbuffer Trace : register(b1)
@@ -27,7 +29,13 @@ struct Targets
     float2 mask : SV_Target0;
     float3 irradiance : SV_Target1;
     float4 view : SV_Target2;
+    float foliage : SV_Target3;
 };
+
+// The share of the sun's shadow that the foliage shade takes: its light is part of what a leaf shows, the sky's the rest.
+static const float kFoliageSunShare = 0.35;
+// How deep the traced sun's shadow on grass and leaves goes in the mask, against 1 elsewhere.
+static const float kFoliageSunShadow = 0.5;
 
 float4 history_at(int2 q) { return history[uint(q.y) * trace_render.x + uint(q.x)]; }
 
@@ -69,7 +77,9 @@ Targets main(float4 position : SV_Position)
     o.irradiance = irradiance.Load(int3(pixel, 0));
     float4 h = history_at(pixel);
     o.view = float4(h.z > 0 ? h.x / h.z : 0, h.w > 0 ? h.y / h.w : 0, h.z > 0 || h.w > 0 ? 0 : 1, 1);
-    if (!is_world(stencil.Load(int3(pixel, 0)).g))
+    o.foliage = 1;
+    uint s = stencil.Load(int3(pixel, 0)).g;
+    if (!is_world(s))
         return o;
     float2 averages = float2(h.z > 0 ? h.x / h.z : 1, h.w > 0 ? h.y / h.w : 1);
     if ((h.z > 0 && h.z < kBlurBelow) || (h.w > 0 && h.w < kBlurBelow))
@@ -77,9 +87,19 @@ Targets main(float4 position : SV_Position)
         float2 blurred = blurred_averages(pixel, view_position_at(pixel).z, view_normal_at(pixel));
         averages = float2(h.z < kBlurBelow ? blurred.x : averages.x, h.w < kBlurBelow ? blurred.y : averages.y);
     }
-    if (h.w > 0)
+    bool foliage = is_foliage(s);
+    if (h.w > 0 && foliage)
+    {
+        // A blade or leaf lets sunlight through, and its shadows on the next are soft: the traced sun, blurred, at half its
+        // strength. Shadows the game's own shadow map casts, as a tree's on the grass, stay whole.
+        float sun = blurred_averages(pixel, view_position_at(pixel).z, view_normal_at(pixel)).y;
+        o.mask = float2(min(game_mask.x, lerp(1, sun, trace_params.z * kFoliageSunShadow)), game_mask.y);
+    }
+    else if (h.w > 0)
         o.mask = float2(lerp(1, averages.y, trace_params.z), game_mask.y);
     if (h.z > 0)
         o.irradiance *= trace_params.w * lerp(1, averages.x, trace_params.y);
+    if (foliage)
+        o.foliage = min(lerp(1, h.z > 0 ? averages.x : 1, trace_params.y) * lerp(1, h.w > 0 ? averages.y : 1, trace_params.z * kFoliageSunShare), 0.99);
     return o;
 }
