@@ -307,6 +307,24 @@ namespace CameraToolsEnhancements
         public float Strength;              // light through leaves, 0 none to 2
     }
 
+    // EnhancementsGrass in enhancements.h, field for field.
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct EnhancementsGrass
+    {
+        public float RootShade;             // blades darker toward their foot, 0 none to 1
+        public float Layers;                // the game's grass drawn this many more times, 0 to 2
+        public float Port;                  // 0 off, 1 the game's grass mesh copies times, 2 the port's clump copies times
+        public float Copies;                // 1 to 8
+        public float Height;                // the port's clump's height, times, 0.5 to 3
+    }
+
+    // EnhancementsLeaves in enhancements.h, field for field.
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct EnhancementsLeaves
+    {
+        public float Shading;               // leaves shaded by their facing, 0 the game's to 1
+    }
+
     // EnhancementsSceneLight in enhancements.h, field for field.
     [StructLayout(LayoutKind.Sequential)]
     internal struct EnhancementsSceneLight
@@ -370,6 +388,8 @@ namespace CameraToolsEnhancements
         public EnhancementsMist Mist;
         public EnhancementsSceneLight SceneLight;
         public EnhancementsTransmission Transmission;
+        public EnhancementsGrass Grass;
+        public EnhancementsLeaves Leaves;
 
         // The add-on's defaults: everything off, game targets upside down, and when switched on ambient level 0.6, AO
         // strength 0.5 at a 1 m radius, half that strength on grass, vegetation and foliage, full-strength contact
@@ -665,7 +685,7 @@ namespace CameraToolsEnhancements
     internal static class Enhancements
     {
         private const string ModuleName = "CameraToolsEnhancements.addon64";
-        private const uint Version = 46;
+        private const uint Version = 50;
         private const float LookInterval = 1f;
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]

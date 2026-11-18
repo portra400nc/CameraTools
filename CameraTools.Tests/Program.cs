@@ -42,13 +42,14 @@ Check("the binding's status is enhancements.h's 168 bytes, with the restarts at 
     && Offset<EnhancementsStatus>(nameof(EnhancementsStatus.TraceLight)) == 128 && Offset<EnhancementsStatus>(nameof(EnhancementsStatus.TraceRestarts)) == 132
     && Offset<EnhancementsStatus>(nameof(EnhancementsStatus.TraceRestartReason)) == 136 && Offset<EnhancementsStatus>(nameof(EnhancementsStatus.ShotActive)) == 140
     && Offset<EnhancementsStatus>(nameof(EnhancementsStatus.FramesSaved)) == 144 && Offset<EnhancementsStatus>(nameof(EnhancementsStatus.DofFocusMeters)) == 148);
-Check("the binding's shot is 40 bytes with its strength at 16, its outputs at 20 and its bounces at 36, its character lights 296 with the count at 36 and the lights at 40, its settings 416 with the depth of field at 236 and its highlights at 68, scatter at 76, bokeh contrast at 80, place at 84 and the eye at 88 in it, the lens flare at 332 and 68 bytes long, the ambient color at 400, the tones at 404, the lens softness at 412, the auto exposure at 416 and the sky at 420, and its scene request 20",
+Check("the binding's shot is 40 bytes with its strength at 16, its outputs at 20 and its bounces at 36, its character lights 336 with the count at 36, the lights at 40 and the world light at 296, its settings 560 with the grass at 536 with the depth of field at 236 and its highlights at 68, scatter at 76, bokeh contrast at 80, place at 84 and the eye at 88 in it, the lens flare at 332 and 68 bytes long, the ambient color at 400, the tones at 404, the lens softness at 412, the auto exposure at 416 and the sky at 420, and its scene request 20",
     Marshal.SizeOf<EnhancementsShotLight>() == 64 && Offset<EnhancementsShotLight>(nameof(EnhancementsShotLight.Reserved0)) == 48
     && Marshal.SizeOf<EnhancementsShot>() == 44 && Offset<EnhancementsShot>(nameof(EnhancementsShot.Bounces)) == 36 && Offset<EnhancementsShot>(nameof(EnhancementsShot.Live)) == 40
-    && Marshal.SizeOf<EnhancementsCharacterLights>() == 296 && Offset<EnhancementsCharacterLights>(nameof(EnhancementsCharacterLights.Count)) == 36
+    && Marshal.SizeOf<EnhancementsCharacterLights>() == 336 && Offset<EnhancementsCharacterLights>(nameof(EnhancementsCharacterLights.Count)) == 36
+    && Offset<EnhancementsCharacterLights>(nameof(EnhancementsCharacterLights.World)) == 296
     && Offset<EnhancementsCharacterLights>(nameof(EnhancementsCharacterLights.Lights)) == 40
     && Offset<EnhancementsShot>(nameof(EnhancementsShot.BudgetMs)) == 12 && Offset<EnhancementsShot>(nameof(EnhancementsShot.Outputs)) == 20
-    && Offset<EnhancementsShot>(nameof(EnhancementsShot.Strength)) == 16 && Marshal.SizeOf<EnhancementsSettings>() == 536 && Offset<EnhancementsSettings>(nameof(EnhancementsSettings.Transmission)) == 532 && Offset<EnhancementsSettings>(nameof(EnhancementsSettings.SceneLight)) == 528 && Offset<EnhancementsSettings>(nameof(EnhancementsSettings.Mist)) == 520 && Offset<EnhancementsSettings>(nameof(EnhancementsSettings.CloudPattern)) == 508 && Offset<EnhancementsSettings>(nameof(EnhancementsSettings.Rain)) == 512 && Offset<EnhancementsSettings>(nameof(EnhancementsSettings.Aerial)) == 484
+    && Offset<EnhancementsShot>(nameof(EnhancementsShot.Strength)) == 16 && Marshal.SizeOf<EnhancementsSettings>() == 560 && Offset<EnhancementsSettings>(nameof(EnhancementsSettings.Grass)) == 536 && Offset<EnhancementsSettings>(nameof(EnhancementsSettings.Transmission)) == 532 && Offset<EnhancementsSettings>(nameof(EnhancementsSettings.SceneLight)) == 528 && Offset<EnhancementsSettings>(nameof(EnhancementsSettings.Mist)) == 520 && Offset<EnhancementsSettings>(nameof(EnhancementsSettings.CloudPattern)) == 508 && Offset<EnhancementsSettings>(nameof(EnhancementsSettings.Rain)) == 512 && Offset<EnhancementsSettings>(nameof(EnhancementsSettings.Aerial)) == 484
     && Offset<EnhancementsSettings>(nameof(EnhancementsSettings.Water)) == 488
     && Offset<EnhancementsSettings>(nameof(EnhancementsSettings.AmbientColor)) == 400 && Offset<EnhancementsSettings>(nameof(EnhancementsSettings.Tones)) == 404
     && Offset<EnhancementsSettings>(nameof(EnhancementsSettings.LensSoftness)) == 412 && Offset<EnhancementsSettings>(nameof(EnhancementsSettings.AutoExposure)) == 416 && Offset<EnhancementsSettings>(nameof(EnhancementsSettings.Sky)) == 420
@@ -200,10 +201,10 @@ var fresh = EnhancementValues.Defaults;
 var outside = new LensView(false, 1.6f, 1, ShotStage.None);
 var inside = new LensView(true, 1.6f, 1, ShotStage.None);
 EnhancementsSettings Settings(EnhancementValues values) => EnhancementsModel.Settings(values, outside);
-Check("the table holds 105 fields, each at its own id's place, with the master switch and thirteen effects' switches, and 21 of the depth of field",
-    EnhancementsModel.Fields.Length == 105 && EnhancementsModel.Fields.Select((field, at) => (int)field.Id == at).All(ok => ok)
+Check("the table holds 112 fields, each at its own id's place, with the master switch and fifteen effects' switches, and 21 of the depth of field",
+    EnhancementsModel.Fields.Length == 112 && EnhancementsModel.Fields.Select((field, at) => (int)field.Id == at).All(ok => ok)
     && EnhancementsModel.Fields.Count(field => field.Lens) == 21
-    && string.Join(",", EnhancementsModel.Effects.Select(field => field.Label)) == "Ambient light,Contact shadows,Light through leaves,Soft sun shadows,Haze,Light shafts,Wet surfaces,Tone map,Lens flare,Physical sky,Physical water,Clouds,Weather");
+    && string.Join(",", EnhancementsModel.Effects.Select(field => field.Label)) == "Ambient light,Contact shadows,Light through leaves,Leaf shading,Grass,Soft sun shadows,Haze,Light shafts,Wet surfaces,Tone map,Lens flare,Physical sky,Physical water,Clouds,Weather");
 {
     var cloudLens = new LensView(false, 1.6f, 1, ShotStage.None);
     var cloudFresh = EnhancementValues.Defaults;
@@ -410,8 +411,22 @@ Check("a choice's entry holds its option's label", Field(Enhancement.LightShaftQ
     Check("an effect's own rows show only while its switch is on, whatever the master switch says",
         !EnhancementsModel.Shown(Field(Enhancement.HazeDensity), fresh, false, false) && EnhancementsModel.Shown(Field(Enhancement.HazeDensity), haze, false, false)
         && EnhancementsModel.Shown(Field(Enhancement.HazeDensity), running, false, false) && !EnhancementsModel.Shown(Field(Enhancement.MistDensity), running, false, false));
-    Check("every switch shows while the category is open", EnhancementsModel.Fields.Where(field => field.Kind == EnhancementKind.Switch)
-        .All(field => EnhancementsModel.Shown(field, fresh, false, false)));
+    Check("every effect's switch shows while the category is open, and Grass's custom texture switch and its height only while Grass is on",
+        EnhancementsModel.Fields.Where(field => field.Kind == EnhancementKind.Switch && field.Effect == Enhancement.Enabled)
+            .All(field => EnhancementsModel.Shown(field, fresh, false, false))
+        && !EnhancementsModel.Shown(Field(Enhancement.GrassCustomTexture), fresh, false, false)
+        && EnhancementsModel.Shown(Field(Enhancement.GrassCustomTexture), fresh.With(Enhancement.GrassDepth, 1), false, false)
+        && !EnhancementsModel.Shown(Field(Enhancement.GrassCustomHeight), fresh.With(Enhancement.GrassCustomTexture, 1), false, false)
+        && EnhancementsModel.Shown(Field(Enhancement.GrassCustomHeight), fresh.With(Enhancement.GrassDepth, 1).With(Enhancement.GrassCustomTexture, 1), false, false));
+    EnhancementsSettings GrassOf(EnhancementValues values) => EnhancementsModel.Settings(values, outside);
+    var grassy = running.With(Enhancement.GrassDepth, 1).With(Enhancement.GrassDensity, 500);
+    Check("Grass at Density 500% multiplies the game's grass five times; with the custom texture it draws that, at Height 200% twice as tall; off, neither",
+        GrassOf(grassy).Grass.Port == 1 && GrassOf(grassy).Grass.Copies == 5 && GrassOf(grassy.With(Enhancement.GrassCustomTexture, 1)).Grass.Port == 2
+        && GrassOf(grassy.With(Enhancement.GrassCustomTexture, 1)).Grass.Height == 2 && GrassOf(grassy.With(Enhancement.GrassDepth, 0)).Grass.Port == 0
+        && GrassOf(grassy.With(Enhancement.GrassDensity, 100)).Grass.Port == 0);
+    Check("Leaf shading at 60% sends 0.6, and off or under a master switch that is off, none",
+        Settings(running.With(Enhancement.LeafShading, 1).With(Enhancement.LeafShadingStrength, 60)).Leaves.Shading == 0.6f
+        && Settings(running.With(Enhancement.LeafShading, 0)).Leaves.Shading == 0f);
     Check("folded, none of the category's rows show", EnhancementsModel.Fields.All(field => !EnhancementsModel.Shown(field, running, true, false)));
     var flaring = fresh.With(Enhancement.Enabled, 1).With(Enhancement.LensFlare, 1);
     var manual = flaring.With(Enhancement.LensFlareSource, EnhancementsModel.FlareManual);

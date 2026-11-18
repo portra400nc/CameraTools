@@ -74,9 +74,12 @@ namespace CameraTools
                     // The line that says what the presets set a switch to comes with a saved preset and makes the row
                     // taller, so each switch has a row without the line and a row with it.
                     string detail = EnhancementsModel.Detail(field, Values);
+                    // A switch under an effect's switch, as Grass's custom texture, starts further in, and its line can change.
+                    bool sub = field.Effect != Enhancement.Enabled && !field.IsEffect && field.Id != Enhancement.Enabled;
                     var plain = new ToggleRow(field.Label, () => Values.On(field.Id), on => Change(field.Id, on ? 1f : 0f), usable)
                     {
-                        Shown = () => shown() && !Graphics.PresetsEnhance, Detail = detail != null ? () => detail : null,
+                        Shown = () => shown() && !Graphics.PresetsEnhance, Sub = sub,
+                        Detail = sub ? () => EnhancementsModel.Detail(field, Values) : detail != null ? () => detail : null,
                     };
                     yield return plain;
                     yield return plain with { Shown = () => shown() && Graphics.PresetsEnhance, Note = () => Graphics.SwitchNote(field.Id) };
@@ -134,6 +137,23 @@ namespace CameraTools
                 leavesSeen.Value = true;
                 if (readers[(int)Enhancement.Enabled]() == 1f)
                     writers[(int)Enhancement.LightThroughLeaves](1f);
+            }
+            EnhancementsModel.CustomGrassFound = () => CustomGrass.Found;
+            // So did Leaf shading.
+            var leavesShadingSeen = category.CreateEntry("LeafShadingSeen", false, is_hidden: true);
+            if (!leavesShadingSeen.Value)
+            {
+                leavesShadingSeen.Value = true;
+                if (readers[(int)Enhancement.Enabled]() == 1f)
+                    writers[(int)Enhancement.LeafShading](1f);
+            }
+            // So did Grass depth.
+            var grassSeen = category.CreateEntry("GrassDepthSeen", false, is_hidden: true);
+            if (!grassSeen.Value)
+            {
+                grassSeen.Value = true;
+                if (readers[(int)Enhancement.Enabled]() == 1f)
+                    writers[(int)Enhancement.GrassDepth](1f);
             }
             run = new EnhancementRun(EnhancementValues.From(field => readers[(int)field.Id]()));
             // An entry may hold what its row cannot, such as a number past the row's range, and then says what was read.

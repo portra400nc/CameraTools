@@ -363,6 +363,37 @@ namespace enhancements
         // Light through leaves' copy at the combine step, after our passes: each grass and leaf pixel's albedo and its sun
         // visibility in the shadow mask into leaves_. false when an entry or a texture of ours is missing.
         bool capture_leaves(const FrameMap &map);
+        // At the combine step: the grass pass's blades and ground, for run_grass at the bloom step.
+        bool capture_grass(const FrameMap &map);
+        // For the bound game grass draw, layers (1 or 2) sets of copies of its vertex shader's constants that move, turn
+        // and shrink its blades; bind_grass_layer binds one set in their place, for draw_grass_layer or the scene capture's
+        // replay. Call them inside a StateGuard. false when a buffer of ours failed or the draw binds too little.
+        bool prepare_grass_layers(uint32_t layers);
+        // The grass port: the bound game grass draw drawn again copies times at each blade by grass_port_vs.hlsl and
+        // grass_port_ps.hlsl, with the game's own mesh or a clump in its vertex layout (tools/grass_port.py's .gpm) and BC7
+        // or RGBA8 albedo. grass_bindings says whether the bound indexed indirect draw is the game's grass: a 44-byte
+        // vertex buffer and its visible list and instances (structured, 8 and 32 bytes) at t4 and t5, or at t1 and t2
+        // (low_slots). load_grass_clump makes the clump. bind_grass_port binds all for the draw, with grass_port_args() its
+        // indirect arguments.
+        bool grass_bindings(bool &low_slots);
+        bool load_grass_clump(const std::string &mesh, const std::string &dds, std::string &why);
+        bool grass_clump_ready() const { return grass_port_vb_ != nullptr; }
+        bool bind_grass_port(ID3D11Buffer *args, UINT offset, bool low_slots, bool clump, uint32_t copies, float height = 1);
+        // The bound game grass draw's own mesh copies times over (grass_copy_vertices_cs.hlsl and
+        // grass_copy_indices_cs.hlsl), bound in its place for the game's own shaders to draw with grass_port_args(). false
+        // when the draw's mesh is not one we copy: a 44-byte vertex buffer of at most kGrassSourceBytes and 16-bit indices.
+        bool bind_grass_copies(ID3D11Buffer *args, UINT offset, uint32_t copies);
+        ID3D11Buffer *grass_port_args() const { return grass_port_args_.Get(); }
+        // The port's shaders and their bytecode, for the shader registry, so the scene capture streams the port's clumps.
+        uint64_t grass_port_vs() const { return reinterpret_cast<uintptr_t>(grass_port_vs_.Get()); }
+        uint64_t grass_port_ps() const { return reinterpret_cast<uintptr_t>(grass_port_ps_.Get()); }
+        static const void *grass_port_vs_code(size_t &size);
+        static const void *grass_port_ps_code(size_t &size);
+        void bind_grass_layer(uint32_t layer);
+        void draw_grass_layer(ID3D11Buffer *args, UINT offset) { context_->DrawIndexedInstancedIndirect(args, offset); }
+        // Darker blade roots, from what capture_grass found this frame. Keeps the scene without that copy. Empty when a
+        // texture of ours failed.
+        std::optional<GameCall> run_grass(const FrameMap &map, float roots, const Camera &camera, bool flip);
         // Light through leaves: the sun's light grass and leaves let through, by strength, added to the HDR scene where
         // capture_leaves found them this frame. Keeps the scene without that copy. Empty when a texture of ours failed.
         std::optional<GameCall> run_transmission(const FrameMap &map, float strength, const Camera &camera, bool flip);
@@ -463,6 +494,10 @@ namespace enhancements
             int32_t vertex_offset = 0;
             uint32_t first_instance = 0;
         };
+        // The game's vegetation lighting draw (the combine pass's, stencil 136), drawn again with a copy of its cb0 that
+        // shades leaves by their facing at strength (leaf_constants_cs.hlsl). Call it inside a StateGuard. false when a
+        // buffer of ours failed or the draw binds too little; the game's draw then runs.
+        bool draw_leaves(const GameDraw &draw, float strength);
         // One of the game's water draws, with its own geometry and state, drawn with our water pixel shader in place of
         // its own; the pixel shader's bindings are the game's again after. The first of a frame that has no copy of the
         // scene yet takes one. false, and nothing drawn, when no copy could be made or the sky's tables are not there.
@@ -609,7 +644,7 @@ namespace enhancements
         bool sync_sky_tables(const std::shared_ptr<const Atmosphere> &atmosphere);
         ComPtr<ID3D11ComputeShader> dof_scatter_cs_, cloud_shape_cs_, cloud_detail_cs_;
         ComPtr<ID3D11PixelShader> ao_ps_, ambient_ps_, ambient_specular_ps_, contact_ps_, contact_shadows_ps_, sun_ps_, sun_shadows_ps_, atmosphere_ps_, cloud_map_ps_, clouds_ps_, clouds_apply_ps_, clouds_resolve_ps_, clouds_painted_ps_,
-            tonemap_ps_, view_ps_, accumulate_ps_, present_ps_, wetness_ps_, shafts_ps_, light_shafts_ps_, traced_lights_ps_, character_light_ps_, character_shadow_ps_, character_sun_ps_, character_balance_ps_, character_balance_adapt_ps_, apply_trace_ps_, gather_average_ps_, gather_filter_ps_,
+            tonemap_ps_, view_ps_, accumulate_ps_, present_ps_, wetness_ps_, shafts_ps_, light_shafts_ps_, traced_lights_ps_, character_light_ps_, character_shadow_ps_, character_sun_ps_, grass_capture_ps_, grass_ps_, grass_apply_ps_, character_balance_ps_, character_balance_adapt_ps_, apply_trace_ps_, gather_average_ps_, gather_filter_ps_,
             apply_gather_ps_, reflect_apply_ps_, dof_focus_ps_, dof_prefilter_ps_, dof_tiles_ps_, dof_dilate_ps_, dof_gather_ps_, dof_post_ps_, dof_composite_ps_, dof_soften_ps_, dof_behind_ps_,
             dof_sprite_ps_, dof_lift_ps_, dof_display_in_ps_, dof_display_out_ps_, dof_near_ps_, dof_near_mask_ps_, dof_near_fill_ps_, flare_visibility_ps_, flare_ps_,
             dng_ps_, dng_flare_ps_, exposure_meter_ps_, exposure_adapt_ps_;
@@ -663,6 +698,36 @@ namespace enhancements
         Scratch traced_foliage_;    // R8_UNORM the trace's shade on grass and leaves, 1 elsewhere
         Scratch leaves_;            // RGBA8 light through leaves' copy: a leaf's albedo as stored and its sunlight, zero elsewhere
         Mirror leaf_albedo_;        // the G-buffer's albedo at the combine step, for capture_leaves
+        Scratch grass_;             // R8_UNORM: grass_capture_ps.hlsl's blades and ground
+        Scratch grass_factor_;      // R16G16B16A16_FLOAT: grass_ps.hlsl's factor for the HDR scene
+        // Grass layers, one set each: R32_UINT copies of a grass draw's cb0 and cb1 for grass_layer_cs.hlsl, the constant
+        // buffers they go back into, and the layer's own constants.
+        static constexpr UINT kGrassLayers = 2, kGrassMaterialBytes = 2048, kGrassFrameBytes = 256;
+        ComPtr<ID3D11Buffer> grass_raw_[kGrassLayers][2], grass_cb_[kGrassLayers][2], grass_layer_constants_[kGrassLayers];
+        ComPtr<ID3D11UnorderedAccessView> grass_raw_uav_[kGrassLayers][2];
+        ComPtr<ID3D11ComputeShader> grass_layer_cs_;
+        bool grass_layers_made_ = false, grass_layers_failed_ = false;
+        bool make_grass_port();
+        ComPtr<ID3D11Buffer> grass_port_vb_, grass_port_ib_, grass_port_args_, grass_args_constants_, grass_copies_;
+        ComPtr<ID3D11UnorderedAccessView> grass_port_args_uav_;
+        ComPtr<ID3D11ShaderResourceView> grass_port_albedo_, grass_plain_;
+        ComPtr<ID3D11VertexShader> grass_port_vs_;
+        ComPtr<ID3D11PixelShader> grass_port_ps_;
+        ComPtr<ID3D11ComputeShader> grass_args_cs_;
+        ComPtr<ID3D11SamplerState> grass_port_sampler_;
+        UINT grass_port_indices_ = 0;
+        bool grass_port_made_ = false, grass_port_failed_ = false;
+        static constexpr UINT kLeafConstantBytes = 4096;
+        ComPtr<ID3D11Buffer> leaf_raw_, leaf_cb_, leaf_constants_;
+        ComPtr<ID3D11UnorderedAccessView> leaf_raw_uav_;
+        ComPtr<ID3D11ComputeShader> leaf_cs_;
+        bool leaf_made_ = false, leaf_failed_ = false;
+        static constexpr UINT kGrassSourceBytes = 64 << 10, kGrassMaxCopies = 8;
+        ComPtr<ID3D11Buffer> grass_source_vb_, grass_source_ib_, grass_source_args_, grass_copy_vb_, grass_copy_ib_, grass_copy_constants_;
+        ComPtr<ID3D11ShaderResourceView> grass_source_vb_srv_, grass_source_ib_srv_, grass_source_args_srv_;
+        ComPtr<ID3D11UnorderedAccessView> grass_copy_vb_uav_, grass_copy_ib_uav_;
+        ComPtr<ID3D11ComputeShader> grass_copy_vertices_cs_, grass_copy_indices_cs_;
+        bool grass_fresh_ = false;  // capture_grass wrote grass_ this frame and the grass pass has not used it
         bool leaves_fresh_ = false; // capture_leaves wrote leaves_ this frame and the transmission pass has not used it
         bool traced_foliage_fresh_ = false; // the trace's apply draw wrote traced_foliage_ this frame and bloom has not used it
         Scratch contact_;           // R8_UNORM raw sun visibility, 1 = lit

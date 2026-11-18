@@ -7,7 +7,7 @@
 
 #include <stdint.h>
 
-#define ENHANCEMENTS_VERSION 46
+#define ENHANCEMENTS_VERSION 50
 
 // The native tests compile this header on macOS, where there is nothing to export.
 #ifdef _WIN32
@@ -106,6 +106,7 @@ enum
     ENHANCEMENTS_PASS_RAIN = 1u << 14,
     ENHANCEMENTS_PASS_TRACED_FOLIAGE = 1u << 15,
     ENHANCEMENTS_PASS_TRANSMISSION = 1u << 16,
+    ENHANCEMENTS_PASS_GRASS = 1u << 17,
 };
 
 // The tonemap pass's curves, values of EnhancementsTonemap.curve.
@@ -622,6 +623,30 @@ typedef struct EnhancementsTransmission
     float strength;             // 0 (the default) none, 1 a leaf's own share, up to 2; clamped
 } EnhancementsTransmission;
 
+// Grass depth: dense grass's self-shade in the finished picture. Root shade darkens each blade toward its foot by its
+// height over the lowest grass or ground right around it, as blades shade each other's lower parts. Version 47 added it.
+// Layers draws the game's grass up to twice more, each layer's blades a few decimeters off, turned and smaller, for denser
+// grass. Version 48 added it.
+typedef struct EnhancementsGrass
+{
+    float root_shade;           // 0 (the default) none, to 1; clamped
+    float layers;               // 0 (the default) none, to 2 more layers; rounded and clamped
+    // Port: 0 (the default) the game draws its grass; 1 the game's own grass mesh drawn copies times at each of its blades,
+    // each copy turned, moved and smaller; 2 the grass port's clump (ReShade's Enhancements\grass-port\meadow.gpm and
+    // meadow.dds) in its place, copies times. Version 49 added them.
+    float port;
+    float copies;               // 1 to 8; rounded and clamped, 1 by default
+    float height;               // the port's clump's height, times; 0.5 to 3, 1 by default
+} EnhancementsGrass;
+
+// Leaf shading: the game's vegetation lighting lights almost every leaf of a bush or tree at one level whatever it faces,
+// so they look flat and bright. Shading blends that toward a light by the leaf's facing, and dims the warm rim. Traced
+// shots and live tracing keep the game's. Version 50 added it.
+typedef struct EnhancementsLeaves
+{
+    float shading;              // 0 (the default) the game's, to 1; clamped
+} EnhancementsLeaves;
+
 typedef struct EnhancementsSceneLight
 {
     float exposure_ev;          // 0 (the default) as the game lights it; clamped to -3 to 3
@@ -661,6 +686,8 @@ typedef struct EnhancementsSettings
     EnhancementsMist mist;
     EnhancementsSceneLight scene_light;
     EnhancementsTransmission transmission;
+    EnhancementsGrass grass;
+    EnhancementsLeaves leaves;
 } EnhancementsSettings;
 
 // Lens-sampled depth of field: over several frames, the caller moves the camera to points of a virtual aperture and
@@ -810,7 +837,7 @@ typedef struct EnhancementsSceneRequest
     uint32_t settle;            // presents each turned face is held before its frame is captured; 0 reads as 45, clamped
                                 // to 2..600. The view face waits 2.
     uint32_t flags;             // ENHANCEMENTS_SCENE_*
-    uint32_t max_triangles;     // per face; whole draws past it are left out of the file and counted; 0 reads as 4000000
+    uint32_t max_triangles;     // per face; whole draws past it are left out of the file and counted; 0 reads as 5400000
 } EnhancementsSceneRequest;
 
 #define ENHANCEMENTS_COMPARE_MAX 16

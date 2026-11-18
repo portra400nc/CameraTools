@@ -298,6 +298,12 @@ namespace enhancements
         float lightning = 0;                    // EnhancementsRain.lightning
         float scene_light = 0;                  // EnhancementsSceneLight.exposure_ev
         float transmission = 0;                 // EnhancementsTransmission.strength
+        float grass_roots = 0;                  // EnhancementsGrass.root_shade
+        uint32_t grass_layers = 0;              // EnhancementsGrass.layers
+        uint8_t grass_port = 0;                 // EnhancementsGrass.port: 0 off, 1 the game's mesh, 2 the port's clump
+        uint32_t grass_copies = 1;              // EnhancementsGrass.copies
+        float grass_height = 1;                 // EnhancementsGrass.height
+        float leaf_shading = 0;                 // EnhancementsLeaves.shading
         ContactShadowSettings contact_shadows;
         AtmosphereSettings atmosphere;
         TonemapSettings tonemap;
@@ -461,7 +467,7 @@ namespace enhancements
     enum class GameCall : bool { keep, skip };
 
     // The ENHANCEMENTS_PASS_* bit order, not the run order.
-    enum class PassId : uint8_t { ambient, contact_shadows, atmosphere, tonemap, sun_shadows, wetness, light_shafts, trace, depth_of_field, lens_flare, traced_lights, character_light, clouds, sky, rain, traced_foliage, transmission, count };
+    enum class PassId : uint8_t { ambient, contact_shadows, atmosphere, tonemap, sun_shadows, wetness, light_shafts, trace, depth_of_field, lens_flare, traced_lights, character_light, clouds, sky, rain, traced_foliage, transmission, grass, count };
 
     // ENHANCEMENTS_TRACE_STATE_*: where the traced scene the trace pass needs is. The names follow in kTraceStateNames.
     enum class TraceState : uint8_t { none, building, uploading, ready, stale, failed, count };

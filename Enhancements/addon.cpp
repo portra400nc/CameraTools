@@ -297,7 +297,9 @@ namespace enhancements
         uint64_t trace_asked = 0;
         uint64_t trace_generations = 0;
         // A scene of more triangles than this is cut to its nearest; halved each time a scene's buffers could not be made.
-        uint64_t trace_max_triangles = 4000000;
+        // The nearest triangles a traced scene keeps: at 48 bytes each, under the 256 MB a buffer may take (25% of the
+        // Deck's dedicated video memory). Halved after a failed upload.
+        uint64_t trace_max_triangles = 5400000;
         std::optional<TraceFrame> trace_frame;      // this frame's, from the combine step
         RestartBurst restart_burst;                 // the samples' starts since a full pass, for the log
         uint64_t restart_burst_frame = 0;           // the frame of the burst's first
@@ -1136,6 +1138,9 @@ namespace enhancements
                     case PassId::transmission:
                         call = gpu.run_transmission(map, settings.transmission, sky_camera(), settings.flip);
                         break;
+                    case PassId::grass:
+                        call = gpu.run_grass(map, settings.grass_roots, sky_camera(), settings.flip);
+                        break;
                     case PassId::rain:
                         if (std::fabs(settings.rain - logged_rain) > 0.1f)
                         {
@@ -1271,6 +1276,13 @@ namespace enhancements
                         guard.emplace(gpu.context(), moved);
                     gpu.capture_leaves(map);
                 }
+                // So does the grass pass copy its blades and ground.
+                if (step == Step::combine && settings.enabled && settings.grass_roots > 0)
+                {
+                    if (!guard)
+                        guard.emplace(gpu.context(), moved);
+                    gpu.capture_grass(map);
+                }
             }
             if (moved)
             {
@@ -1343,6 +1355,8 @@ namespace enhancements
 
         // The G-buffer is bound now, in a frame the scene capture replays.
         bool in_gbuffer = false;
+        // The G-buffer is bound now, in any frame.
+        bool in_game_gbuffer = false;
 
         // A scene capture in progress, on the render thread. scene_tick() says what each present does.
         struct SceneRun
@@ -1503,6 +1517,9 @@ namespace enhancements
                 bind.targets.depth = resolve(dev, dsv);
             const uint32_t restarts = tracker.restarts();
             feed(cmd_list, bind);
+            // Grass depth's layers draw in the game's G-buffer pass, every frame.
+            if (cmd_list == immediate)
+                in_game_gbuffer = bind.targets.count == 6 && bind.targets.depth;
             if (!scene_frame || cmd_list != immediate)
                 return;
             // A restart drops another camera's G-buffer: only the frame's last one, which the passes use too, is captured.
@@ -1538,7 +1555,9 @@ namespace enhancements
         // targets; the see-through things it draws later, such as the giant tree over Snezhnaya, are drawn over the sky at
         // depth 0 too and stay.
         static constexpr uint64_t kSkyDome = 0x7b771d2354311b7bull;
-        enum class GameShader : uint8_t { other, water, dome };
+        // The game's vegetation lighting at the combine step (stencil 136), as a FrameCensus capture of 2026-11-18 found it.
+        static constexpr uint64_t kLeafLighting = 0x46bf387625d19778ull;
+        enum class GameShader : uint8_t { other, water, dome, leaves };
         uint64_t shader_checked = 0;    // the pixel shader object last looked up, and what it draws
         GameShader shader_kind = GameShader::other;
         uint64_t vertex_checked = 0;    // the vertex shader object last looked up, and whether it is water's
@@ -1554,6 +1573,7 @@ namespace enhancements
                 const uint64_t hash = code ? code->hash : 0;
                 shader_kind = std::find(std::begin(kWaterShaders), std::end(kWaterShaders), hash) != std::end(kWaterShaders) ? GameShader::water
                     : hash == kSkyDome ? GameShader::dome
+                    : hash == kLeafLighting ? GameShader::leaves
                     : GameShader::other;
             }
             if (shader_kind != GameShader::other)
@@ -1613,11 +1633,34 @@ namespace enhancements
 
         // The scene capture's checks cost one branch while it does not run. DrawAuto comes as a draw of 0 vertices, which
         // draws nothing to replay.
+        // Leaf shading: the game's vegetation lighting drawn with our copy of its constants, in its place.
+        bool draw_leaves(command_list *cmd_list, bool indexed, uint32_t count, uint32_t instances, uint32_t first, int32_t vertex_offset, uint32_t first_instance)
+        {
+            // Traced shots and live tracing keep the game's leaf lighting: their traced shade already darkens leaves.
+            if (!armed.load(std::memory_order_relaxed) || cmd_list != immediate || !settings.enabled || settings.leaf_shading <= 0 || shot_frame || !gpu.ready()
+                || bound_shader() != GameShader::leaves)
+                return false;
+            const char *moved = nullptr;
+            bool drawn;
+            {
+                StateGuard guard(gpu.context(), moved);
+                drawn = gpu.draw_leaves({ indexed, count, instances, first, vertex_offset, first_instance }, settings.leaf_shading);
+            }
+            if (moved)
+            {
+                trip(moved);
+                return false;
+            }
+            return drawn;
+        }
+
         bool on_draw(command_list *cmd_list, uint32_t vertices, uint32_t instances, uint32_t first_vertex, uint32_t first_instance)
         {
             if (armed.load(std::memory_order_relaxed) && cmd_list == immediate && scene_frame && in_gbuffer && vertices != 0)
                 replay_scene({ ReplayKind::draw, vertices, instances, first_vertex, 0, first_instance, nullptr, 0 });
             const bool skip = on_draw_any(cmd_list);
+            if (!skip && draw_leaves(cmd_list, false, vertices, instances, first_vertex, 0, first_instance))
+                return true;
             return draw_physical(cmd_list, false, vertices, instances, first_vertex, 0, first_instance) || skip;
         }
 
@@ -1626,14 +1669,101 @@ namespace enhancements
             if (armed.load(std::memory_order_relaxed) && cmd_list == immediate && scene_frame && in_gbuffer)
                 replay_scene({ ReplayKind::indexed, indices, instances, first_index, vertex_offset, first_instance, nullptr, 0 });
             const bool skip = on_draw_any(cmd_list);
+            if (!skip && draw_leaves(cmd_list, true, indices, instances, first_index, vertex_offset, first_instance))
+                return true;
             return draw_physical(cmd_list, true, indices, instances, first_index, vertex_offset, first_instance) || skip;
         }
 
 
-        // Indirect draws go to the scene capture only: the frame recipe never matched them, so it still sees only direct
-        // draws.
+        bool grass_replaced = false;    // the port drew the last grass draw in the game's place
+        bool port_registered = false;   // the port's shaders are in the registry
+        uint64_t grass_layered = 0, grass_unlayered = 0, grass_logged_at = 0;    // grass draws Grass depth's layers drew again, or could not
+
+
+        // The grass port's clump, loaded from ReShade's Enhancements\grass-port the first time the settings ask for it.
+        enum class PortState : uint8_t { unloaded, loaded, failed };
+        PortState grass_port_state = PortState::unloaded;
+
+        bool grass_port_loaded()
+        {
+            if (grass_port_state == PortState::unloaded && gpu.ready())
+            {
+                const fs::path folder = output_root() / "grass-port";
+                const auto read = [](const fs::path &path) {
+                    std::ifstream in(path, std::ios::binary);
+                    return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+                };
+                std::string why;
+                const bool ok = gpu.load_grass_clump(read(folder / "meadow.gpm"), read(folder / "meadow.dds"), why);
+                grass_port_state = ok ? PortState::loaded : PortState::failed;
+                log(ok ? reshade::log::level::info : reshade::log::level::warning,
+                    ok ? "the grass port's clump is loaded from " + folder.u8string() + "." : "the grass port's clump in " + folder.u8string() + " did not load: " + why + ".");
+            }
+            return grass_port_state == PortState::loaded;
+        }
+
+
+
+        // Indirect draws go to the scene capture, and the game's grass, known by its bindings (Gpu::grass_bindings), to
+        // the grass port and Grass depth's layers: the frame recipe never matched them, so it still sees only direct draws.
         bool on_draw_or_dispatch_indirect(command_list *cmd_list, indirect_command type, resource buffer, uint64_t offset, uint32_t draw_count, uint32_t)
         {
+            bool low_slots = false;
+            // Without the custom clump's files, the game's own grass is multiplied as Density asks.
+            const uint8_t mode = settings.grass_port == 2 && !grass_port_loaded() ? (settings.grass_copies > 1 ? 1 : 0) : settings.grass_port;
+            const bool port = mode != 0;
+            if (armed.load(std::memory_order_relaxed) && cmd_list == immediate && settings.enabled && (settings.grass_layers > 0 || port) && in_game_gbuffer
+                && type == indirect_command::draw_indexed && draw_count == 1 && gpu.ready() && gpu.grass_bindings(low_slots))
+            {
+                if (port && !port_registered)
+                {
+                    // Known to the registry, the port's draws stream into a traced shot's scene and cast its shadows.
+                    size_t size = 0;
+                    const void *code = Gpu::grass_port_vs_code(size);
+                    shaders.add(gpu.grass_port_vs(), ShaderStage::vertex, code, size);
+                    code = Gpu::grass_port_ps_code(size);
+                    shaders.add(gpu.grass_port_ps(), ShaderStage::pixel, code, size);
+                    port_registered = gpu.grass_port_vs() != 0;
+                }
+                const char *moved = nullptr;
+                bool drawn = true;
+                ID3D11Buffer *args = reinterpret_cast<ID3D11Buffer *>(buffer.handle);
+                UINT at = static_cast<UINT>(offset);
+                {
+                    StateGuard guard(gpu.context(), moved);
+                    // The grass port draws its clump at the game's blades, with the game's constants, in place of the game's draw.
+                    bool replaced = false;
+                    // The game's own grass: its mesh copied, drawn by its own shaders, which sway, bend and cull the copies as
+                    // they do its blades. The port's clump: our shaders, with the game's placement.
+                    if (port && (mode == 1 ? gpu.bind_grass_copies(args, at, settings.grass_copies)
+                                                         : gpu.bind_grass_port(args, at, low_slots, true, settings.grass_copies, settings.grass_height)))
+                    {
+                        args = gpu.grass_port_args();
+                        at = 0;
+                        gpu.draw_grass_layer(args, at);
+                        if (scene_frame && in_gbuffer)
+                            replay_scene({ ReplayKind::indirect_indexed, 0, 0, 0, 0, 0, args, at });
+                        replaced = true;
+                    }
+                    grass_replaced = replaced;
+                    if (settings.grass_layers > 0)
+                        drawn = gpu.prepare_grass_layers(settings.grass_layers);
+                    for (uint32_t k = 0; drawn && k < settings.grass_layers; k++)
+                    {
+                        gpu.bind_grass_layer(k);
+                        gpu.draw_grass_layer(args, at);
+                        // A traced shot's scene takes each layer's blades too, so they cast its shadows.
+                        if (scene_frame && in_gbuffer)
+                            replay_scene({ ReplayKind::indirect_indexed, 0, 0, 0, 0, 0, args, at });
+                    }
+                }
+                if (moved)
+                    trip(moved);
+                grass_layered += drawn ? 1 : 0;
+                grass_unlayered += drawn ? 0 : 1;
+                if (grass_replaced && !moved)
+                    return true;
+            }
             if (!armed.load(std::memory_order_relaxed) || cmd_list != immediate || !scene_frame || !in_gbuffer || type == indirect_command::dispatch
                 || draw_count != 1)
                 return false;
@@ -2550,6 +2680,13 @@ namespace enhancements
 
             frames++;
             presents.store(frames, std::memory_order_relaxed);
+            if ((grass_layered || grass_unlayered) && frames >= grass_logged_at + 3600)
+            {
+                grass_logged_at = frames;
+                log(reshade::log::level::info, "Grass depth's layers: " + std::to_string(grass_layered) + " grass draws drawn again, " + std::to_string(grass_unlayered)
+                    + " not, since the last count.");
+                grass_layered = grass_unlayered = 0;
+            }
             const auto now = std::chrono::steady_clock::now();
             // A long gap, such as a load, eases the autofocus at most a quarter second's worth.
             frame_seconds = std::min(std::chrono::duration<float>(now - last_present).count(), 0.25f);

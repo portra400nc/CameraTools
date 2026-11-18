@@ -144,7 +144,8 @@ namespace enhancements
         float mist_drift[2];
         float scene_gain;
         float transmission_strength;
-        float scene_pad[2];
+        float grass_roots;
+        float grass_pad;
     };
     static_assert(sizeof(Constants) == 960 && offsetof(Constants, water_clarity) == 864 && offsetof(Constants, sky_aerial) == 848 && offsetof(Constants, sky_vegetation) == 852 && offsetof(Constants, sky_toward_sun) == 736 && offsetof(Constants, sky_cloud_illuminance) == 844 && offsetof(Constants, cloud_prev_world_to_view) == 576 && offsetof(Constants, cloud_phase) == 704
         && sizeof(Constants) % 16 == 0 && offsetof(Constants, cloud_coverage) == 496 && offsetof(Constants, cloud_map_center) == 528
@@ -851,6 +852,9 @@ namespace enhancements
             && SUCCEEDED(device->CreatePixelShader(kCharacterLightPs, sizeof kCharacterLightPs, nullptr, &made.character_light_ps_))
             && SUCCEEDED(device->CreatePixelShader(kCharacterShadowPs, sizeof kCharacterShadowPs, nullptr, &made.character_shadow_ps_))
             && SUCCEEDED(device->CreatePixelShader(kCharacterSunPs, sizeof kCharacterSunPs, nullptr, &made.character_sun_ps_))
+            && SUCCEEDED(device->CreatePixelShader(kGrassCapturePs, sizeof kGrassCapturePs, nullptr, &made.grass_capture_ps_))
+            && SUCCEEDED(device->CreatePixelShader(kGrassPs, sizeof kGrassPs, nullptr, &made.grass_ps_))
+            && SUCCEEDED(device->CreatePixelShader(kGrassApplyPs, sizeof kGrassApplyPs, nullptr, &made.grass_apply_ps_))
             && SUCCEEDED(device->CreatePixelShader(kCharacterBalancePs, sizeof kCharacterBalancePs, nullptr, &made.character_balance_ps_))
             && SUCCEEDED(device->CreatePixelShader(kCharacterBalanceAdaptPs, sizeof kCharacterBalanceAdaptPs, nullptr, &made.character_balance_adapt_ps_))
             && SUCCEEDED(device->CreatePixelShader(kGatherAveragePs, sizeof kGatherAveragePs, nullptr, &made.gather_average_ps_))
@@ -1537,6 +1541,510 @@ namespace enhancements
         draw_fullscreen(leaf_capture_ps_.Get(), srvs, 6, leaves_.rtv(), map.render);
         leaves_fresh_ = true;
         return true;
+    }
+
+    bool Gpu::prepare_grass_layers(uint32_t layers)
+    {
+        ID3D11Device *d = device_.Get();
+        ID3D11DeviceContext1 *c = context_.Get();
+        if (grass_layers_failed_)
+            return false;
+        if (!grass_layers_made_)
+        {
+            grass_layers_failed_ = true;
+            if (FAILED(d->CreateComputeShader(kGrassLayerCs, sizeof kGrassLayerCs, nullptr, &grass_layer_cs_)))
+                return false;
+            // Each layer: where its blades go, a turn and a size. Spread around the circle by the golden angle.
+            static const float kLayer[kGrassLayers][4] = { { 0.17f, 1.9f, 0.0f, 0.82f }, { 0.24f, 4.1f, 2.39996f, 0.68f } };
+            for (UINT k = 0; k < kGrassLayers; k++)
+            {
+                for (UINT b = 0; b < 2; b++)
+                {
+                    const UINT bytes = b == 0 ? kGrassMaterialBytes : kGrassFrameBytes;
+                    D3D11_BUFFER_DESC raw = { bytes, D3D11_USAGE_DEFAULT, D3D11_BIND_UNORDERED_ACCESS, 0, 0, 0 };
+                    D3D11_BUFFER_DESC cb = { bytes, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0 };
+                    D3D11_UNORDERED_ACCESS_VIEW_DESC view = {};
+                    view.Format = DXGI_FORMAT_R32_UINT;
+                    view.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+                    view.Buffer.NumElements = bytes / 4;
+                    if (FAILED(d->CreateBuffer(&raw, nullptr, &grass_raw_[k][b])) || FAILED(d->CreateBuffer(&cb, nullptr, &grass_cb_[k][b]))
+                        || FAILED(d->CreateUnorderedAccessView(grass_raw_[k][b].Get(), &view, &grass_raw_uav_[k][b])))
+                        return false;
+                }
+                const float angle = kLayer[k][2] + 0.6f;
+                const float values[4] = { kLayer[k][0] * std::cos(angle), kLayer[k][1], kLayer[k][0] * std::sin(angle), kLayer[k][3] };
+                D3D11_BUFFER_DESC constants = { 16, D3D11_USAGE_IMMUTABLE, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0 };
+                D3D11_SUBRESOURCE_DATA data = { values, 0, 0 };
+                if (FAILED(d->CreateBuffer(&constants, &data, &grass_layer_constants_[k])))
+                    return false;
+            }
+            grass_layers_failed_ = false;
+            grass_layers_made_ = true;
+        }
+        // The draw's own cb0 and cb1, from the start of their bound ranges.
+        ID3D11Buffer *game[2] = {};
+        UINT first[2] = {}, count[2] = {};
+        c->VSGetConstantBuffers1(0, 2, game, first, count);
+        bool ok = game[0] && game[1];
+        UINT bytes[2] = {};
+        for (UINT b = 0; ok && b < 2; b++)
+        {
+            D3D11_BUFFER_DESC desc;
+            game[b]->GetDesc(&desc);
+            const UINT start = first[b] * 16, room = b == 0 ? kGrassMaterialBytes : kGrassFrameBytes;
+            bytes[b] = start < desc.ByteWidth ? std::min({ count[b] != 0 ? count[b] * 16 : desc.ByteWidth - start, desc.ByteWidth - start, room }) : 0;
+            // The rows the layer changes must be there: cb1[10] and cb0[48].
+            ok = bytes[b] >= (b == 0 ? 49u * 16 : 11u * 16);
+        }
+        for (UINT k = 0; ok && k < layers && k < kGrassLayers; k++)
+        {
+            for (UINT b = 0; b < 2; b++)
+            {
+                const D3D11_BOX box = { first[b] * 16, 0, 0, first[b] * 16 + bytes[b], 1, 1 };
+                c->CopySubresourceRegion(grass_raw_[k][b].Get(), 0, 0, 0, 0, game[b], 0, &box);
+            }
+            ID3D11UnorderedAccessView *const uavs[] = { grass_raw_uav_[k][0].Get(), grass_raw_uav_[k][1].Get() };
+            ID3D11Buffer *const own[] = { grass_layer_constants_[k].Get() };
+            c->CSSetShader(grass_layer_cs_.Get(), nullptr, 0);
+            c->CSSetConstantBuffers(0, 1, own);
+            c->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
+            c->Dispatch(1, 1, 1);
+            ID3D11UnorderedAccessView *const none[2] = {};
+            c->CSSetUnorderedAccessViews(0, 2, none, nullptr);
+            for (UINT b = 0; b < 2; b++)
+            {
+                const D3D11_BOX box = { 0, 0, 0, bytes[b], 1, 1 };
+                c->CopySubresourceRegion(grass_cb_[k][b].Get(), 0, 0, 0, 0, grass_raw_[k][b].Get(), 0, &box);
+            }
+        }
+        release(game);
+        return ok;
+    }
+
+    bool Gpu::load_grass_clump(const std::string &mesh, const std::string &dds, std::string &why)
+    {
+        ID3D11Device *d = device_.Get();
+        if (!make_grass_port())
+        {
+            why = "the port's shaders could not be made";
+            return false;
+        }
+        // The mesh: "GPM2", vertex and index counts, 44-byte vertices, u16 indices.
+        constexpr UINT kStride = 44;
+        if (mesh.size() < 12 || mesh.compare(0, 4, "GPM2") != 0)
+        {
+            why = "the mesh is not a GPM2 file";
+            return false;
+        }
+        uint32_t vertices = 0, indices = 0;
+        std::memcpy(&vertices, mesh.data() + 4, 4);
+        std::memcpy(&indices, mesh.data() + 8, 4);
+        if (vertices == 0 || indices == 0 || vertices > 65536 || mesh.size() != 12 + size_t(vertices) * kStride + size_t(indices) * 2)
+        {
+            why = "the mesh's counts do not match its size";
+            return false;
+        }
+        // The albedo: a DX10 DDS of BC7, its mips from the largest down.
+        uint32_t height = 0, width = 0, mips = 0, format = 0;
+        if (dds.size() < 148 || dds.compare(0, 4, "DDS ") != 0 || dds.compare(84, 4, "DX10") != 0)
+        {
+            why = "the texture is not a DX10 DDS";
+            return false;
+        }
+        std::memcpy(&height, dds.data() + 12, 4);
+        std::memcpy(&width, dds.data() + 16, 4);
+        std::memcpy(&mips, dds.data() + 28, 4);
+        std::memcpy(&format, dds.data() + 128, 4);
+        // BC7, or plain RGBA8 for a clump with no texture of its own.
+        const bool plain = format == DXGI_FORMAT_R8G8B8A8_UNORM || format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+        if (format != DXGI_FORMAT_BC7_UNORM && format != DXGI_FORMAT_BC7_UNORM_SRGB && !plain)
+        {
+            why = "the texture is neither BC7 nor RGBA8";
+            return false;
+        }
+        mips = std::max(1u, std::min(mips, 16u));
+        std::vector<D3D11_SUBRESOURCE_DATA> levels;
+        size_t at = 148;
+        for (uint32_t level = 0, w = width, h = height; level < mips; level++, w = std::max(1u, w / 2), h = std::max(1u, h / 2))
+        {
+            const UINT pitch = plain ? w * 4 : std::max(1u, (w + 3) / 4) * 16, rows = plain ? h : std::max(1u, (h + 3) / 4);
+            if (at + size_t(pitch) * rows > dds.size())
+            {
+                why = "the texture is shorter than its mips";
+                return false;
+            }
+            levels.push_back({ dds.data() + at, pitch, pitch * rows });
+            at += size_t(pitch) * rows;
+        }
+        D3D11_TEXTURE2D_DESC texture = { width, height, mips, 1, plain ? DXGI_FORMAT_R8G8B8A8_TYPELESS : DXGI_FORMAT_BC7_TYPELESS, { 1, 0 }, D3D11_USAGE_IMMUTABLE, D3D11_BIND_SHADER_RESOURCE, 0, 0 };
+        ComPtr<ID3D11Texture2D> albedo;
+        // Sampled as sRGB, as the game's own grass albedo is, so the G-buffer's sRGB target gets back the colors as painted.
+        D3D11_SHADER_RESOURCE_VIEW_DESC view = {};
+        view.Format = plain ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : DXGI_FORMAT_BC7_UNORM_SRGB;
+        view.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        view.Texture2D.MipLevels = mips;
+        D3D11_BUFFER_DESC vb = { vertices * kStride, D3D11_USAGE_IMMUTABLE, D3D11_BIND_VERTEX_BUFFER, 0, 0, 0 };
+        D3D11_BUFFER_DESC ib = { indices * 2, D3D11_USAGE_IMMUTABLE, D3D11_BIND_INDEX_BUFFER, 0, 0, 0 };
+        const D3D11_SUBRESOURCE_DATA vb_data = { mesh.data() + 12, 0, 0 }, ib_data = { mesh.data() + 12 + size_t(vertices) * kStride, 0, 0 };
+        if (FAILED(d->CreateTexture2D(&texture, levels.data(), &albedo)) || FAILED(d->CreateShaderResourceView(albedo.Get(), &view, &grass_port_albedo_))
+            || FAILED(d->CreateBuffer(&vb, &vb_data, &grass_port_vb_)) || FAILED(d->CreateBuffer(&ib, &ib_data, &grass_port_ib_)))
+        {
+            grass_port_vb_.Reset();
+            why = "D3D11 refused a resource";
+            return false;
+        }
+        grass_port_indices_ = indices;
+        return true;
+    }
+
+    const void *Gpu::grass_port_vs_code(size_t &size)
+    {
+        size = sizeof kGrassPortVs;
+        return kGrassPortVs;
+    }
+
+    const void *Gpu::grass_port_ps_code(size_t &size)
+    {
+        size = sizeof kGrassPortPs;
+        return kGrassPortPs;
+    }
+
+    bool Gpu::draw_leaves(const GameDraw &draw, float strength)
+    {
+        ID3D11Device *d = device_.Get();
+        ID3D11DeviceContext1 *c = context_.Get();
+        if (leaf_failed_)
+            return false;
+        if (!leaf_made_)
+        {
+            leaf_failed_ = true;
+            D3D11_BUFFER_DESC raw = { kLeafConstantBytes, D3D11_USAGE_DEFAULT, D3D11_BIND_UNORDERED_ACCESS, 0, 0, 0 };
+            D3D11_BUFFER_DESC cb = { kLeafConstantBytes, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0 };
+            D3D11_BUFFER_DESC constants = { 16, D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0 };
+            D3D11_UNORDERED_ACCESS_VIEW_DESC view = {};
+            view.Format = DXGI_FORMAT_R32_UINT;
+            view.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+            view.Buffer.NumElements = kLeafConstantBytes / 4;
+            if (FAILED(d->CreateBuffer(&raw, nullptr, &leaf_raw_)) || FAILED(d->CreateBuffer(&cb, nullptr, &leaf_cb_))
+                || FAILED(d->CreateBuffer(&constants, nullptr, &leaf_constants_)) || FAILED(d->CreateUnorderedAccessView(leaf_raw_.Get(), &view, &leaf_raw_uav_))
+                || FAILED(d->CreateComputeShader(kLeafConstantsCs, sizeof kLeafConstantsCs, nullptr, &leaf_cs_)))
+                return false;
+            leaf_failed_ = false;
+            leaf_made_ = true;
+        }
+        // The draw's cb0 from the start of its bound range, which must reach cb0[241].
+        ID3D11Buffer *game = nullptr;
+        UINT first = 0, count = 0;
+        c->PSGetConstantBuffers1(0, 1, &game, &first, &count);
+        if (!game)
+            return false;
+        D3D11_BUFFER_DESC desc;
+        game->GetDesc(&desc);
+        const UINT start = first * 16;
+        const UINT bytes = start < desc.ByteWidth ? std::min({ count != 0 ? count * 16 : desc.ByteWidth - start, desc.ByteWidth - start, kLeafConstantBytes }) : 0;
+        if (bytes < 242 * 16)
+        {
+            game->Release();
+            return false;
+        }
+        const D3D11_BOX box = { start, 0, 0, start + bytes, 1, 1 };
+        c->CopySubresourceRegion(leaf_raw_.Get(), 0, 0, 0, 0, game, 0, &box);
+        game->Release();
+        D3D11_MAPPED_SUBRESOURCE mapped;
+        if (FAILED(c->Map(leaf_constants_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
+            return false;
+        const float leaf[4] = { strength };
+        std::memcpy(mapped.pData, leaf, sizeof leaf);
+        c->Unmap(leaf_constants_.Get(), 0);
+        ID3D11Buffer *const own[] = { leaf_constants_.Get() };
+        ID3D11UnorderedAccessView *const uav[] = { leaf_raw_uav_.Get() };
+        c->CSSetShader(leaf_cs_.Get(), nullptr, 0);
+        c->CSSetConstantBuffers(0, 1, own);
+        c->CSSetUnorderedAccessViews(0, 1, uav, nullptr);
+        c->Dispatch(1, 1, 1);
+        ID3D11UnorderedAccessView *const none[] = { nullptr };
+        c->CSSetUnorderedAccessViews(0, 1, none, nullptr);
+        const D3D11_BOX back = { 0, 0, 0, bytes, 1, 1 };
+        c->CopySubresourceRegion(leaf_cb_.Get(), 0, 0, 0, 0, leaf_raw_.Get(), 0, &back);
+        ID3D11Buffer *const patched[] = { leaf_cb_.Get() };
+        c->PSSetConstantBuffers(0, 1, patched);
+        if (draw.indexed)
+            c->DrawIndexedInstanced(draw.count, draw.instances, draw.first, draw.vertex_offset, draw.first_instance);
+        else
+            c->DrawInstanced(draw.count, draw.instances, draw.first, draw.first_instance);
+        return true;
+    }
+
+    bool Gpu::make_grass_port()
+    {
+        if (grass_port_made_ || grass_port_failed_)
+            return grass_port_made_;
+        grass_port_failed_ = true;
+        ID3D11Device *d = device_.Get();
+        D3D11_SAMPLER_DESC sampler = {};
+        sampler.Filter = D3D11_FILTER_ANISOTROPIC;
+        sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
+        sampler.MaxAnisotropy = 8;
+        sampler.MaxLOD = D3D11_FLOAT32_MAX;
+        D3D11_BUFFER_DESC args = { 20, D3D11_USAGE_DEFAULT, D3D11_BIND_UNORDERED_ACCESS, 0, D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS, 0 };
+        D3D11_UNORDERED_ACCESS_VIEW_DESC args_view = {};
+        args_view.Format = DXGI_FORMAT_R32_UINT;
+        args_view.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+        args_view.Buffer.NumElements = 5;
+        D3D11_BUFFER_DESC constants = { 32, D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0 };
+        // The game's own blades get their color from its instances alone: a plain texture of the mean a converted clump's
+        // detail divides by, opaque.
+        const uint32_t gray[16] = { 0xFF595959, 0xFF595959, 0xFF595959, 0xFF595959, 0xFF595959, 0xFF595959, 0xFF595959, 0xFF595959,
+            0xFF595959, 0xFF595959, 0xFF595959, 0xFF595959, 0xFF595959, 0xFF595959, 0xFF595959, 0xFF595959 };
+        D3D11_TEXTURE2D_DESC plain = { 4, 4, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, { 1, 0 }, D3D11_USAGE_IMMUTABLE, D3D11_BIND_SHADER_RESOURCE, 0, 0 };
+        const D3D11_SUBRESOURCE_DATA plain_data = { gray, 16, 64 };
+        ComPtr<ID3D11Texture2D> plain_texture;
+        if (FAILED(d->CreateVertexShader(kGrassPortVs, sizeof kGrassPortVs, nullptr, &grass_port_vs_))
+            || FAILED(d->CreatePixelShader(kGrassPortPs, sizeof kGrassPortPs, nullptr, &grass_port_ps_))
+            || FAILED(d->CreateComputeShader(kGrassArgsCs, sizeof kGrassArgsCs, nullptr, &grass_args_cs_)) || FAILED(d->CreateSamplerState(&sampler, &grass_port_sampler_))
+            || FAILED(d->CreateBuffer(&args, nullptr, &grass_port_args_)) || FAILED(d->CreateUnorderedAccessView(grass_port_args_.Get(), &args_view, &grass_port_args_uav_))
+            || FAILED(d->CreateBuffer(&constants, nullptr, &grass_args_constants_)) || FAILED(d->CreateBuffer(&constants, nullptr, &grass_copies_))
+            || FAILED(d->CreateTexture2D(&plain, &plain_data, &plain_texture)) || FAILED(d->CreateShaderResourceView(plain_texture.Get(), nullptr, &grass_plain_)))
+            return false;
+        // The copies: the game's mesh and arguments as words to read, our mesh to write and draw.
+        const auto words = [d](UINT bytes, UINT bind, ComPtr<ID3D11Buffer> &buffer, ComPtr<ID3D11ShaderResourceView> *srv, ComPtr<ID3D11UnorderedAccessView> *uav) {
+            D3D11_BUFFER_DESC desc = { bytes, D3D11_USAGE_DEFAULT, bind, 0, 0, 0 };
+            if (FAILED(d->CreateBuffer(&desc, nullptr, &buffer)))
+                return false;
+            if (srv)
+            {
+                D3D11_SHADER_RESOURCE_VIEW_DESC view = {};
+                view.Format = DXGI_FORMAT_R32_UINT;
+                view.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+                view.Buffer.NumElements = bytes / 4;
+                if (FAILED(d->CreateShaderResourceView(buffer.Get(), &view, srv->ReleaseAndGetAddressOf())))
+                    return false;
+            }
+            if (uav)
+            {
+                D3D11_UNORDERED_ACCESS_VIEW_DESC view = {};
+                view.Format = DXGI_FORMAT_R32_UINT;
+                view.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+                view.Buffer.NumElements = bytes / 4;
+                if (FAILED(d->CreateUnorderedAccessView(buffer.Get(), &view, uav->ReleaseAndGetAddressOf())))
+                    return false;
+            }
+            return true;
+        };
+        D3D11_BUFFER_DESC copy_constants = { 16, D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0 };
+        if (!words(kGrassSourceBytes, D3D11_BIND_SHADER_RESOURCE, grass_source_vb_, &grass_source_vb_srv_, nullptr)
+            || !words(kGrassSourceBytes, D3D11_BIND_SHADER_RESOURCE, grass_source_ib_, &grass_source_ib_srv_, nullptr)
+            || !words(32, D3D11_BIND_SHADER_RESOURCE, grass_source_args_, &grass_source_args_srv_, nullptr)
+            || !words(kGrassSourceBytes * kGrassMaxCopies, D3D11_BIND_VERTEX_BUFFER | D3D11_BIND_UNORDERED_ACCESS, grass_copy_vb_, nullptr, &grass_copy_vb_uav_)
+            || !words(kGrassSourceBytes * kGrassMaxCopies * 2, D3D11_BIND_INDEX_BUFFER | D3D11_BIND_UNORDERED_ACCESS, grass_copy_ib_, nullptr, &grass_copy_ib_uav_)
+            || FAILED(d->CreateBuffer(&copy_constants, nullptr, &grass_copy_constants_))
+            || FAILED(d->CreateComputeShader(kGrassCopyVerticesCs, sizeof kGrassCopyVerticesCs, nullptr, &grass_copy_vertices_cs_))
+            || FAILED(d->CreateComputeShader(kGrassCopyIndicesCs, sizeof kGrassCopyIndicesCs, nullptr, &grass_copy_indices_cs_)))
+            return false;
+        grass_port_failed_ = false;
+        grass_port_made_ = true;
+        return true;
+    }
+
+    bool Gpu::grass_bindings(bool &low_slots)
+    {
+        ID3D11DeviceContext1 *c = context_.Get();
+        ID3D11Buffer *vb = nullptr;
+        UINT stride = 0, at = 0;
+        c->IAGetVertexBuffers(0, 1, &vb, &stride, &at);
+        if (vb)
+            vb->Release();
+        if (!vb || stride != 44)
+            return false;
+        const auto structured = [c](UINT slot, UINT element) {
+            ID3D11ShaderResourceView *view = nullptr;
+            c->VSGetShaderResources(slot, 1, &view);
+            if (!view)
+                return false;
+            ComPtr<ID3D11Resource> resource;
+            view->GetResource(&resource);
+            view->Release();
+            ComPtr<ID3D11Buffer> buffer;
+            if (FAILED(resource.As(&buffer)))
+                return false;
+            D3D11_BUFFER_DESC desc;
+            buffer->GetDesc(&desc);
+            return (desc.MiscFlags & D3D11_RESOURCE_MISC_BUFFER_STRUCTURED) != 0 && desc.StructureByteStride == element;
+        };
+        if (structured(4, 8) && structured(5, 32))
+        {
+            low_slots = false;
+            return true;
+        }
+        if (structured(1, 8) && structured(2, 32))
+        {
+            low_slots = true;
+            return true;
+        }
+        return false;
+    }
+
+    bool Gpu::bind_grass_copies(ID3D11Buffer *args, UINT offset, uint32_t copies)
+    {
+        if (!make_grass_port())
+            return false;
+        ID3D11DeviceContext1 *c = context_.Get();
+        ComPtr<ID3D11Buffer> vb, ib;
+        UINT stride = 0, vb_offset = 0, ib_offset = 0;
+        DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+        c->IAGetVertexBuffers(0, 1, vb.GetAddressOf(), &stride, &vb_offset);
+        c->IAGetIndexBuffer(ib.GetAddressOf(), &format, &ib_offset);
+        if (!vb || !ib || stride != 44 || vb_offset != 0 || ib_offset != 0 || format != DXGI_FORMAT_R16_UINT)
+            return false;
+        D3D11_BUFFER_DESC vb_desc, ib_desc;
+        vb->GetDesc(&vb_desc);
+        ib->GetDesc(&ib_desc);
+        if (vb_desc.ByteWidth > kGrassSourceBytes || ib_desc.ByteWidth > kGrassSourceBytes)
+            return false;
+        copies = std::clamp<uint32_t>(copies, 1, kGrassMaxCopies);
+        const UINT vertices = vb_desc.ByteWidth / 44;
+        const D3D11_BOX vb_box = { 0, 0, 0, vb_desc.ByteWidth, 1, 1 }, ib_box = { 0, 0, 0, ib_desc.ByteWidth, 1, 1 }, args_box = { offset, 0, 0, offset + 20, 1, 1 };
+        c->CopySubresourceRegion(grass_source_vb_.Get(), 0, 0, 0, 0, vb.Get(), 0, &vb_box);
+        c->CopySubresourceRegion(grass_source_ib_.Get(), 0, 0, 0, 0, ib.Get(), 0, &ib_box);
+        c->CopySubresourceRegion(grass_source_args_.Get(), 0, 0, 0, 0, args, 0, &args_box);
+        D3D11_MAPPED_SUBRESOURCE mapped;
+        if (FAILED(c->Map(grass_copy_constants_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
+            return false;
+        const uint32_t count[4] = { vertices, copies };
+        std::memcpy(mapped.pData, count, sizeof count);
+        c->Unmap(grass_copy_constants_.Get(), 0);
+        ID3D11Buffer *const constants[] = { grass_copy_constants_.Get() };
+        c->CSSetConstantBuffers(0, 1, constants);
+        ID3D11ShaderResourceView *const vertex_in[] = { grass_source_vb_srv_.Get() };
+        ID3D11UnorderedAccessView *const vertex_out[] = { grass_copy_vb_uav_.Get() };
+        c->CSSetShader(grass_copy_vertices_cs_.Get(), nullptr, 0);
+        c->CSSetShaderResources(0, 1, vertex_in);
+        c->CSSetUnorderedAccessViews(0, 1, vertex_out, nullptr);
+        c->Dispatch((vertices * copies + 63) / 64, 1, 1);
+        // Every index the 16-bit buffer can hold, copies times: the draw's count is on the GPU.
+        ID3D11ShaderResourceView *const index_in[] = { grass_source_ib_srv_.Get(), grass_source_args_srv_.Get() };
+        ID3D11UnorderedAccessView *const index_out[] = { grass_copy_ib_uav_.Get(), grass_port_args_uav_.Get() };
+        c->CSSetShader(grass_copy_indices_cs_.Get(), nullptr, 0);
+        c->CSSetShaderResources(0, 2, index_in);
+        c->CSSetUnorderedAccessViews(0, 2, index_out, nullptr);
+        c->Dispatch((ib_desc.ByteWidth / 2 * copies + 63) / 64, 1, 1);
+        ID3D11ShaderResourceView *const no_srvs[2] = {};
+        ID3D11UnorderedAccessView *const no_uavs[2] = {};
+        c->CSSetShaderResources(0, 2, no_srvs);
+        c->CSSetUnorderedAccessViews(0, 2, no_uavs, nullptr);
+        ID3D11Buffer *const mesh[] = { grass_copy_vb_.Get() };
+        const UINT at = 0;
+        c->IASetVertexBuffers(0, 1, mesh, &stride, &at);
+        c->IASetIndexBuffer(grass_copy_ib_.Get(), DXGI_FORMAT_R32_UINT, 0);
+        return true;
+    }
+
+    bool Gpu::bind_grass_port(ID3D11Buffer *args, UINT offset, bool low_slots, bool clump, uint32_t copies, float height)
+    {
+        if (!make_grass_port() || (clump && !grass_clump_ready()))
+            return false;
+        ID3D11DeviceContext1 *c = context_.Get();
+        // The game's arguments, its instance count multiplied, and for the clump, its own indices from the start.
+        const D3D11_BOX box = { offset, 0, 0, offset + 20, 1, 1 };
+        c->CopySubresourceRegion(grass_port_args_.Get(), 0, 0, 0, 0, args, 0, &box);
+        D3D11_MAPPED_SUBRESOURCE mapped;
+        if (FAILED(c->Map(grass_args_constants_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
+            return false;
+        const uint32_t fix[8] = { copies, clump ? grass_port_indices_ : 0u };
+        std::memcpy(mapped.pData, fix, sizeof fix);
+        c->Unmap(grass_args_constants_.Get(), 0);
+        if (FAILED(c->Map(grass_copies_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
+            return false;
+        // Converted cards' normals tilt far to the sky, the game's modeled blades less.
+        const struct { uint32_t copies[4]; float look[4]; } look = { { copies }, { clump ? 0.75f : 0.4f, height } };
+        std::memcpy(mapped.pData, &look, sizeof look);
+        c->Unmap(grass_copies_.Get(), 0);
+        ID3D11Buffer *const fix_cb[] = { grass_args_constants_.Get() };
+        ID3D11UnorderedAccessView *const uav[] = { grass_port_args_uav_.Get() };
+        c->CSSetShader(grass_args_cs_.Get(), nullptr, 0);
+        c->CSSetConstantBuffers(0, 1, fix_cb);
+        c->CSSetUnorderedAccessViews(0, 1, uav, nullptr);
+        c->Dispatch(1, 1, 1);
+        ID3D11UnorderedAccessView *const none[] = { nullptr };
+        c->CSSetUnorderedAccessViews(0, 1, none, nullptr);
+        if (low_slots)
+        {
+            ID3D11ShaderResourceView *moved[2] = {};
+            c->VSGetShaderResources(1, 2, moved);
+            c->VSSetShaderResources(4, 2, moved);
+            for (ID3D11ShaderResourceView *view : moved)
+                if (view)
+                    view->Release();
+        }
+        c->VSSetShader(grass_port_vs_.Get(), nullptr, 0);
+        c->PSSetShader(grass_port_ps_.Get(), nullptr, 0);
+        ID3D11Buffer *const copies_cb[] = { grass_copies_.Get() };
+        c->VSSetConstantBuffers(4, 1, copies_cb);
+        c->PSSetConstantBuffers(4, 1, copies_cb);
+        ID3D11SamplerState *const sampler[] = { grass_port_sampler_.Get() };
+        c->PSSetSamplers(0, 1, sampler);
+        // The game's own mesh and input layout stay bound; the clump takes their place in the same layout.
+        if (clump)
+        {
+            ID3D11Buffer *const vb[] = { grass_port_vb_.Get() };
+            const UINT stride = 44, at = 0;
+            c->IASetVertexBuffers(0, 1, vb, &stride, &at);
+            c->IASetIndexBuffer(grass_port_ib_.Get(), DXGI_FORMAT_R16_UINT, 0);
+        }
+        ID3D11ShaderResourceView *const albedo[] = { clump ? grass_port_albedo_.Get() : grass_plain_.Get() };
+        c->PSSetShaderResources(0, 1, albedo);
+        return true;
+    }
+
+    void Gpu::bind_grass_layer(uint32_t layer)
+    {
+        ID3D11Buffer *const bound[] = { grass_cb_[layer][0].Get(), grass_cb_[layer][1].Get() };
+        context_->VSSetConstantBuffers(0, 2, bound);
+    }
+
+    bool Gpu::capture_grass(const FrameMap &map)
+    {
+        grass_fresh_ = false;
+        const std::optional<Texture> &depth = map[Entry::depth], &material = map[Entry::material_id];
+        ID3D11Device *d = device_.Get();
+        if (!depth || !material || !grass_.sync(d, map.render, DXGI_FORMAT_R8_UNORM)
+            || !material_id_.sync(d, native(*material), static_cast<DXGI_FORMAT>(material->format), false)
+            || !depth_.sync(d, native(*depth), static_cast<DXGI_FORMAT>(depth->format), false))
+            return false;
+        ID3D11DeviceContext1 *c = context_.Get();
+        material_id_.copy_from(c, native(*material));
+        depth_.copy_from(c, native(*depth));
+        ID3D11ShaderResourceView *const srvs[] = { nullptr, nullptr, depth_.srv(), depth_.stencil_srv(), nullptr, nullptr, material_id_.srv() };
+        draw_fullscreen(grass_capture_ps_.Get(), srvs, 7, grass_.rtv(), map.render);
+        grass_fresh_ = true;
+        return true;
+    }
+
+    std::optional<GameCall> Gpu::run_grass(const FrameMap &map, float roots, const Camera &camera, bool flip)
+    {
+        // The blades and ground capture_grass copied at this frame's combine step, once.
+        if (!grass_fresh_)
+            return GameCall::keep;
+        grass_fresh_ = false;
+        const Texture &scene = *map[Entry::hdr_scene], &depth = *map[Entry::depth];
+        const auto scene_format = static_cast<DXGI_FORMAT>(scene.format);
+        ID3D11Device *d = device_.Get();
+        Constants constants;
+        if (!scene_in_.sync(d, native(scene), scene_format, false) || !scene_out_.sync(d, native(scene), scene_format, true)
+            || !depth_.sync(d, native(depth), static_cast<DXGI_FORMAT>(depth.format), false) || !grass_factor_.sync(d, map.render, DXGI_FORMAT_R16G16B16A16_FLOAT)
+            || !pass_constants(camera, map.render, flip, constants))
+            return std::nullopt;
+        constants.grass_roots = roots;
+        upload(constants);
+        ID3D11DeviceContext1 *c = context_.Get();
+        scene_in_.copy_from(c, native(scene));
+        depth_.copy_from(c, native(depth));
+        ID3D11ShaderResourceView *const srvs[] = { scene_in_.srv(), nullptr, depth_.srv(), nullptr, grass_.srv() };
+        draw_fullscreen(grass_ps_.Get(), srvs, 5, grass_factor_.rtv(), map.render);
+        ID3D11ShaderResourceView *const apply[] = { scene_in_.srv(), nullptr, nullptr, nullptr, grass_factor_.srv() };
+        draw_fullscreen(grass_apply_ps_.Get(), apply, 5, scene_out_.rtv(), map.render);
+        scene_out_.copy_to(c, native(scene));
+        return GameCall::keep;
     }
 
     std::optional<GameCall> Gpu::run_transmission(const FrameMap &map, float strength, const Camera &camera, bool flip)
