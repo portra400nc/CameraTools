@@ -154,6 +154,9 @@ namespace enhancements
 
     // The rows of the game's tone map constants shaders/tonemap_ps.hlsl reads, 0 to 101.
     // shaders/tonemap_ps.hlsl's GameGrade: three rows of the color matrix, then exposure, bloom, gamma and an unused float.
+    // The characters' light over the world's around them that the character balance aims at, and how much of the way
+    // there it goes each frame.
+    constexpr float kCharacterBalance = 1.0f, kCharacterBalanceEase = 0.1f;
     constexpr UINT kGameGradeBytes = 64, kGradeExposure = 48, kGradeBloom = 52, kGradeGamma = 56;
     // shaders/ambient_ps.hlsl's SkyColor: the physical sky's nine harmonics, a float4 each.
     constexpr UINT kSkyColorBytes = 9 * 16;
@@ -847,6 +850,9 @@ namespace enhancements
             && SUCCEEDED(device->CreatePixelShader(kTransmissionPs, sizeof kTransmissionPs, nullptr, &made.transmission_ps_))
             && SUCCEEDED(device->CreatePixelShader(kCharacterLightPs, sizeof kCharacterLightPs, nullptr, &made.character_light_ps_))
             && SUCCEEDED(device->CreatePixelShader(kCharacterShadowPs, sizeof kCharacterShadowPs, nullptr, &made.character_shadow_ps_))
+            && SUCCEEDED(device->CreatePixelShader(kCharacterSunPs, sizeof kCharacterSunPs, nullptr, &made.character_sun_ps_))
+            && SUCCEEDED(device->CreatePixelShader(kCharacterBalancePs, sizeof kCharacterBalancePs, nullptr, &made.character_balance_ps_))
+            && SUCCEEDED(device->CreatePixelShader(kCharacterBalanceAdaptPs, sizeof kCharacterBalanceAdaptPs, nullptr, &made.character_balance_adapt_ps_))
             && SUCCEEDED(device->CreatePixelShader(kGatherAveragePs, sizeof kGatherAveragePs, nullptr, &made.gather_average_ps_))
             && SUCCEEDED(device->CreatePixelShader(kGatherFilterPs, sizeof kGatherFilterPs, nullptr, &made.gather_filter_ps_))
             && SUCCEEDED(device->CreatePixelShader(kApplyGatherPs, sizeof kApplyGatherPs, nullptr, &made.apply_gather_ps_))
@@ -1933,7 +1939,8 @@ namespace enhancements
         return true;
     }
 
-    std::optional<GameCall> Gpu::run_character_light(const FrameMap &map, const CharacterLightConstants &light, const Camera &camera, bool flip)
+    std::optional<GameCall> Gpu::run_character_light(const FrameMap &map, CharacterLightConstants light, const Camera &camera, bool flip,
+        const SunShadowConstants *sun, const TraceGpu *trace, bool gathering)
     {
         const Texture &scene = *map[Entry::hdr_scene], &depth = *map[Entry::depth];
         const auto scene_format = static_cast<DXGI_FORMAT>(scene.format);
@@ -1946,8 +1953,43 @@ namespace enhancements
             || !depth_.sync(d, native(depth), static_cast<DXGI_FORMAT>(depth.format), false) || !character_shadow_.sync(d, map.render, DXGI_FORMAT_R8G8B8A8_UNORM)
             || !pass_constants(camera, map.render, flip, constants))
             return std::nullopt;
-        upload(constants);
         ID3D11DeviceContext1 *c = context_.Get();
+        depth_.copy_from(c, native(depth));
+        // The sun's shade on characters, from the atlas the shadow-mask step copied, with its constants at b1 to b4.
+        const bool shade = light.params[3] > 0 && sun && sun_ready_ && character_sun_.sync(d, map.render, DXGI_FORMAT_R8_UNORM);
+        if (shade)
+        {
+            constants.sun_cascades = sun->cascades;
+            constants.sun_columns = sun->columns;
+            constants.sun_rows = sun->rows;
+            const SunShadowSettings soft;
+            constants.sun_light_size = soft.light_size;
+            constants.sun_min_penumbra = soft.min_penumbra;
+            constants.sun_strength = 1;
+            upload(constants);
+            ID3D11Buffer *const game[] = { game_sun_[0].Get(), game_sun_[1].Get(), game_sun_[2].Get(), game_sun_[3].Get() };
+            c->PSSetConstantBuffers(1, 4, game);
+            ID3D11ShaderResourceView *const raw[] = { nullptr, nullptr, depth_.srv(), depth_.stencil_srv(), nullptr, sun_atlas_.srv() };
+            draw_fullscreen(character_sun_ps_.Get(), raw, 6, character_sun_.rtv(), map.render);
+        }
+        else
+            upload(constants);
+        light.world_sun[3] = shade ? 1.0f : 0.0f;
+        const bool traced = light.params[3] > 0 && trace && trace->history_srv();
+        const bool gathered = traced && gathering && trace->gather_hit_srv() && trace->gather_sky_srv();
+        light.traced[0] = traced ? 1.0f : 0.0f;
+        light.traced[1] = gathered ? 1.0f : 0.0f;
+        light.traced[2] = kCharacterBalance;
+        light.traced[3] = kCharacterBalanceEase;
+        // The balance's stops start at 0 in a fresh 1x1 target: the characters keep the game's light until it measures.
+        const bool balanced = light.params[3] > 0 && character_balance_meter_.sync(d, { 64, 32 }, DXGI_FORMAT_R32G32B32A32_FLOAT, true)
+            && character_balance_[0].sync(d, { 1, 1 }, DXGI_FORMAT_R32_FLOAT) && character_balance_[1].sync(d, { 1, 1 }, DXGI_FORMAT_R32_FLOAT);
+        if (gathered)
+        {
+            // The gather's constants from its last apply draw at the combine step: its strength and the sky's harmonics.
+            ID3D11Buffer *const apply[] = { gather_apply_.Get() };
+            c->PSSetConstantBuffers(2, 1, apply);
+        }
         D3D11_MAPPED_SUBRESOURCE mapped;
         if (FAILED(c->Map(character_light_constants_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
             return std::nullopt;
@@ -1956,12 +1998,25 @@ namespace enhancements
         ID3D11Buffer *const own[] = { character_light_constants_.Get() };
         c->PSSetConstantBuffers(1, 1, own);
         scene_in_.copy_from(c, native(scene));
-        depth_.copy_from(c, native(depth));
         // The second draw's target change unbinds character_shadow_ as a target before it is bound at t7.
         ID3D11ShaderResourceView *const srvs[] = { scene_in_.srv(), character_normals_.srv(), depth_.srv(), depth_.stencil_srv(), nullptr, character_albedo_.srv(),
-            character_material_.srv(), character_shadow_.srv() };
+            character_material_.srv(), character_shadow_.srv(), shade ? character_sun_.srv() : nullptr, traced ? trace->history_srv() : nullptr,
+            gathered ? trace->gather_hit_srv() : nullptr, gathered ? trace->gather_sky_srv() : nullptr,
+            balanced ? character_balance_[character_balance_at_ ^ 1].srv() : nullptr };
         draw_fullscreen(character_shadow_ps_.Get(), srvs, 7, character_shadow_.rtv(), map.render);
-        draw_fullscreen(character_light_ps_.Get(), srvs, 8, scene_out_.rtv(), map.render);
+        draw_fullscreen(character_light_ps_.Get(), srvs, 13, scene_out_.rtv(), map.render);
+        if (balanced)
+        {
+            // How brightly the result lights the characters against the world around them, then the next frame's stops.
+            ID3D11ShaderResourceView *const meter_in[] = { scene_out_.srv(), nullptr, depth_.srv(), depth_.stencil_srv(), nullptr, character_albedo_.srv() };
+            draw_fullscreen(character_balance_ps_.Get(), meter_in, 6, character_balance_meter_.rtv(), { 64, 32 });
+            c->OMSetRenderTargets(0, nullptr, nullptr);
+            c->GenerateMips(character_balance_meter_.srv());
+            ID3D11ShaderResourceView *const adapt_in[] = { character_balance_meter_.srv(), character_balance_[character_balance_at_ ^ 1].srv() };
+            draw_fullscreen(character_balance_adapt_ps_.Get(), adapt_in, 2, character_balance_[character_balance_at_].rtv(), { 1, 1 });
+            c->OMSetRenderTargets(0, nullptr, nullptr);
+            character_balance_at_ ^= 1;
+        }
         scene_out_.copy_to(c, native(scene));
         return GameCall::keep;
     }
@@ -2619,7 +2674,7 @@ namespace enhancements
     }
 
     std::optional<GameCall> Gpu::run_tonemap(const FrameMap &map, const TonemapSettings &settings, bool grade, bool with_bloom, float frame_seconds,
-        uint64_t frame)
+        bool hold_exposure, uint64_t frame)
     {
         const Texture &scene = *map[Entry::hdr_scene], &out = *map[Entry::tonemap_out];
         // The slot the frame map reads the bloom from may hold another draw's texture when this draw's shader adds none.
@@ -2657,7 +2712,11 @@ namespace enhancements
             bloom_in_.copy_from(c, native(*bloom));
         ID3D11Buffer *const game_grade = grade ? game_grade_.Get() : nullptr;
         c->PSSetConstantBuffers(1, 1, &game_grade);
-        if (metered)
+        // Held, the stops stay where the last metered frame left them: a traced shot turns the camera to its scene's faces
+        // and shows half-traced frames, which steered the exposure 1 to 2 stops off the view the shot saves.
+        if (metered && hold_exposure && exposure_frame_ != 0)
+            exposure_kept_ = true;
+        else if (metered)
         {
             if (depth)
                 depth_.copy_from(c, native(*depth));
