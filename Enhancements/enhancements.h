@@ -1084,11 +1084,10 @@ ENHANCEMENTS_EXPORT void EnhancementsSetShotLights(const EnhancementsShotLight *
 #define ENHANCEMENTS_MAX_GAME_LIGHTS 256
 ENHANCEMENTS_EXPORT void EnhancementsSetGameLights(const EnhancementsShotLight *lights, uint32_t count);
 
-// Surface detail, a probe: the strength (0 off) and the hashes of the pixel shaders that draw rock into the G-buffer; their
-// draws take a tiling rock detail map. A negative strength asks for a census instead: the next frame's G-buffer draws are
-// logged by pixel shader hash: -1 of the scene as it is, -2 with the rocks hidden, after which the
-// shaders that drew in the first and not in the second are taken as rock shaders too.
-ENHANCEMENTS_EXPORT void EnhancementsSetSurfaceDetail(float strength, const uint64_t *rock_shaders, uint32_t count);
+// A call into a plug-in the add-on loaded (plugin.h), by the plug-in's name and its function's: in and out are the
+// function's own. Its return value, 0 when no such plug-in or function is loaded. A plug-in's own mod uses it, so it never
+// holds a pointer into a plug-in that a reload unloads.
+ENHANCEMENTS_EXPORT uint32_t EnhancementsPluginCall(const char *plugin, const char *function, const void *in, uint32_t in_size, void *out, uint32_t out_size);
 
 // Sets studio lighting and the world's light for characters (EnhancementsCharacterLights); null or disabled turns both off.
 // Version 28 added it.
@@ -1107,6 +1106,14 @@ ENHANCEMENTS_EXPORT float EnhancementsDepthAt(float u, float v);
 // changes only when the frame map or the passes change, and a caller can log it on change. Returns the length without
 // the terminator, 0 when the buffer is too small.
 ENHANCEMENTS_EXPORT uint32_t EnhancementsDescribe(char *text, uint32_t size);
+
+// CameraToolsEnhancements.addon64 is a stub that runs the add-on proper, CameraToolsEnhancementsImpl.dll beside it, and
+// forwards every export above to it. These two are the stub's own. EnhancementsReload asks for the add-on to be loaded
+// again from that file at the next present, so a rebuilt add-on runs without a game restart, and returns 1. The new copy
+// knows nothing the old one was told: a caller sends everything again once EnhancementsLoads, which counts the loads
+// since the game started, rises.
+ENHANCEMENTS_EXPORT uint32_t EnhancementsReload(void);
+ENHANCEMENTS_EXPORT uint32_t EnhancementsLoads(void);
 
 #ifdef __cplusplus
 }

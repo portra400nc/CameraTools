@@ -14,6 +14,8 @@
 #include "core/sky.h"
 #include "core/trace_files.h"
 #include "gpu.h"
+#include "plugins.h"
+#include "host.h"
 #include "scene_gpu.h"
 #include "trace_gpu.h"
 
@@ -111,16 +113,6 @@ namespace enhancements
         Mailbox<std::vector<TraceLight>> lights_box;
         Mailbox<CharacterLightSettings> character_light_box;
         Mailbox<std::vector<::EnhancementsShotLight>> game_lights_box;
-        struct SurfaceDetail
-        {
-            float strength = 0;
-            std::vector<uint64_t> rock;     // pixel shader hashes
-            uint64_t census = 0;            // asks for a census when it changes
-            bool hidden = false;            // the census is of a frame with the rocks hidden: learn the rock shaders from it
-        };
-        Mailbox<SurfaceDetail> surface_box;
-        uint64_t surface_logged_at = 0;     // the frame surface detail logs its rock draws again
-        uint32_t surface_draws = 0;         // rock draws masked in surface_draws_frame
         std::vector<::EnhancementsShotLight> game_lights;   // the render thread's newest of the box
         uint64_t game_lights_seen = 0;
 
@@ -157,9 +149,38 @@ namespace enhancements
         // the render thread stops what was asked for up to then and leaves a capture asked for after it alone.
         std::atomic<uint64_t> scene_release { 0 };
 
-        // Every vertex and domain shader's bytecode and every pixel shader's hash, from the events of their creation on
-        // the game's threads.
-        ShaderRegistry shaders;
+        // The stub that loaded the add-on (host.h), from EnhancementsStart to EnhancementsStop.
+        const Host *host = nullptr;
+
+        // The plug-ins (plugin.h) and what the add-on hands them.
+        Plugins plugins;
+        bool plugins_tried = false;
+        plugin::Host plugin_host {};
+
+        // Every vertex, domain and pixel shader's bytecode, from the events of their creation on the game's threads. The
+        // stub keeps them, as a reloaded add-on never sees the game's shaders created.
+        class HostShaders
+        {
+        public:
+            void add(uint64_t handle, ShaderStage stage, const void *code, size_t size) const
+            {
+                if (host != nullptr)
+                    host->add_shader(handle, stage, code, size);
+            }
+            void remove(uint64_t handle) const
+            {
+                if (host != nullptr)
+                    host->remove_shader(handle);
+            }
+            std::optional<ShaderCode> find(uint64_t handle) const
+            {
+                ShaderCode code;
+                if (host == nullptr || !host->find_shader(handle, &code))
+                    return std::nullopt;
+                return code;
+            }
+        };
+        HostShaders shaders;
 
         // The hot path's only check. Written by the render thread at present, so tracking never starts mid-frame.
         std::atomic<bool> armed { false };
@@ -231,7 +252,7 @@ namespace enhancements
         // The physical sky: its map, built on a thread of its own from EnhancementsSetCelestial's bodies and what it was last
         // asked for, and this frame's drawing, which waits for the first map and its atmosphere. The traced scene takes the
         // live map, as a traced shot holds the hour.
-        SkyBuilder live_sky_builder;
+        std::optional<SkyBuilder> live_sky_builder;
         std::optional<SkyRequest> live_sky_asked;
         std::shared_ptr<const SkyResult> live_sky;
         std::optional<Celestial> celestial;     // EnhancementsSetCelestial's newest
@@ -442,6 +463,13 @@ namespace enhancements
         class Worker
         {
         public:
+            // Left running at the process's exit, where joining it in the CRT's teardown could wait on the loader lock.
+            ~Worker()
+            {
+                if (thread_.joinable())
+                    thread_.detach();
+            }
+
             void push(std::function<void()> job)
             {
                 std::lock_guard lock(mutex_);
@@ -449,7 +477,28 @@ namespace enhancements
                 if (!running_)
                 {
                     running_ = true;
-                    std::thread([this] { run(); }).detach();
+                    // The last thread has taken its last job and only returns.
+                    if (thread_.joinable())
+                        thread_.join();
+                    thread_ = std::thread([this] { run(); });
+                }
+            }
+
+            // Waits for every job and for the thread's end, so no code of the add-on runs on it once it is unloaded.
+            void finish()
+            {
+                for (;;)
+                {
+                    {
+                        std::lock_guard lock(mutex_);
+                        if (!running_)
+                        {
+                            if (thread_.joinable())
+                                thread_.join();
+                            return;
+                        }
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
                 }
             }
 
@@ -476,6 +525,7 @@ namespace enhancements
             std::mutex mutex_;
             std::deque<std::function<void()>> jobs_;
             bool running_ = false;
+            std::thread thread_;
         };
 
         Worker worker;
@@ -917,11 +967,13 @@ namespace enhancements
                 live.sun.toward = { camera.toward_sky_sun[0], camera.toward_sky_sun[1], camera.toward_sky_sun[2] };
             if (live.sun.toward != Vec3f {} && (!live_sky_asked || sky_request_differs(*live_sky_asked, live)))
             {
-                live_sky_builder.request(live);
+                if (!live_sky_builder)
+                    live_sky_builder.emplace();
+                live_sky_builder->request(live);
                 live_sky_asked = live;
             }
             const uint64_t had = live_sky ? live_sky->version : 0;
-            live_sky = live_sky_builder.latest();
+            live_sky = live_sky_builder ? live_sky_builder->latest() : nullptr;
             if (!live_sky)
                 return;
             if (had == 0)
@@ -1062,26 +1114,16 @@ namespace enhancements
             dng_develop_id = dng.state == DngState::developing && !dng_copy ? std::optional(dng.id) : std::nullopt;
         }
 
+        void run_plugins_gbuffer(uint32_t step, const FrameMap &map);
+
         // The work at one moment. Returns the event's return value: true skips the game's call.
         bool on_step(Step step)
         {
             const FrameMap &map = tracker.map();
-            if (step == Step::gbuffer_done && settings.enabled && settings.surface_detail > 0 && gpu.ready())
-            {
-                const char *moved = nullptr;
-                {
-                    StateGuard guard(gpu.context(), moved);
-                    const std::optional<GameCall> ran = gpu.run_surface_detail(map, settings.surface_detail, camera, settings.flip, frames);
-                    if (frames >= surface_logged_at)
-                    {
-                        surface_logged_at = frames + 600;
-                        log(reshade::log::level::info, "surface detail: " + std::to_string(surface_draws) + " rock draws masked this frame, the pass "
-                            + (ran ? "ran." : "failed."));
-                    }
-                }
-                if (moved)
-                    trip(moved);
-            }
+            // The plug-ins draw into the G-buffer when its pass ends, before anything reads it, and read it whole once the
+            // lighting begins.
+            if ((step == Step::gbuffer_done || step == Step::combine) && plugins.loaded() && gpu.ready())
+                run_plugins_gbuffer(step == Step::gbuffer_done ? plugin::kGBufferDone : plugin::kGBufferLit, map);
             if (step == Step::shadow_mask)
                 gather_sun(map);
             if (step == Step::combine)
@@ -1513,7 +1555,7 @@ namespace enhancements
         void replay_scene(const ReplayCall &call)
         {
             const char *moved = nullptr;
-            std::optional<std::string> stop = scene_gpu.replay(call, shaders, moved);
+            std::optional<std::string> stop = scene_gpu.replay(call, [](uint64_t handle) { return shaders.find(handle); }, moved);
             if (moved)
             {
                 scene_frame = false;
@@ -1679,94 +1721,50 @@ namespace enhancements
             }
         }
 
-        // Surface detail: the rock shaders' hashes, each pixel shader object seen in the G-buffer pass and whether it is
-        // one, and the census of one frame's G-buffer draws by pixel shader hash.
-        SurfaceDetail surface;
-        uint64_t surface_seen = 0, census_asked = 0, census_frame = 0, surface_draws_frame = 0;
-        std::unordered_set<uint64_t> rock_shaders;
-        std::unordered_map<uint64_t, bool> surface_kinds;
-        std::unordered_map<uint64_t, int> surface_layouts;     // vertex shader object -> world_position_layout
-        std::unordered_map<uint64_t, uint32_t> census, shown_census;
-        std::vector<uint64_t> learned;
-        enum class SurfaceState : uint8_t { unloaded, loaded, failed };
-        SurfaceState surface_state = SurfaceState::unloaded;
 
-        bool surface_loaded()
+        void load_plugins()
         {
-            if (surface_state == SurfaceState::unloaded && gpu.ready())
-            {
-                const fs::path file = output_root() / "surface-detail" / "rock.dds";
-                std::ifstream in(file, std::ios::binary);
-                const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-                std::string why;
-                const bool ok = gpu.load_surface_detail(bytes, why);
-                surface_state = ok ? SurfaceState::loaded : SurfaceState::failed;
-                log(ok ? reshade::log::level::info : reshade::log::level::warning,
-                    ok ? "surface detail: the rock map is loaded from " + file.u8string() + "." : "surface detail: " + file.u8string() + " did not load: " + why + ".");
-            }
-            return surface_state == SurfaceState::loaded;
+            plugins_tried = true;
+            wchar_t stub_path[MAX_PATH] = {};
+            GetModuleFileNameW(static_cast<HMODULE>(host->addon_module), stub_path, MAX_PATH);
+            plugin_host = plugin::Host { ENHANCEMENTS_PLUGIN_VERSION, gpu.device(), gpu.context(), nullptr,
+                [](int level, const char *message) { log(static_cast<reshade::log::level>(level), std::string("plug-in: ") + message); },
+                [](uint64_t handle, ShaderCode *code) { return host != nullptr && host->find_shader(handle, code); },
+                [](uint64_t resource, uint64_t *hash) { return host != nullptr && host->find_texture(resource, hash); },
+                []() -> uint64_t { return frames; },
+                [](void (*work)(void *), void *context) {
+                    const char *moved = nullptr;
+                    {
+                        StateGuard guard(gpu.context(), moved);
+                        work(context);
+                    }
+                    if (moved)
+                        trip(moved);
+                    return moved == nullptr;
+                } };
+            // output_root() is ReShade\Enhancements: each plug-in's folder is ReShade\<Name> beside it.
+            plugins.load(fs::path(stub_path).parent_path(), output_root() / "loaded", output_root().parent_path(), plugin_host,
+                [](const std::string &line) { log(reshade::log::level::info, line); });
         }
 
-        // A G-buffer draw of rock drawn by us, the game's draw and the mask's; true when it was, so the game's is skipped.
-        bool draw_surface(command_list *cmd_list, bool indexed, uint32_t count, uint32_t instances, uint32_t first, int32_t vertex_offset, uint32_t first_instance)
+        void run_plugins_gbuffer(uint32_t step, const FrameMap &map)
         {
-            if (!armed.load(std::memory_order_relaxed) || cmd_list != immediate || !in_game_gbuffer)
+            if (!map[Entry::albedo] || !map[Entry::normals] || !map[Entry::depth])
+                return;
+            const Texture &albedo = *map[Entry::albedo], &normals = *map[Entry::normals], &depth = *map[Entry::depth];
+            const auto native = [](const Texture &t) { return reinterpret_cast<ID3D11Resource *>(static_cast<uint64_t>(t.id)); };
+            const plugin::GBuffer gbuffer { step, native(normals), native(albedo), native(depth), static_cast<DXGI_FORMAT>(normals.format),
+                static_cast<DXGI_FORMAT>(albedo.format), static_cast<DXGI_FORMAT>(depth.format), map.render.width, map.render.height, settings.flip, settings.enabled };
+            plugins.gbuffer(gbuffer);
+        }
+
+        // A G-buffer draw, offered to the plug-ins: true when one drew it, so the game's is skipped.
+        bool draw_surface(command_list *cmd_list, const Gpu::GameDraw &draw)
+        {
+            if (!armed.load(std::memory_order_relaxed) || cmd_list != immediate || !in_game_gbuffer || !plugins.loaded())
                 return false;
-            if (census_frame == frames)
-            {
-                const std::optional<ShaderCode> code = shaders.find(gpu.bound_pixel_shader());
-                census[code ? code->hash : 0]++;
-            }
-            if (!settings.enabled || settings.surface_detail <= 0 || !gpu.ready())
-                return false;
-            const uint64_t shader = gpu.bound_pixel_shader();
-            const auto known = surface_kinds.find(shader);
-            bool rock;
-            if (known != surface_kinds.end())
-                rock = known->second;
-            else
-            {
-                const std::optional<ShaderCode> code = shaders.find(shader);
-                rock = surface_kinds[shader] = code && rock_shaders.count(code->hash) != 0;
-            }
-            if (!rock)
-                return false;
-            // The vertex shader's outputs say which mask shader links to it; one with neither layout draws no detail.
-            const uint64_t vertex = gpu.bound_vertex_shader();
-            const auto laid = surface_layouts.find(vertex);
-            int layout;
-            if (laid != surface_layouts.end())
-                layout = laid->second;
-            else
-            {
-                const std::optional<ShaderCode> code = shaders.find(vertex);
-                const std::optional<OutputSignature> outputs = code && code->code
-                    ? parse_output_signature(reinterpret_cast<const uint8_t *>(code->code->data()), code->code->size()) : std::nullopt;
-                layout = surface_layouts[vertex] = outputs ? world_position_layout(*outputs) : 0;
-                char hash[24];
-                std::snprintf(hash, sizeof hash, "%016llx", static_cast<unsigned long long>(code ? code->hash : 0));
-                log(reshade::log::level::info, std::string("surface detail: rock vertex shader ") + hash + " has world position layout " + std::to_string(layout) + ".");
-            }
-            if (layout == 0)
-                return false;
-            if (surface_draws_frame != frames)
-            {
-                surface_draws_frame = frames;
-                surface_draws = 0;
-            }
-            surface_draws++;
-            const char *moved = nullptr;
-            bool drawn;
-            {
-                StateGuard guard(gpu.context(), moved);
-                drawn = gpu.draw_surface_mask({ indexed, count, instances, first, vertex_offset, first_instance }, frames, layout);
-            }
-            if (moved)
-            {
-                trip(moved);
-                return false;
-            }
-            return drawn;
+            const plugin::Draw offered { draw.indexed, draw.count, draw.instances, draw.first, draw.vertex_offset, draw.first_instance, draw.args, draw.args_offset };
+            return plugins.draw(offered);
         }
 
         // In a frame whose HDR scene becomes a picture the gather takes the game's light from (a LIGHT capture's face): the
@@ -1818,7 +1816,7 @@ namespace enhancements
                 return true;
             if (!skip && draw_leaves(cmd_list, false, vertices, instances, first_vertex, 0, first_instance))
                 return true;
-            if (!skip && draw_surface(cmd_list, false, vertices, instances, first_vertex, 0, first_instance))
+            if (!skip && draw_surface(cmd_list, { false, vertices, instances, first_vertex, 0, first_instance }))
                 return true;
             return draw_physical(cmd_list, false, vertices, instances, first_vertex, 0, first_instance) || skip;
         }
@@ -1832,7 +1830,7 @@ namespace enhancements
                 return true;
             if (!skip && draw_leaves(cmd_list, true, indices, instances, first_index, vertex_offset, first_instance))
                 return true;
-            if (!skip && draw_surface(cmd_list, true, indices, instances, first_index, vertex_offset, first_instance))
+            if (!skip && draw_surface(cmd_list, { true, indices, instances, first_index, vertex_offset, first_instance }))
                 return true;
             return draw_physical(cmd_list, true, indices, instances, first_index, vertex_offset, first_instance) || skip;
         }
@@ -1930,12 +1928,17 @@ namespace enhancements
                 if (grass_replaced && !moved)
                     return true;
             }
-            if (!armed.load(std::memory_order_relaxed) || cmd_list != immediate || !scene_frame || !in_gbuffer || type == indirect_command::dispatch
-                || draw_count != 1)
+            if (!armed.load(std::memory_order_relaxed) || cmd_list != immediate || type == indirect_command::dispatch || draw_count != 1)
                 return false;
-            replay_scene({ type == indirect_command::draw_indexed ? ReplayKind::indirect_indexed : ReplayKind::indirect, 0, 0, 0, 0, 0,
-                reinterpret_cast<ID3D11Buffer *>(buffer.handle), static_cast<uint32_t>(offset) });
-            return false;
+            if (scene_frame && in_gbuffer)
+                replay_scene({ type == indirect_command::draw_indexed ? ReplayKind::indirect_indexed : ReplayKind::indirect, 0, 0, 0, 0, 0,
+                    reinterpret_cast<ID3D11Buffer *>(buffer.handle), static_cast<uint32_t>(offset) });
+            // Many rock draws, and maybe the near terrain's, are indirect.
+            Gpu::GameDraw draw;
+            draw.indexed = type == indirect_command::draw_indexed;
+            draw.args = reinterpret_cast<ID3D11Buffer *>(buffer.handle);
+            draw.args_offset = static_cast<uint32_t>(offset);
+            return draw_surface(cmd_list, draw);
         }
 
         void start_capture(std::vector<Variant> variants)
@@ -2847,6 +2850,9 @@ namespace enhancements
             frames++;
             gpu.start_frame(frames);
             presents.store(frames, std::memory_order_relaxed);
+            if (gpu.ready() && !plugins_tried && host != nullptr)
+                load_plugins();
+            plugins.present();
             if ((grass_layered || grass_unlayered) && frames >= grass_logged_at + 3600)
             {
                 grass_logged_at = frames;
@@ -2944,57 +2950,7 @@ namespace enhancements
                     log(reshade::log::level::info, character_light.enabled ? "studio lighting for characters is on, with " + std::to_string(character_light.lights.size())
                         + " lights." : std::string("studio lighting for characters is off."));
                 settings = with_character_light(with_shot(applied, shot), character_light);
-                if (surface_box.take(surface, surface_seen))
-                {
-                    rock_shaders = std::unordered_set<uint64_t>(surface.rock.begin(), surface.rock.end());
-                    rock_shaders.insert(learned.begin(), learned.end());
-                    surface_kinds.clear();
-                    surface_layouts.clear();
-                    if (surface.census != census_asked)
-                    {
-                        census_asked = surface.census;
-                        census_frame = frames + 1;
-                        census.clear();
-                    }
-                    else
-                        log(reshade::log::level::info, "surface detail: strength " + std::to_string(surface.strength) + ", " + std::to_string(rock_shaders.size())
-                            + " rock shaders.");
-                }
-                if (census_frame != 0 && frames > census_frame)
-                {
-                    std::vector<std::pair<uint64_t, uint32_t>> counted(census.begin(), census.end());
-                    std::sort(counted.begin(), counted.end(), [](const auto &a, const auto &b) { return a.second > b.second; });
-                    std::string said = "surface detail: census " + std::to_string(census_asked) + " of frame " + std::to_string(census_frame) + ", "
-                        + std::to_string(counted.size()) + " pixel shaders:";
-                    for (const auto &[hash, n] : counted)
-                    {
-                        char text[48];
-                        std::snprintf(text, sizeof text, " %016llx %u", static_cast<unsigned long long>(hash), n);
-                        said += text;
-                    }
-                    log(reshade::log::level::info, said);
-                    census_frame = 0;
-                    // The shaders that drew with the rocks shown and not with them hidden draw rock.
-                    if (surface.hidden)
-                    {
-                        learned.clear();
-                        std::string rocks = "surface detail: rock shaders learned:";
-                        for (const auto &[hash, n] : shown_census)
-                            if (hash != 0 && census.count(hash) == 0)
-                            {
-                                learned.push_back(hash);
-                                char text[24];
-                                std::snprintf(text, sizeof text, " %016llx", static_cast<unsigned long long>(hash));
-                                rocks += text;
-                            }
-                        log(reshade::log::level::info, rocks + (learned.empty() ? " none." : "."));
-                        rock_shaders.insert(learned.begin(), learned.end());
-                        surface_kinds.clear();
-                    }
-                    else
-                        shown_census = census;
-                }
-                settings.surface_detail = rock_shaders.empty() || surface.strength <= 0 || !surface_loaded() ? 0.0f : surface.strength;
+                settings.plugins = plugins.loaded();
                 settings.traced_lights = shot.active && !shot_lights.empty();
             }
             shot_frame = !capture && shot.active;
@@ -3055,38 +3011,12 @@ namespace enhancements
                 trip(moved);
         }
 
-        // Every shader the game creates, on its loading threads: the vertex and domain shaders' bytecode, which a scene
-        // capture replays, and the pixel shaders' hashes, which name them.
-        void on_init_pipeline(device *, pipeline_layout, uint32_t count, const pipeline_subobject *subobjects, pipeline pipeline)
+        // Every GPU resource of ours, and the captures that would use them.
+        void release_device(const char *why)
         {
-            for (uint32_t i = 0; i < count; i++)
-            {
-                ShaderStage stage;
-                switch (subobjects[i].type)
-                {
-                case pipeline_subobject_type::vertex_shader: stage = ShaderStage::vertex; break;
-                case pipeline_subobject_type::domain_shader: stage = ShaderStage::domain; break;
-                case pipeline_subobject_type::pixel_shader: stage = ShaderStage::pixel; break;
-                default: continue;
-                }
-                const auto *desc = static_cast<const shader_desc *>(subobjects[i].data);
-                if (subobjects[i].count == 0 || desc == nullptr || desc->code == nullptr || desc->code_size == 0)
-                    continue;
-                shaders.add(pipeline.handle, stage, desc->code, desc->code_size);
-                return;
-            }
-        }
-
-        void on_destroy_pipeline(device *, pipeline pipeline)
-        {
-            shaders.remove(pipeline.handle);
-        }
-
-        void on_destroy_device(device *dev)
-        {
-            if (!gpu.ready() || reinterpret_cast<ID3D11Device *>(dev->get_native()) != gpu.device())
-                return;
             armed.store(false, std::memory_order_relaxed);
+            plugins.unload();
+            plugins_tried = false;
             gpu = Gpu {};
             dof_display.reset();
             flare_display.reset();
@@ -3094,9 +3024,9 @@ namespace enhancements
             accumulator = {};
             depth_copy.reset();
             if (capture)
-                stop_capture("the D3D11 device went away");
+                stop_capture(why);
             if (scene)
-                end_scene_capture(std::string("the D3D11 device went away"));
+                end_scene_capture(std::string(why));
             scene_gpu = SceneGpu {};
             trace_gpu = TraceGpu {};
             dng_copy.reset();
@@ -3105,13 +3035,24 @@ namespace enhancements
             trace_traced = false;
             restart_burst = {};
         }
+
+        void on_destroy_device(device *dev)
+        {
+            if (!gpu.ready() || reinterpret_cast<ID3D11Device *>(dev->get_native()) != gpu.device())
+                return;
+            release_device("the D3D11 device went away");
+        }
+
+        template <reshade::addon_event ev>
+        bool listen(typename reshade::addon_event_traits<ev>::decl callback)
+        {
+            return host->listen(static_cast<uint32_t>(ev), reinterpret_cast<void *>(callback));
+        }
     }
 }
 
 using namespace enhancements;
 
-extern "C" __declspec(dllexport) const char *NAME = "CameraTools Enhancements";
-extern "C" __declspec(dllexport) const char *DESCRIPTION = "Finds Genshin's G-buffer and lighting buffers each frame, shows them as debug views, relights the world's ambient light, softens the sun's shadows and adds contact shadows to them, adds aerial perspective and sun shafts through a ground mist to the scene, replaces the game's tone map, averages lens samples into depth of field, saves comparison captures of settings variants, captures the scene's geometry and light around the camera, traces ambient occlusion and sun shadows against it, gathers one bounce of diffuse light from it, and develops a raw DNG of a screenshot's frame. Driven by CameraTools.";
 
 extern "C" uint32_t EnhancementsVersion(void)
 {
@@ -3220,24 +3161,9 @@ extern "C" void EnhancementsSetCharacterLights(const EnhancementsCharacterLights
     character_light_box.put(parse_character_lights(&copy));
 }
 
-extern "C" void EnhancementsSetSurfaceDetail(float strength, const uint64_t *rock_shaders, uint32_t count)
+extern "C" uint32_t EnhancementsPluginCall(const char *plugin, const char *function, const void *in, uint32_t in_size, void *out, uint32_t out_size)
 {
-    static std::atomic<uint64_t> censuses { 0 };
-    static SurfaceDetail last;
-    SurfaceDetail detail = last;
-    // -1 a census of the scene as it is, -2 one with the rocks hidden, from which the rock shaders are learned.
-    if (std::isfinite(strength) && strength < 0)
-    {
-        detail.census = ++censuses;
-        detail.hidden = strength < -1.5f;
-    }
-    else
-    {
-        detail.strength = std::isfinite(strength) ? std::clamp(strength, 0.0f, 4.0f) : 0.0f;
-        detail.rock.assign(rock_shaders ? rock_shaders : nullptr, rock_shaders ? rock_shaders + std::min<uint32_t>(count, 4096) : nullptr);
-    }
-    last = detail;
-    surface_box.put(detail);
+    return plugins.call(plugin, function, in, in_size, out, out_size);
 }
 
 extern "C" void EnhancementsSetGameLights(const EnhancementsShotLight *lights, uint32_t count)
@@ -3369,33 +3295,47 @@ extern "C" uint32_t EnhancementsDescribe(char *text, uint32_t size)
     return static_cast<uint32_t>(line.size());
 }
 
-BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID)
+extern "C" __declspec(dllexport) uint32_t EnhancementsHostVersion(void)
 {
-    switch (reason)
+    return ENHANCEMENTS_HOST_VERSION;
+}
+
+// The stub (stub.cpp) runs the add-on: at the game's start and again for each reload, in a game that runs. Nothing else
+// is set up here; the first present after it sets up the GPU side, as on the game's first.
+extern "C" __declspec(dllexport) bool EnhancementsStart(const Host *stub)
+{
+    if (stub == nullptr || stub->version != ENHANCEMENTS_HOST_VERSION)
+        return false;
+    host = stub;
+    addon_module = static_cast<HMODULE>(stub->addon_module);
+    // ReShade knows the stub, so the log's lines carry its name.
+    reshade::internal::get_current_module_handle(addon_module);
+    return listen<reshade::addon_event::present>(on_present)
+        && listen<reshade::addon_event::reshade_present>(on_reshade_present)
+        && listen<reshade::addon_event::reshade_begin_effects>(on_begin_effects)
+        && listen<reshade::addon_event::reshade_render_technique>(on_render_technique)
+        && listen<reshade::addon_event::reshade_finish_effects>(on_finish_effects)
+        && listen<reshade::addon_event::bind_render_targets_and_depth_stencil>(on_bind_render_targets)
+        && listen<reshade::addon_event::clear_render_target_view>(on_clear_rtv)
+        && listen<reshade::addon_event::draw>(on_draw)
+        && listen<reshade::addon_event::draw_indexed>(on_draw_indexed)
+        && listen<reshade::addon_event::draw_or_dispatch_indirect>(on_draw_or_dispatch_indirect)
+        && listen<reshade::addon_event::destroy_device>(on_destroy_device);
+}
+
+// Called by the stub with no other thread inside the add-on, before it unloads it: its threads must have ended and
+// its GPU resources gone, as nothing of it may run after.
+extern "C" __declspec(dllexport) void EnhancementsStop(void)
+{
+    if (port_registered)
     {
-    case DLL_PROCESS_ATTACH:
-        addon_module = module;
-        if (!reshade::register_addon(module))
-            return FALSE;
-        reshade::register_event<reshade::addon_event::present>(on_present);
-        reshade::register_event<reshade::addon_event::reshade_present>(on_reshade_present);
-        reshade::register_event<reshade::addon_event::reshade_begin_effects>(on_begin_effects);
-        reshade::register_event<reshade::addon_event::reshade_render_technique>(on_render_technique);
-        reshade::register_event<reshade::addon_event::reshade_finish_effects>(on_finish_effects);
-        reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(on_bind_render_targets);
-        reshade::register_event<reshade::addon_event::clear_render_target_view>(on_clear_rtv);
-        reshade::register_event<reshade::addon_event::draw>(on_draw);
-        reshade::register_event<reshade::addon_event::draw_indexed>(on_draw_indexed);
-        reshade::register_event<reshade::addon_event::draw_or_dispatch_indirect>(on_draw_or_dispatch_indirect);
-        // Before the game creates its device, so every shader's creation is seen, and so ReShade attaches the destroy
-        // callback that destroy_pipeline needs to each of them.
-        reshade::register_event<reshade::addon_event::init_pipeline>(on_init_pipeline);
-        reshade::register_event<reshade::addon_event::destroy_pipeline>(on_destroy_pipeline);
-        reshade::register_event<reshade::addon_event::destroy_device>(on_destroy_device);
-        break;
-    case DLL_PROCESS_DETACH:
-        reshade::unregister_addon(module);
-        break;
+        shaders.remove(gpu.grass_port_vs());
+        shaders.remove(gpu.grass_port_ps());
+        port_registered = false;
     }
-    return TRUE;
+    release_device("the add-on was reloaded");
+    worker.finish();
+    live_sky_builder.reset();
+    log(reshade::log::level::info, "stopped, for the stub to unload it.");
+    host = nullptr;
 }
