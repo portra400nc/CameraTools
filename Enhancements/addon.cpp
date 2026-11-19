@@ -1616,6 +1616,26 @@ namespace enhancements
             return vertex_water ? GameShader::water : GameShader::other;
         }
 
+        // Whether the bound vertex shader is the game's sky dome's with the direction in TEXCOORD8 (core/dxbc.h), by object.
+        std::unordered_map<uint64_t, bool> dome_directions;
+
+        bool dome_gives_direction()
+        {
+            const uint64_t vertex = gpu.bound_vertex_shader();
+            const auto known = dome_directions.find(vertex);
+            if (known != dome_directions.end())
+                return known->second;
+            const std::optional<ShaderCode> code = shaders.find(vertex);
+            const std::optional<OutputSignature> outputs = code && code->code
+                ? parse_output_signature(reinterpret_cast<const uint8_t *>(code->code->data()), code->code->size()) : std::nullopt;
+            const bool gives = outputs && sky_direction_layout(*outputs);
+            char hash[24];
+            std::snprintf(hash, sizeof hash, "%016llx", static_cast<unsigned long long>(code ? code->hash : 0));
+            log(reshade::log::level::info, std::string("the sky dome's vertex shader ") + hash + (gives ? " gives its direction: the sky takes it."
+                : " gives no direction the sky can read: it takes the pushed camera's."));
+            return dome_directions[vertex] = gives;
+        }
+
         // A draw of the game's sky or water, past the combine step with the physical sky on: its dome drawn with the
         // physical sky, its sun, moon and stars left out after that, and with physical water on, its water drawn with ours. true
         // when the game's draw is to be skipped.
@@ -1631,7 +1651,7 @@ namespace enhancements
             switch (bound_shader())
             {
             case GameShader::dome:
-                if (!gpu.draw_sky_dome(draw, tracker.map(), *sky_draw, camera, settings.flip))
+                if (!gpu.draw_sky_dome(draw, tracker.map(), *sky_draw, camera, settings.flip, dome_gives_direction()))
                     return false;
                 dome_frame = frames;
                 after_dome = true;
@@ -1749,6 +1769,23 @@ namespace enhancements
             return drawn;
         }
 
+        // In a frame whose HDR scene becomes a picture the gather takes the game's light from (a LIGHT capture's face): the
+        // game's see-through draws after its lit opaque scene are left out, but its water, so the picture holds the lit
+        // surfaces alone. Snow, sparks and effects in the air were taken as light on the surfaces behind them, and every
+        // traced reflection or bounce that met one drew it as a bright square. Light sprites are not surfaces either; the
+        // game's lamps and Skill light's lights light the bounce. These frames are never shown in a shot.
+        bool skip_see_through(command_list *cmd_list)
+        {
+            if (!scene_light || cmd_list != immediate || !armed.load(std::memory_order_relaxed) || !tracker.matched().has(Step::forward)
+                || tracker.matched().has(Step::bloom))
+                return false;
+            const std::optional<Texture> &scene = tracker.map()[Entry::hdr_scene];
+            if (!scene || !gpu.blends_into(static_cast<uint64_t>(scene->id)))
+                return false;
+            const GameShader kind = bound_shader();
+            return kind != GameShader::water && kind != GameShader::dome;
+        }
+
         // The scene capture's checks cost one branch while it does not run. DrawAuto comes as a draw of 0 vertices, which
         // draws nothing to replay.
         // Leaf shading: the game's vegetation lighting drawn with our copy of its constants, in its place.
@@ -1777,6 +1814,8 @@ namespace enhancements
             if (armed.load(std::memory_order_relaxed) && cmd_list == immediate && scene_frame && in_gbuffer && vertices != 0)
                 replay_scene({ ReplayKind::draw, vertices, instances, first_vertex, 0, first_instance, nullptr, 0 });
             const bool skip = on_draw_any(cmd_list);
+            if (!skip && skip_see_through(cmd_list))
+                return true;
             if (!skip && draw_leaves(cmd_list, false, vertices, instances, first_vertex, 0, first_instance))
                 return true;
             if (!skip && draw_surface(cmd_list, false, vertices, instances, first_vertex, 0, first_instance))
@@ -1789,6 +1828,8 @@ namespace enhancements
             if (armed.load(std::memory_order_relaxed) && cmd_list == immediate && scene_frame && in_gbuffer)
                 replay_scene({ ReplayKind::indexed, indices, instances, first_index, vertex_offset, first_instance, nullptr, 0 });
             const bool skip = on_draw_any(cmd_list);
+            if (!skip && skip_see_through(cmd_list))
+                return true;
             if (!skip && draw_leaves(cmd_list, true, indices, instances, first_index, vertex_offset, first_instance))
                 return true;
             if (!skip && draw_surface(cmd_list, true, indices, instances, first_index, vertex_offset, first_instance))
@@ -1830,6 +1871,9 @@ namespace enhancements
         // the grass port and Grass depth's layers: the frame recipe never matched them, so it still sees only direct draws.
         bool on_draw_or_dispatch_indirect(command_list *cmd_list, indirect_command type, resource buffer, uint64_t offset, uint32_t draw_count, uint32_t)
         {
+            // GPU particles, such as falling snow, draw this way too.
+            if (type != indirect_command::dispatch && skip_see_through(cmd_list))
+                return true;
             bool low_slots = false;
             // Without the custom clump's files, the game's own grass is multiplied as Density asks.
             const uint8_t mode = settings.grass_port == 2 && !grass_port_loaded() ? (settings.grass_copies > 1 ? 1 : 0) : settings.grass_port;
@@ -2801,6 +2845,7 @@ namespace enhancements
                 run_flare(reinterpret_cast<ID3D11Resource *>(chain->get_current_back_buffer().handle));
 
             frames++;
+            gpu.start_frame(frames);
             presents.store(frames, std::memory_order_relaxed);
             if ((grass_layered || grass_unlayered) && frames >= grass_logged_at + 3600)
             {
