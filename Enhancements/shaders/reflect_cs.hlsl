@@ -1,5 +1,5 @@
 // The trace pass's third kernel: a sample of each traced pixel's reflection (reflect.hlsli), over the gather's tiles, added to
-// reflect_sum: its light summed, and the samples. Each group adds its rays, guard stops and stack overflows to the gather's
+// reflect_sum: its light summed, and the samples, up to reflect_params.w times the gather's, as it runs that many times a pass. Each group adds its rays, guard stops and stack overflows to the gather's
 // counters. Registers stay inside gpu.h's ranges: t0-t10, u0-u5, b0-b4.
 #include "gather_bindings.hlsli"
 
@@ -31,7 +31,7 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID, uint lane :
     {
         uint at = uint(pixel.y) * trace_render.x + uint(pixel.x);
         float4 sum = reflect_sum[at];
-        if (sum.w < float(gather_counts.x))
+        if (sum.w < float(gather_counts.x) * reflect_params.w)
         {
             GatherData r = reflect_pixel_of(pixel, uint(sum.w), lane);
             if (r.world != 0u)
