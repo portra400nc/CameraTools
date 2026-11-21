@@ -1015,11 +1015,10 @@ namespace enhancements
         c->VSSetShader(fullscreen_vs_.Get(), nullptr, 0);
         c->PSSetShader(shader, nullptr, 0);
         c->PSSetConstantBuffers(0, 1, buffers);
-        if (sky_camera_made_)
-        {
-            ID3D11Buffer *const sky[] = { sky_camera() };
-            c->PSSetConstantBuffers(7, 1, sky);
-        }
+        // Always bound, null until the sky camera is made: the slot otherwise keeps whatever buffer the game left there,
+        // and the clouds took its rows as a known sky camera on some frames, which drew the sky black or bright.
+        ID3D11Buffer *const sky[] = { sky_camera() };
+        c->PSSetConstantBuffers(7, 1, sky);
         c->PSSetSamplers(0, kSamplerSlots, samplers);
         c->OMSetRenderTargets(target_count, targets, nullptr);
         c->PSSetShaderResources(0, srv_count, srvs);
@@ -2402,11 +2401,8 @@ namespace enhancements
             c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
             c->VSSetShader(stars_vs_.Get(), nullptr, 0);
             c->VSSetConstantBuffers(0, 1, buffers);
-            if (sky_camera_made_)
-            {
-                ID3D11Buffer *const sky[] = { sky_camera() };
-                c->VSSetConstantBuffers(7, 1, sky);
-            }
+            ID3D11Buffer *const sky[] = { sky_camera() };
+            c->VSSetConstantBuffers(7, 1, sky);
             c->VSSetSamplers(0, kSamplerSlots, samplers);
             c->VSSetShaderResources(0, kSrvSlots, star_in);
             c->PSSetShader(stars_ps_.Get(), nullptr, 0);
@@ -3240,10 +3236,22 @@ namespace enhancements
                 classes[i]->Release();
     }
 
+    void Gpu::release_shot_targets()
+    {
+        for (Scratch *s : { &sum_, &dng_[0], &dng_[1], &gather_bounce_, &gather_sky_, &gather_bounce_filtered_, &gather_sky_filtered_, &gather_view_,
+                 &trace_view_, &traced_foliage_ })
+            s->release();
+    }
+
     std::string Gpu::memory_note() const
     {
         if (!device_)
             return "";
+        // The Deck's GPU memory comes out of the same RAM, so a long session's game leaves a traced shot too little.
+        MEMORYSTATUSEX ram {};
+        ram.dwLength = sizeof ram;
+        const std::string ram_note = GlobalMemoryStatusEx(&ram) ? " RAM free: " + std::to_string(ram.ullAvailPhys >> 20) + " of "
+            + std::to_string(ram.ullTotalPhys >> 20) + " MB." : std::string();
         ComPtr<IDXGIDevice> dxgi;
         ComPtr<IDXGIAdapter> adapter;
         ComPtr<IDXGIAdapter3> adapter3;
@@ -3252,8 +3260,8 @@ namespace enhancements
         DXGI_QUERY_VIDEO_MEMORY_INFO local {}, shared {};
         if (FAILED(adapter3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &local))
             || FAILED(adapter3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &shared)))
-            return "";
-        return " GPU memory in use: " + std::to_string(local.CurrentUsage >> 20) + " MB local, " + std::to_string(shared.CurrentUsage >> 20) + " MB shared.";
+            return ram_note;
+        return " GPU memory in use: " + std::to_string(local.CurrentUsage >> 20) + " MB local, " + std::to_string(shared.CurrentUsage >> 20) + " MB shared." + ram_note;
     }
 
     bool Gpu::tessellated() const
