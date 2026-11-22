@@ -7,7 +7,7 @@
 
 #include <stdint.h>
 
-#define ENHANCEMENTS_VERSION 50
+#define ENHANCEMENTS_VERSION 53
 
 // The native tests compile this header on macOS, where there is nothing to export.
 #ifdef _WIN32
@@ -107,6 +107,7 @@ enum
     ENHANCEMENTS_PASS_TRACED_FOLIAGE = 1u << 15,
     ENHANCEMENTS_PASS_TRANSMISSION = 1u << 16,
     ENHANCEMENTS_PASS_GRASS = 1u << 17,
+    ENHANCEMENTS_PASS_CLOUD_SHADOWS = 1u << 18,     // version 53
 };
 
 // The tonemap pass's curves, values of EnhancementsTonemap.curve.
@@ -545,13 +546,17 @@ typedef struct EnhancementsSunset
     float strength;             // 0 (the default) the real atmosphere, 1 the most; clamped to 0..1
 } EnhancementsSunset;
 
-// The clouds' shape, values of EnhancementsClouds.shape.
+// The volume clouds' type, values of EnhancementsClouds.type: how dense a cloud is up its layer, how much the fine noise
+// erodes it there, and how far it spreads at the top. Version 51 made the shape field the type; its old values 0 (heaps),
+// 1 and 2 (sheet) read as the types they drew most like.
 enum
 {
-    ENHANCEMENTS_CLOUD_SHAPE_HEAPS = 0,    // puffs, sheets and heaps with flat bases
-    ENHANCEMENTS_CLOUD_SHAPE_STREAKS,      // thin fibers drawn out along the wind, as cirrus
-    ENHANCEMENTS_CLOUD_SHAPE_SHEET,        // an overcast sheet, thicker and darker in patches, as stratus
-    ENHANCEMENTS_CLOUD_SHAPE_COUNT,
+    ENHANCEMENTS_CLOUD_TYPE_CUMULUS = 0,       // heaps with flat bases and billowing tops
+    ENHANCEMENTS_CLOUD_TYPE_STRATOCUMULUS,     // low rolls and lumps packed into a layer
+    ENHANCEMENTS_CLOUD_TYPE_STRATUS,           // a flat, smooth sheet
+    ENHANCEMENTS_CLOUD_TYPE_CUMULONIMBUS,      // towers through the whole layer that spread into an anvil at the top
+    ENHANCEMENTS_CLOUD_TYPE_TOWERING,          // towering cumulus (congestus): tall towers of round billows, solid inside; version 52
+    ENHANCEMENTS_CLOUD_TYPE_COUNT,
 };
 
 // Clouds: a layer of our own over the sky's pixels (depth 0), marched through a slab between two world heights and lit
@@ -565,13 +570,14 @@ typedef struct EnhancementsClouds
     float size;                 // meters across one cloud cell (default 380)
     float stretch;              // the cells' length along the wind over their width, 1 to 6 (default 1.5)
     float density;              // extinction per meter inside a cloud (default 0.06)
-    float detail;               // how much the fine noise erodes the edges, 0 to 1 (default 0.8)
+    float detail;               // how much the fine noise erodes the edges, 0 to 3, past 1 deeper (default 0.8)
     float wind_speed;           // meters per second (default 8)
     float wind_direction;       // degrees from world +x toward +z (default 30)
     float sun;                  // multiplies the main light on the clouds (default 1)
     float ambient;              // multiplies the sky light on the clouds (default 1)
     uint32_t steps;             // march samples per ray, 8 to 64 (default 16)
-    uint32_t shape;             // ENHANCEMENTS_CLOUD_SHAPE_*; unknown values read as HEAPS, the default
+    uint32_t type;              // ENHANCEMENTS_CLOUD_TYPE_*; unknown values read as CUMULUS, the default. The painted
+                                // patterns take no type.
 } EnhancementsClouds;
 
 // Where the clouds' cover comes from, values of EnhancementsCloudPattern.pattern: our noise, or a painted cloud texture of
@@ -652,6 +658,28 @@ typedef struct EnhancementsSceneLight
     float exposure_ev;          // 0 (the default) as the game lights it; clamped to -3 to 3
 } EnhancementsSceneLight;
 
+// One volume cloud layer, as EnhancementsClouds shapes the main one.
+typedef struct EnhancementsCloudLayer
+{
+    float coverage;
+    float base;
+    float thickness;
+    float size;
+    float stretch;
+    float density;
+    float detail;
+    uint32_t type;              // ENHANCEMENTS_CLOUD_TYPE_*
+} EnhancementsCloudLayer;
+
+// A layered sky: over the main layer (EnhancementsClouds, with its pattern noise) a middle volume layer and the painted
+// cirrus far above, drawn behind both. Version 53 added it.
+typedef struct EnhancementsCloudLayers
+{
+    uint32_t middle;            // 1: the middle layer is there; 0 (the default) none
+    EnhancementsCloudLayer middle_layer;
+    float cirrus;               // the painted cirrus's coverage, 0 (the default, none) to 1; clamped
+} EnhancementsCloudLayers;
+
 // The whole desired state. A later version appends one block per pass; size tells the add-on which fields the caller
 // knows, and fields past it keep their defaults.
 typedef struct EnhancementsSettings
@@ -688,6 +716,7 @@ typedef struct EnhancementsSettings
     EnhancementsTransmission transmission;
     EnhancementsGrass grass;
     EnhancementsLeaves leaves;
+    EnhancementsCloudLayers cloud_layers;
 } EnhancementsSettings;
 
 // Lens-sampled depth of field: over several frames, the caller moves the camera to points of a virtual aperture and

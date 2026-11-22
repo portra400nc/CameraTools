@@ -83,8 +83,8 @@ cbuffer Constants : register(b0)
     float4x4 cloud_prev_view_to_clip;
     float cloud_phase;          // 0 to 1, the march's sample offset this frame
     float cloud_blend;          // the share of this frame in the cloud history, 1 to start it again
-    float cloud_block;          // which pixel of each 2x2 block of the cloud history this frame marches, 0 to 3
-    float cloud_shape;          // 0 heaps, 1 streaks, 2 sheet
+    float cloud_block;          // which pixel of each 2x2 block of the cloud history this frame marches, 0 to 3; 4 all, at half size; 5 all, at the full size
+    float cloud_type;           // ENHANCEMENTS_CLOUD_TYPE_*
     float2 cloud_wind_step;     // meters the clouds drifted since last frame
     float cloud_camera_height;  // world meters
     float cloud_pattern;        // 0 our noise, 1 to 6 the pattern texture's ENHANCEMENTS_CLOUD_PATTERN_*
@@ -129,6 +129,17 @@ cbuffer Constants : register(b0)
     float transmission_strength;    // EnhancementsTransmission.strength, for transmission_ps.hlsl
     float grass_roots;          // EnhancementsGrass.root_shade, for grass_ps.hlsl
     float leaf_light;           // EnhancementsLeaves.shading, for transmission_ps.hlsl
+    float cloud_mid_coverage;   // the layered sky's middle layer, as cloud_coverage to cloud_type shape the main one
+    float cloud_mid_base;
+    float cloud_mid_thickness;
+    float cloud_mid_size;
+    float cloud_mid_stretch;
+    float cloud_mid_density;
+    float cloud_mid_detail;
+    float cloud_mid_type;
+    float cloud_layers;         // 1 the main layer alone, 2 with the middle one
+    float flare_clouds;         // 1 while this frame's volume clouds are in their history, which dims the flare's sun
+    float2 cloud_layers_pad;
 };
 
 SamplerState point_clamp : register(s0);

@@ -34,7 +34,7 @@ SOURCES = [
     "addon.cpp", "plugins.cpp", "gpu.cpp", "scene_gpu.cpp", "trace_gpu.cpp", "core/recipe.cpp", "core/plan.cpp", "core/sky.cpp", "core/sun.cpp", "core/png.cpp", "core/compare.cpp",
     "core/accumulate.cpp", "core/dxbc.cpp", "core/shaders.cpp", "core/scene.cpp", "core/scene_files.cpp", "core/trace_scene.cpp",
     "core/bvh.cpp", "core/kernel.cpp", "core/trace.cpp", "core/trace_files.cpp", "core/shex.cpp", "core/grade.cpp", "core/alpha.cpp",
-    "core/alpha_bake.cpp", "core/light.cpp", "core/dof.cpp", "core/flare.cpp", "core/character_light.cpp", "core/night_lamps.cpp", "core/dng.cpp",
+    "core/alpha_bake.cpp", "core/light.cpp", "core/dof.cpp", "core/flare.cpp", "core/character_light.cpp", "core/night_lamps.cpp", "core/dng.cpp", "core/clouds.cpp",
 ]
 # The stub keeps the game's shaders in core/shaders.cpp's registry.
 STUB_SOURCES = ["stub.cpp", "core/shaders.cpp"]
@@ -44,7 +44,7 @@ SHADERS = [
     ("kContactPs", "contact_ps.hlsl", "ps_5_0"), ("kContactShadowsPs", "contact_shadows_ps.hlsl", "ps_5_0"),
     ("kSunPs", "sun_ps.hlsl", "ps_5_0"), ("kSunShadowsPs", "sun_shadows_ps.hlsl", "ps_5_0"),
     ("kAtmospherePs", "atmosphere_ps.hlsl", "ps_5_0"),
-    ("kCloudMapPs", "cloud_map_ps.hlsl", "ps_5_0"), ("kCloudsPs", "clouds_ps.hlsl", "ps_5_0"), ("kCloudsApplyPs", "clouds_apply_ps.hlsl", "ps_5_0"), ("kCloudsResolvePs", "clouds_resolve_ps.hlsl", "ps_5_0"), ("kCloudsPaintedPs", "clouds_painted_ps.hlsl", "ps_5_0"), ("kCloudShapeCs", "cloud_shape_cs.hlsl", "cs_5_0"), ("kCloudDetailCs", "cloud_detail_cs.hlsl", "cs_5_0"), ("kTonemapPs", "tonemap_ps.hlsl", "ps_5_0"), ("kExposureMeterPs", "exposure_meter_ps.hlsl", "ps_5_0"),
+    ("kCloudMapPs", "cloud_map_ps.hlsl", "ps_5_0"), ("kCloudsPs", "clouds_ps.hlsl", "ps_5_0"), ("kCloudShadowsPs", "cloud_shadows_ps.hlsl", "ps_5_0"), ("kCloudsApplyPs", "clouds_apply_ps.hlsl", "ps_5_0"), ("kCloudsResolvePs", "clouds_resolve_ps.hlsl", "ps_5_0"), ("kCloudsPaintedPs", "clouds_painted_ps.hlsl", "ps_5_0"), ("kCloudShapeCs", "cloud_shape_cs.hlsl", "cs_5_0"), ("kCloudDetailCs", "cloud_detail_cs.hlsl", "cs_5_0"), ("kTonemapPs", "tonemap_ps.hlsl", "ps_5_0"), ("kExposureMeterPs", "exposure_meter_ps.hlsl", "ps_5_0"),
     ("kExposureAdaptPs", "exposure_adapt_ps.hlsl", "ps_5_0"), ("kViewPs", "view_ps.hlsl", "ps_5_0"),
     ("kAccumulatePs", "accumulate_ps.hlsl", "ps_5_0"), ("kPresentPs", "present_ps.hlsl", "ps_5_0"), ("kWetnessPs", "wetness_ps.hlsl", "ps_5_0"),
     ("kShaftsPs", "shafts_ps.hlsl", "ps_5_0"), ("kLightShaftsPs", "light_shafts_ps.hlsl", "ps_5_0"),
@@ -151,6 +151,8 @@ def embed_data(work):
     for k, name in enumerate(CLOUD_PATTERNS):
         path = (HERE / "data" / "azurite" / f"{name}.dds").resolve().as_posix()
         lines += [f"static const unsigned char kCloudPattern{k}[] = {{", f'#embed "{path}"', "};"]
+    volume = (HERE / "data" / "wdas_cloud" / "wdas_cloud_eighth.r8").resolve().as_posix()
+    lines += ["static const unsigned char kCloudVolume[] = {", f'#embed "{volume}"', "};"]
     lines += ["#pragma clang diagnostic pop", "struct CloudPatternData { const unsigned char *bytes; unsigned long long size; };",
               "static const CloudPatternData kCloudPatterns[] = {",
               *[f"    {{ kCloudPattern{k}, sizeof kCloudPattern{k} }}," for k in range(len(CLOUD_PATTERNS))], "};", ""]

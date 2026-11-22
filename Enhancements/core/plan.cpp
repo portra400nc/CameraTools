@@ -15,6 +15,8 @@ namespace enhancements
         bool contact_shadows_wanted(const Settings &s) { return s.contact_shadows.enabled; }
         bool atmosphere_wanted(const Settings &s) { return s.atmosphere.enabled; }
         bool clouds_wanted(const Settings &s) { return s.clouds.enabled; }
+        // The volume clouds shade the world; the painted patterns, a flat picture of the sky, do not.
+        bool cloud_shadows_wanted(const Settings &s) { return s.clouds.enabled && s.clouds.pattern == CloudPattern::noise; }
         bool rain_wanted(const Settings &s) { return s.rain > 0 || s.lightning > 0; }
         bool sky_wanted(const Settings &s) { return s.sky.enabled; }
         bool traced_lights_wanted(const Settings &s) { return s.traced_lights; }
@@ -43,7 +45,7 @@ namespace enhancements
             && ENHANCEMENTS_PASS_LIGHT_SHAFTS == bit(PassId::light_shafts) && ENHANCEMENTS_PASS_TRACE == bit(PassId::trace)
             && ENHANCEMENTS_PASS_DEPTH_OF_FIELD == bit(PassId::depth_of_field) && ENHANCEMENTS_PASS_LENS_FLARE == bit(PassId::lens_flare)
             && ENHANCEMENTS_PASS_TRACED_LIGHTS == bit(PassId::traced_lights) && ENHANCEMENTS_PASS_CHARACTER_LIGHT == bit(PassId::character_light)
-            && ENHANCEMENTS_PASS_CLOUDS == bit(PassId::clouds) && ENHANCEMENTS_PASS_SKY == bit(PassId::sky) && ENHANCEMENTS_PASS_RAIN == bit(PassId::rain) && ENHANCEMENTS_PASS_TRACED_FOLIAGE == bit(PassId::traced_foliage) && ENHANCEMENTS_PASS_TRANSMISSION == bit(PassId::transmission) && ENHANCEMENTS_PASS_GRASS == bit(PassId::grass) && static_cast<int>(PassId::count) == 18);
+            && ENHANCEMENTS_PASS_CLOUDS == bit(PassId::clouds) && ENHANCEMENTS_PASS_SKY == bit(PassId::sky) && ENHANCEMENTS_PASS_RAIN == bit(PassId::rain) && ENHANCEMENTS_PASS_TRACED_FOLIAGE == bit(PassId::traced_foliage) && ENHANCEMENTS_PASS_TRANSMISSION == bit(PassId::transmission) && ENHANCEMENTS_PASS_GRASS == bit(PassId::grass) && ENHANCEMENTS_PASS_CLOUD_SHADOWS == bit(PassId::cloud_shadows) && static_cast<int>(PassId::count) == 19);
         static_assert(ENHANCEMENTS_TRACE_STATE_FAILED == static_cast<int>(TraceState::failed) && static_cast<int>(TraceState::count) == 6);
         static_assert(ENHANCEMENTS_CURVE_AGX == static_cast<int>(Curve::agx) && ENHANCEMENTS_CURVE_COUNT == static_cast<int>(Curve::count));
         static_assert(ENHANCEMENTS_VIEW_COUNT == static_cast<int>(View::count) && ENHANCEMENTS_VIEW_STENCIL == static_cast<int>(View::stencil)
@@ -71,9 +73,10 @@ namespace enhancements
             && offsetof(EnhancementsSettings, ambient_color) == 400 && offsetof(EnhancementsSettings, tones) == 404
             && offsetof(EnhancementsSettings, lens_softness) == 412 && offsetof(EnhancementsSettings, auto_exposure) == 416
             && offsetof(EnhancementsSettings, sky) == 420 && offsetof(EnhancementsSettings, clouds) == 428 && offsetof(EnhancementsSettings, aerial) == 484
-            && offsetof(EnhancementsSettings, water) == 488 && offsetof(EnhancementsSettings, sunset) == 504 && offsetof(EnhancementsSettings, cloud_pattern) == 508 && offsetof(EnhancementsSettings, rain) == 512 && offsetof(EnhancementsSettings, mist) == 520 && offsetof(EnhancementsSettings, scene_light) == 528 && offsetof(EnhancementsSettings, transmission) == 532 && offsetof(EnhancementsSettings, grass) == 536 && sizeof(EnhancementsGrass) == 20 && offsetof(EnhancementsSettings, leaves) == 556 && sizeof(EnhancementsSettings) == 560);
-        static_assert(ENHANCEMENTS_CLOUD_SHAPE_STREAKS == static_cast<int>(CloudShape::streaks) && ENHANCEMENTS_CLOUD_SHAPE_SHEET == static_cast<int>(CloudShape::sheet)
-            && ENHANCEMENTS_CLOUD_SHAPE_COUNT == static_cast<int>(CloudShape::count));
+            && offsetof(EnhancementsSettings, water) == 488 && offsetof(EnhancementsSettings, sunset) == 504 && offsetof(EnhancementsSettings, cloud_pattern) == 508 && offsetof(EnhancementsSettings, rain) == 512 && offsetof(EnhancementsSettings, mist) == 520 && offsetof(EnhancementsSettings, scene_light) == 528 && offsetof(EnhancementsSettings, transmission) == 532 && offsetof(EnhancementsSettings, grass) == 536 && sizeof(EnhancementsGrass) == 20 && offsetof(EnhancementsSettings, leaves) == 556 && offsetof(EnhancementsSettings, cloud_layers) == 560 && sizeof(EnhancementsCloudLayers) == 40 && sizeof(EnhancementsSettings) == 600);
+        static_assert(ENHANCEMENTS_CLOUD_TYPE_STRATOCUMULUS == static_cast<int>(CloudType::stratocumulus) && ENHANCEMENTS_CLOUD_TYPE_STRATUS == static_cast<int>(CloudType::stratus)
+            && ENHANCEMENTS_CLOUD_TYPE_CUMULONIMBUS == static_cast<int>(CloudType::cumulonimbus)
+            && ENHANCEMENTS_CLOUD_TYPE_TOWERING == static_cast<int>(CloudType::towering) && ENHANCEMENTS_CLOUD_TYPE_COUNT == static_cast<int>(CloudType::count));
         static_assert(ENHANCEMENTS_CLOUD_PATTERN_STREAKS == static_cast<int>(CloudPattern::streaks)
             && ENHANCEMENTS_CLOUD_PATTERN_COUNT == static_cast<int>(CloudPattern::count));
         static_assert(ENHANCEMENTS_FLARE_SOURCE_MANUAL == static_cast<int>(FlareSource::manual)
@@ -162,6 +165,9 @@ namespace enhancements
         { PassId::lens_flare, "lens-flare", Step::bloom, { Entry::depth }, true, SunUse::optional, lens_flare_wanted },
         // bloom-final is optional: a tone map draw without one still gets ours, without bloom.
         { PassId::tonemap, "tonemap", Step::tonemap, { Entry::hdr_scene, Entry::tonemap_out }, false, SunUse::none, tonemap_wanted },
+        // At the combine step after the game's and our shadows, which it lowers further by the clouds overhead, with last
+        // frame's weather map; last in the table so the passes before it keep their places.
+        { PassId::cloud_shadows, "cloud-shadows", Step::combine, { Entry::depth, Entry::shadow_mask }, true, SunUse::none, cloud_shadows_wanted },
     } };
 
     const std::array<const char *, static_cast<size_t>(Curve::count)> kCurveNames = { "game", "agx", "neutral" };
@@ -507,7 +513,7 @@ namespace enhancements
             s.water.size = finite_or(raw.water.size, PhysicalWaterSettings {}.size, 0.25f, 4.0f);
         if (knows(offsetof(EnhancementsSettings, sunset), sizeof raw.sunset))
             s.sky.sunset = finite_or(raw.sunset.strength, 0.0f, 0.0f, 1.0f);
-        if (knows(offsetof(EnhancementsSettings, clouds), offsetof(EnhancementsClouds, shape)))
+        if (knows(offsetof(EnhancementsSettings, clouds), offsetof(EnhancementsClouds, type)))
         {
             const CloudSettings d;
             const EnhancementsClouds &c = raw.clouds;
@@ -518,14 +524,14 @@ namespace enhancements
             s.clouds.size = finite_or(c.size, d.size, 20.0f, 20000.0f);
             s.clouds.stretch = finite_or(c.stretch, d.stretch, 1.0f, 6.0f);
             s.clouds.density = finite_or(c.density, d.density, 0.0f, 1.0f);
-            s.clouds.detail = finite_or(c.detail, d.detail, 0.0f, 1.0f);
+            s.clouds.detail = finite_or(c.detail, d.detail, 0.0f, 3.0f);
             s.clouds.wind_speed = finite_or(c.wind_speed, d.wind_speed, 0.0f, 200.0f);
             s.clouds.wind_direction = finite_or(c.wind_direction, d.wind_direction, -360.0f, 360.0f);
             s.clouds.sun = finite_or(c.sun, d.sun, 0.0f, 20.0f);
             s.clouds.ambient = finite_or(c.ambient, d.ambient, 0.0f, 20.0f);
             s.clouds.steps = std::clamp<uint32_t>(c.steps, 8, 64);
-            if (knows(offsetof(EnhancementsSettings, clouds) + offsetof(EnhancementsClouds, shape), sizeof c.shape))
-                s.clouds.shape = c.shape < static_cast<uint32_t>(CloudShape::count) ? static_cast<CloudShape>(c.shape) : CloudShape::heaps;
+            if (knows(offsetof(EnhancementsSettings, clouds) + offsetof(EnhancementsClouds, type), sizeof c.type))
+                s.clouds.type = c.type < static_cast<uint32_t>(CloudType::count) ? static_cast<CloudType>(c.type) : CloudType::cumulus;
         }
         if (knows(offsetof(EnhancementsSettings, cloud_pattern), sizeof raw.cloud_pattern))
         {
@@ -550,6 +556,20 @@ namespace enhancements
             s.grass_copies = static_cast<uint32_t>(std::lround(finite_or(raw.grass.copies, 1.0f, 1.0f, 8.0f)));
         if (knows(offsetof(EnhancementsSettings, leaves), sizeof raw.leaves))
             s.leaf_shading = finite_or(raw.leaves.shading, 0.0f, 0.0f, 1.0f);
+        if (knows(offsetof(EnhancementsSettings, cloud_layers), sizeof raw.cloud_layers))
+        {
+            const EnhancementsCloudLayers &l = raw.cloud_layers;
+            if (l.middle != 0)
+            {
+                const CloudLayer d;
+                const EnhancementsCloudLayer &m = l.middle_layer;
+                s.clouds.middle = CloudLayer { finite_or(m.coverage, d.coverage, 0.0f, 1.0f), finite_or(m.base, d.base, -2000.0f, 20000.0f),
+                    finite_or(m.thickness, d.thickness, 10.0f, 10000.0f), finite_or(m.size, d.size, 20.0f, 20000.0f), finite_or(m.stretch, d.stretch, 1.0f, 6.0f),
+                    finite_or(m.density, d.density, 0.0f, 1.0f), finite_or(m.detail, d.detail, 0.0f, 3.0f),
+                    m.type < static_cast<uint32_t>(CloudType::count) ? static_cast<CloudType>(m.type) : CloudType::cumulus };
+            }
+            s.clouds.cirrus = finite_or(l.cirrus, 0.0f, 0.0f, 1.0f);
+        }
         if (knows(offsetof(EnhancementsSettings, grass) + offsetof(EnhancementsGrass, height), sizeof raw.grass.height))
             s.grass_height = raw.grass.height == 0 ? 1.0f : finite_or(raw.grass.height, 1.0f, 0.5f, 3.0f);
         if (knows(offsetof(EnhancementsSettings, mist), sizeof raw.mist))

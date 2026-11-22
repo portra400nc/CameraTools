@@ -41,8 +41,27 @@ namespace enhancements
     };
 
     // EnhancementsSky's.
-    enum class CloudShape : uint8_t { heaps, streaks, sheet, count };  // ENHANCEMENTS_CLOUD_SHAPE_*
+    enum class CloudType : uint8_t { cumulus, stratocumulus, stratus, cumulonimbus, towering, count };  // ENHANCEMENTS_CLOUD_TYPE_*
     enum class CloudPattern : uint8_t { noise, heaps, broken, overcast, puffs, patches, streaks, count };  // ENHANCEMENTS_CLOUD_PATTERN_*
+
+    // One volume cloud layer's shape: EnhancementsCloudLayer's.
+    struct CloudLayer
+    {
+        float coverage = 0.5f;
+        float base = 2500.0f;
+        float thickness = 400.0f;
+        float size = 380.0f;
+        float stretch = 1.5f;
+        float density = 0.06f;
+        float detail = 0.8f;
+        CloudType type = CloudType::cumulus;
+
+        bool operator==(const CloudLayer &o) const
+        {
+            return coverage == o.coverage && base == o.base && thickness == o.thickness && size == o.size && stretch == o.stretch
+                && density == o.density && detail == o.detail && type == o.type;
+        }
+    };
 
     struct CloudSettings
     {
@@ -59,8 +78,10 @@ namespace enhancements
         float sun = 1.0f;
         float ambient = 1.0f;
         uint32_t steps = 16;
-        CloudShape shape = CloudShape::heaps;
+        CloudType type = CloudType::cumulus;
         CloudPattern pattern = CloudPattern::noise;     // EnhancementsCloudPattern's
+        std::optional<CloudLayer> middle;               // EnhancementsCloudLayers': the layered sky's middle layer
+        float cirrus = 0;                               // and its painted cirrus's coverage
     };
 
     struct PhysicalSkySettings
@@ -468,7 +489,7 @@ namespace enhancements
     enum class GameCall : bool { keep, skip };
 
     // The ENHANCEMENTS_PASS_* bit order, not the run order.
-    enum class PassId : uint8_t { ambient, contact_shadows, atmosphere, tonemap, sun_shadows, wetness, light_shafts, trace, depth_of_field, lens_flare, traced_lights, character_light, clouds, sky, rain, traced_foliage, transmission, grass, count };
+    enum class PassId : uint8_t { ambient, contact_shadows, atmosphere, tonemap, sun_shadows, wetness, light_shafts, trace, depth_of_field, lens_flare, traced_lights, character_light, clouds, sky, rain, traced_foliage, transmission, grass, cloud_shadows, count };
 
     // ENHANCEMENTS_TRACE_STATE_*: where the traced scene the trace pass needs is. The names follow in kTraceStateNames.
     enum class TraceState : uint8_t { none, building, uploading, ready, stale, failed, count };

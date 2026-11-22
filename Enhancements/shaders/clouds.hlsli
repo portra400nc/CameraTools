@@ -1,7 +1,24 @@
-// The cloud layer's shape, shared by its draws: cloud_map_ps.hlsl bakes the cells into a 2D map around the camera each
-// frame, clouds_ps.hlsl marches the slab through it, and clouds_apply_ps.hlsl lays the result over the sky; with a
-// pattern texture, clouds_painted_ps.hlsl draws the layer in their place.
+// The cloud layer's shape, shared by its draws: cloud_map_ps.hlsl bakes the weather around the camera into a 2D map,
+// clouds_ps.hlsl marches the slab through it, and clouds_apply_ps.hlsl lays the result over the sky; with a pattern
+// texture, clouds_painted_ps.hlsl draws the layer in their place.
 // Include it after common.hlsli.
+
+// The layer a draw works on: the main one (0) or the layered sky's middle one (1), as use_layer loads it.
+static uint layer_index;
+static float layer_coverage, layer_base, layer_thickness, layer_size, layer_stretch, layer_density, layer_detail, layer_type;
+
+void use_layer(uint i)
+{
+    layer_index = i;
+    layer_coverage = i == 0 ? cloud_coverage : cloud_mid_coverage;
+    layer_base = i == 0 ? cloud_base : cloud_mid_base;
+    layer_thickness = i == 0 ? cloud_thickness : cloud_mid_thickness;
+    layer_size = i == 0 ? cloud_size : cloud_mid_size;
+    layer_stretch = i == 0 ? cloud_stretch : cloud_mid_stretch;
+    layer_density = i == 0 ? cloud_density : cloud_mid_density;
+    layer_detail = i == 0 ? cloud_detail : cloud_mid_detail;
+    layer_type = i == 0 ? cloud_type : cloud_mid_type;
+}
 
 Texture3D<float> lattice : register(t6);    // noise_lattice() in core/plan.h, as the light shafts read it
 Texture2D<float4> pattern_texture : register(t11);  // the pattern's Azurite Weathers II texture: painted gray, alpha the cover
@@ -43,128 +60,11 @@ uint2 cloud_hash(int2 cell)
     return v;
 }
 
-// 1 at a cell's feature point, falling toward 0 at its edges.
-float cloud_worley(float2 p)
-{
-    int2 cell = int2(floor(p));
-    float2 f = p - cell;
-    float best = 9;
-    [unroll] for (int y = -1; y <= 1; y++)
-        [unroll] for (int x = -1; x <= 1; x++)
-        {
-            float2 point_at = float2(x, y) + float2(cloud_hash(cell + int2(x, y)) & 0xffffu) / 65535.0;
-            float2 d = point_at - f;
-            best = min(best, dot(d, d));
-        }
-    return saturate(1 - sqrt(best));
-}
-
 // A point of cloud space in wind space: x along the wind, y across it.
 float2 cloud_wind_space(float2 c)
 {
     float2 wind = float2(cos(radians(cloud_pad)), sin(radians(cloud_pad)));
     return float2(dot(c, wind), dot(c, float2(-wind.y, wind.x)));
-}
-
-// Cirrus weather: broad warped fields drawn out along the wind, where the march draws its tufts.
-float cirrus_cells(float2 c)
-{
-    float2 uv = cloud_wind_space(c);
-    float2 p = float2(uv.x / (cloud_size * 10 * cloud_stretch), uv.y / (cloud_size * 10));
-    float wx = cloud_fbm(float3(p * 0.7, 0.5), 2) - 0.5;
-    float wz = cloud_fbm(float3(p * 0.7 + float2(5.2, 7.1), 1.8), 2) - 0.5;
-    float field = cloud_fbm(float3(p + float2(wx, wz), 2.5), 4);
-    float low = 0.5 + (0.5 - cloud_coverage) * 0.45 - 0.12;
-    return smoothstep(low, low + 0.4, field);
-}
-
-// The lattice repeats every kCloudNoiseSize; read along a tilted plane through it, a 2D pattern never repeats.
-float cirrus_noise(float2 p, int octaves)
-{
-    return cloud_fbm(float3(p, dot(p, float2(0.137, 0.291)) + 3.3), octaves);
-}
-
-// The direction cirrus is drawn out in, in wind space: along the wind, with a broad bend and a smaller curl across it.
-float2 cirrus_flow(float2 uv)
-{
-    float s = cloud_size;
-    float k = (cloud_fbm(float3(uv / (s * 8), 4.4), 2) - 0.5) * 0.7 + (cloud_fbm(float3(uv / (s * 1.5), 6.1), 2) - 0.5) * 0.8;
-    return float2(1, k) * rsqrt(1 + k * k);
-}
-
-// Where cirrus starts: warped patches drawn out along the wind, more of them with more coverage.
-float cirrus_source(float2 uv)
-{
-    float2 w = uv / (cloud_size * float2(4, 1.5));
-    float warp = cloud_fbm(float3(w * 0.5, 9.9), 2) - 0.5;
-    float patch = cloud_fbm(float3(w + warp * float2(1, 0.5), 8.2), 3);
-    float low = 0.5 - (cloud_coverage - 0.5) * 0.4;
-    return smoothstep(low, low + 0.25, patch);
-}
-
-// Fine noise averaged along the local flow over some 700 m: irregular silky fibers. keep fades them out far off, where
-// they are finer than a pixel.
-float cirrus_fibers(float2 uv, float keep)
-{
-    float fiber = cloud_size * 0.03;
-    float2 step = cirrus_flow(uv) * fiber;
-    float total = 0;
-    [loop] for (int k = 0; k < 24; k++)
-        total += cirrus_noise((uv + step * (k - 11.5)) / fiber, 2);
-    float x = saturate(0.5 + (total / 24 - 0.5) * 3.5);
-    return 0.5 + (x - 0.5) * keep;
-}
-
-// Cirrus where its weather is: the patches gathered along the flow, far upstream and a little downstream, so each trails
-// a tail downwind, times the fibers. Edge detail sets how clear the fibers stand out.
-float cirrus_body(float2 c, float weather, float distance)
-{
-    float2 uv = cloud_wind_space(c);
-    float step = cloud_size * 0.25;
-    float total = 0, norm = 0;
-    float2 at = uv;
-    [loop] for (int k = 0; k < 32; k++)
-    {
-        if (k > 0)
-            at -= cirrus_flow(at) * step;
-        float w = exp(-k / 16.0);
-        total += w * cirrus_source(at);
-        norm += w;
-    }
-    at = uv;
-    [loop] for (int j = 0; j < 4; j++)
-    {
-        at += cirrus_flow(at) * step;
-        float w = exp(-j / 1.5);
-        total += w * cirrus_source(at);
-        norm += w;
-    }
-    float contrast = 0.7 * cloud_detail;
-    float fibers = cirrus_fibers(uv, saturate(40000 / distance));
-    return weather * total / norm * 2 * (1 - contrast + contrast * 2 * fibers);
-}
-
-// Stratus weather: where the sheet is, with soft-edged breaks that open up as coverage falls.
-float stratus_cells(float2 c)
-{
-    float2 uv = cloud_wind_space(c) / cloud_size;
-    float breaks = cloud_fbm(float3(uv / 5, 3.3), 4);
-    float mottle = cloud_fbm(float3(uv / 3, 1.1), 4);
-    float low = 0.5 - (cloud_coverage - 0.5) * 0.9;
-    return smoothstep(low - 0.08, low + 0.08, breaks + (mottle - 0.5) * 0.3);
-}
-
-// The stratus sheet's optical thickness over its mean: log-normal mottling some three sizes across, fine lumps, and rolls
-// across the wind in patches. Edge detail sets how strong the lumps and rolls are.
-float stratus_thickness(float2 c)
-{
-    float2 uv = cloud_wind_space(c) / cloud_size;
-    float mottle = cloud_fbm(float3(uv / 3, 1.1), 4);
-    float fine = cloud_fbm(float3(uv * 4, 7.7), 3);
-    float warp = (cloud_fbm(float3(uv / 2, 2.2), 2) - 0.5) * 0.8;
-    float roll = 0.5 + 0.5 * sin(6.2831853 * (uv.x + warp) / 0.8);
-    float rolls = smoothstep(0.45, 0.7, cloud_fbm(float3(uv / 4, 5.5), 2));
-    return exp(2.5 * (mottle - 0.5) * 2 + 2 * cloud_detail * (fine - 0.5) * 2) * (1 - cloud_detail * roll * rolls);
 }
 
 // Cloud sizes one pattern texture spans, by ENHANCEMENTS_CLOUD_PATTERN_*: a cloud of the painting about Cloud size across.
@@ -175,32 +75,75 @@ static const float kPatternTile[7] = { 1, 25, 25, 25, 45, 45, 40 };
 // repeat and its seams do not show. Anisotropic, with the pixel's derivatives: call it before any branch.
 float2 pattern_at(float2 c)
 {
-    float tile = cloud_size * kPatternTile[min((uint)cloud_pattern, 6u)];
+    float tile = layer_size * kPatternTile[min((uint)cloud_pattern, 6u)];
     float2 uv = cloud_wind_space(c) / tile;
     float2 turned = float2(0.990 * uv.x - 0.140 * uv.y, 0.140 * uv.x + 0.990 * uv.y) / 0.62 + float2(0.37, 0.71);
     float4 a = pattern_texture.Sample(anisotropic_wrap, uv);
     float4 b = pattern_texture.Sample(anisotropic_wrap, turned);
     float4 p = lerp(a, b, smoothstep(0.4, 0.6, cloud_fbm(float3(uv / 1.3, 4.2), 2)));
     // Over 0.5 the cover thickens without spreading a veil over the painting's clear sky; under it the thin parts go.
-    float k = 0.5 - cloud_coverage;
+    float k = 0.5 - layer_coverage;
     float cover = k >= 0 ? saturate((p.a - k) / (1 - k)) : saturate(p.a / (1 + k));
     return float2(cover, dot(p.rgb, float3(0.2126, 0.7152, 0.0722)));
 }
 
-// The weather map's value at a point of cloud space (world x and z plus the drift): 0 clear sky to 1 where the clouds are
-// thickest and tallest. Broad warped patches some six cells across; the 3D noise gives the clouds inside them their shape.
-float cloud_cells(float2 c)
+// The towers' weather (towering cumulus and cumulonimbus): towers scattered one to a cell of six cloud sizes, standing in as many cells as
+// Coverage asks, each a cluster of four domes around its middle, as a tower stacks turrets: a central one 0.55 to 1 high
+// and three broad shoulders beside it, 0.3 to 0.7 of its height, every rim warped by broad noise. The domes fall off as 1 - d^2 toward their
+// rims, so the shape noise forms billows over the sides. One dome a tower stood as the same bell everywhere, and a flat
+// one (1 - d^4) as a capsule; the broad patches of cloud_weather rise to a plateau, which left smooth blobs or an overcast.
+float cloud_towers(float2 c)
 {
-    if (cloud_shape >= 1.5)
-        return stratus_cells(c);
-    if (cloud_shape >= 0.5)
-        return cirrus_cells(c);
+    float cell = layer_size * 6;
+    float2 warp = float2(cloud_fbm(float3(c / cell * 1.7, 3.1), 2), cloud_fbm(float3(c / cell * 1.7 + 4.3, 6.7), 2)) - 0.5;
+    float2 p = c / cell + warp * 0.35;
+    int2 home = int2(floor(p));
+    float w = 0;
+    for (int y = -1; y <= 1; y++)
+        for (int x = -1; x <= 1; x++)
+        {
+            int2 at = home + int2(x, y);
+            uint2 a = cloud_hash(at), b = cloud_hash(at + int2(7919, 104729));
+            float4 r = float4(a & 0xffffu, b & 0xffffu) / 65535.0;
+            if (r.x >= layer_coverage)
+                continue;
+            float2 center = at + 0.3 + 0.4 * r.yz;
+            float radius = 0.2 + 0.2 * r.w;
+            float height = lerp(0.55, 1, frac(r.w * 7.31));
+            for (int k = 0; k < 4; k++)
+            {
+                float4 q = float4(cloud_hash(at * 4 + int2(k * 31 + 5, k * 17 + 11)) & 0xffffu, cloud_hash(at * 4 + int2(k * 13 + 3, k * 29 + 7)) & 0xffffu) / 65535.0;
+                // The first is the central turret; the others are broad shoulders to its sides, up to its radius out.
+                float2 dome = center + (k == 0 ? 0 : (q.xy - 0.5) * 2.2 * radius);
+                float size = radius * (k == 0 ? 0.7 : lerp(0.55, 0.85, q.z));
+                float tall = height * (k == 0 ? 1 : lerp(0.3, 0.7, q.w));
+                float d = length(p - dome) / size;
+                w = max(w, tall * saturate(1 - d * d));
+            }
+            // A cumulonimbus's anvil: a thin, wide footprint around the tower, which the type's spread fills only near
+            // the top of the layer.
+            if (layer_type == 3)
+            {
+                float d = length(p - center) / (radius * 2.5);
+                w = max(w, 0.08 * saturate(1 - d * d));
+            }
+        }
+    return w;
+}
+
+// The weather map's value at a point of cloud space (world x and z plus the drift): 0 clear sky to 1 where the clouds
+// stand thickest and tallest, as Coverage spreads or thins them. Broad warped patches some six cells across, drawn out
+// along the wind; the shape noise gives the clouds inside them their bodies.
+float cloud_weather(float2 c)
+{
+    if (layer_type >= 3)    // ENHANCEMENTS_CLOUD_TYPE_CUMULONIMBUS and _TOWERING
+        return cloud_towers(c);
     float2 wind = float2(cos(radians(cloud_pad)), sin(radians(cloud_pad)));
-    float2 p = float2(dot(c, wind) / (cloud_size * cloud_stretch), dot(c, float2(-wind.y, wind.x)) / cloud_size) / 6;
+    float2 p = float2(dot(c, wind) / (layer_size * layer_stretch), dot(c, float2(-wind.y, wind.x)) / layer_size) / 6;
     float wx = cloud_fbm(float3(p * 0.5, 0.5), 2) - 0.5;
     float wz = cloud_fbm(float3(p * 0.5 + float2(5.2, 7.1), 1.8), 2) - 0.5;
     p += float2(wx, wz) * 1.5;
     float f = cloud_fbm(float3(p, 2.5), 5);
-    float low = 0.5 + (0.5 - cloud_coverage) * 0.45 - 0.12;
+    float low = 0.5 + (0.5 - layer_coverage) * 0.45 - 0.12;
     return smoothstep(low, low + 0.35, f);
 }
