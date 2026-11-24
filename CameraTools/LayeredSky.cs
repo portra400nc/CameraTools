@@ -17,23 +17,27 @@ namespace CameraTools
 
     // A mix the Layered type rolls: its low and middle layers, either missing, the painted cirrus's coverage, how often it
     // comes up, and the game's weathers it can come up in while Weather runs.
-    internal sealed record SkyMix(string Name, SkyLayer? Low, SkyLayer? Middle, float Cirrus, float Weight, params WeatherKind[] Weathers);
+    internal sealed record SkyMix(string Name, SkyLayer? Low, SkyLayer? Middle, float Cirrus, float Weight, params WeatherKind[] Weathers)
+    {
+        // An overcast's low layer covers the whole sky every day: the day's random coverage and its drift do not thin it.
+        public bool Whole { get; init; }
+    }
 
     // What the sky shows now: a mix's layers, scaled while one blends into another.
     internal readonly record struct SkyLook(SkyLayer? Low, SkyLayer? Middle, float Cirrus);
 
-    // Clouds' Layered type: a mix of low and middle clouds and cirrus rolled each game day, blending in over a minute, its
-    // coverage drifting through the day, and with Weather on only mixes the game's weather allows.
+    // Clouds' Layered type: a mix of low and middle clouds and cirrus rolled each game day, blending in over three minutes,
+    // or at once for New sky, its coverage drifting through the day, and with Weather on only mixes the game's weather
+    // allows.
     internal static class LayeredSky
     {
-        private const int Altocumulus = 0, Stratocumulus = 1, Stratus = 2, Cumulus = 3, Towering = 7, Cumulonimbus = 8;
-        private const float BlendSeconds = 60f;
+        private const int Altocumulus = 0, Stratocumulus = 1, Stratus = 2, Cumulus = 3, Towering = 7;
+        private const float BlendSeconds = 180f;
 
         private static SkyLayer Low(int kind, float coverage) => kind switch
         {
             Cumulus => new(kind, coverage, 2000f, 1500f, 400f, 0.1f),
-            Towering => new(kind, coverage, 2000f, 7000f, 1300f, 0.1f),
-            Cumulonimbus => new(kind, coverage, 1800f, 9000f, 1500f, 0.1f),
+            Towering => new(kind, coverage, 2000f, 9000f, 3000f, 0.1f),
             Stratocumulus => new(kind, coverage, 2200f, 700f, 500f, 0.1f),
             Stratus => new(kind, coverage, 1300f, 400f, 1000f, 0.1f),
             _ => new(kind, coverage, 3000f, 700f, 500f, 0.1f),
@@ -57,13 +61,27 @@ namespace CameraTools
             new("Towering cumulus", Low(Towering, 0.35f), null, 0.3f, 1f, Sunny),
             new("Towering cumulus under altocumulus", Low(Towering, 0.3f), Middle(0.5f), 0f, 0.8f, Sunny, Cloudy),
             new("Stratocumulus", Low(Stratocumulus, 0.75f), null, 0f, 1f, Cloudy, Snow),
-            new("Overcast stratus", Low(Stratus, 0.9f), null, 0f, 0.6f, Cloudy, Rain, Snow, Mist),
-            new("Cumulonimbus building", Low(Cumulonimbus, 0.25f), Middle(0.4f), 0f, 0.5f, Rain, Storm),
+            new("Overcast stratus", Low(Stratus, 0.95f), null, 0f, 0.6f, Cloudy, Snow, Mist) { Whole = true },
+            // Rain and thunderstorms fall from a whole gray deck, low and a kilometer and a half thick so its base is dark:
+            // under white towers, rain read as a sunny day's.
+            new("Nimbostratus", new SkyLayer(Stratus, 1f, 800f, 1500f, 1000f, 0.1f), null, 0f, 1f, Rain, Storm) { Whole = true },
+            new("Towering cumulus building", Low(Towering, 0.45f), Middle(0.5f), 0f, 0.5f, Cloudy),
         };
 
         // The mix for a game day, the times New sky was pressed, and the game's weather (null with Weather off): drawn by
         // weight from those the weather allows, by a hash of the day and the presses so a day keeps its sky.
         public static int Pick(int day, int rolls, WeatherKind? weather)
+        {
+            // Weather keeps: half the days keep the day before's mix, so a run of days can share one, while the weather still
+            // allows it.
+            int from = day;
+            while (from > day - 30 && Hash(from * 977 + rolls * 31 + 3) < 0.5f)
+                from--;
+            int pick = Fresh(from, rolls, weather);
+            return weather is { } w && !Mixes[pick].Weathers.Contains(w) ? Fresh(day, rolls, weather) : pick;
+        }
+
+        private static int Fresh(int day, int rolls, WeatherKind? weather)
         {
             var allowed = Enumerable.Range(0, Mixes.Length).Where(i => weather is not { } w || Mixes[i].Weathers.Contains(w)).ToArray();
             if (allowed.Length == 0)
@@ -96,19 +114,50 @@ namespace CameraTools
             return new SkyScales(Scale(1), Scale(2), Scale(3));
         }
 
-        // The look a share t of the way from one mix to the next: the first's clouds thin away over the first half and the
-        // next one's grow in over the second, in fiftieths so the clouds change about every second.
-        public static SkyLook Between(SkyMix from, SkyMix to, float t, SkyScales scales)
+        // The look a share t of the way from one look to the next, in hundredths so the clouds change every couple of seconds.
+        // A layer of the same type in both changes its coverage and shape gradually, so its clouds stay and drift on. One of
+        // another type thins away while the next one grows in, both drawn at once while the two volume layers hold them:
+        // thinned one after the other, half way the sky emptied. With more layers than that, the old one thins over the
+        // first half and the next one grows in over the second.
+        public static SkyLook Between(SkyLook from, SkyLook to, float t)
         {
-            t = MathF.Round(Math.Clamp(t, 0f, 1f) * 50f) / 50f;
-            var (mix, share) = t < 0.5f ? (from, 1f - 2f * t) : (to, 2f * t - 1f);
-            return new SkyLook(mix.Low?.Scaled(share * scales.Low), mix.Middle?.Scaled(share * scales.Middle), Math.Min(mix.Cirrus * share * scales.Cirrus, 1f));
+            t = MathF.Round(Math.Clamp(t, 0f, 1f) * 100f) / 100f;
+            float cirrus = from.Cirrus + (to.Cirrus - from.Cirrus) * t;
+            var layers = new List<SkyLayer>();
+            var leaving = new List<SkyLayer>();
+            foreach (var (a, b) in new[] { (from.Low, to.Low), (from.Middle, to.Middle) })
+            {
+                if (a is { } x && b is { } y && x.Kind == y.Kind)
+                    layers.Add(Layer(x, y, t)!.Value);
+                else
+                {
+                    if (b is { } coming && t > 0f)
+                        layers.Add(coming.Scaled(t));
+                    if (a is { } going && t < 1f)
+                        leaving.Add(going.Scaled(1f - t));
+                }
+            }
+            layers.AddRange(leaving);
+            if (layers.Count <= 2)
+                return new SkyLook(layers.Count > 0 ? layers[0] : null, layers.Count > 1 ? layers[1] : null, cirrus);
+            return new SkyLook(Layer(from.Low, to.Low, t), Layer(from.Middle, to.Middle, t), cirrus);
+        }
+
+        private static SkyLayer? Layer(SkyLayer? from, SkyLayer? to, float t)
+        {
+            float Mix(float a, float b) => a + (b - a) * t;
+            if (from is { } a && to is { } b && a.Kind == b.Kind)
+                return new SkyLayer(a.Kind, Mix(a.Coverage, b.Coverage), Mix(a.Height, b.Height), Mix(a.Thickness, b.Thickness), Mix(a.Size, b.Size),
+                    Mix(a.Density, b.Density));
+            return t < 0.5f ? from?.Scaled(1f - 2f * t) : to?.Scaled(2f * t - 1f);
         }
 
         public static SkyLook Of(SkyMix mix, SkyScales scales)
-            => new(mix.Low?.Scaled(scales.Low), mix.Middle?.Scaled(scales.Middle), Math.Min(mix.Cirrus * scales.Cirrus, 1f));
+            => new(mix.Low?.Scaled(mix.Whole ? 1f : scales.Low), mix.Middle?.Scaled(scales.Middle), Math.Min(mix.Cirrus * scales.Cirrus, 1f));
 
-        private static int rolls, day = -1, shown = -1, from = -1;
+        // The mix shown or blending in, the look the blend started from, and how far it has come.
+        private static int rolls, shown = -1;
+        private static SkyLook from;
         private static float share = 1f;
 
         // The look the Layered type shows now, and whether it changed this frame.
@@ -128,32 +177,34 @@ namespace CameraTools
         // Today's sky's name, for its row.
         public static string Name => shown < 0 ? "None yet" : Mixes[shown].Name;
 
-        // New sky: another mix now.
+        // New sky: another mix, shown at once.
         public static void Roll() => rolls++;
+        private static int rollsShown;
 
         // Once a frame while the Layered type runs: days is the sky's day count (NightSky.Days), weather the game's while
-        // Weather runs, seconds the frame's.
+        // Weather runs, seconds the frame's. A new day's mix, or the weather's, blends in from what the sky shows now; New
+        // sky's replaces it at once, as the button promises, where a three-minute blend showed the old clouds and, half way,
+        // an empty sky under the new name.
         public static void Update(double days, WeatherKind? weather, float seconds)
         {
             var before = Current;
             int today = (int)Math.Floor(days);
             int pick = Pick(today, rolls, weather);
-            if (shown < 0)
-            {
-                shown = pick;
+            var scales = Scales(days, today, rolls);
+            bool rolled = rolls != rollsShown;
+            rollsShown = rolls;
+            if (shown < 0 || rolled)
                 share = 1f;
-            }
             else if (pick != shown)
             {
-                from = shown;
-                shown = pick;
+                from = Current;
                 share = 0f;
             }
-            day = today;
+            shown = pick;
             if (share < 1f)
                 share = Math.Min(share + seconds / BlendSeconds, 1f);
-            var scales = Scales(days, day, rolls);
-            Current = share < 1f && from >= 0 ? Between(Mixes[from], Mixes[shown], share, scales) : Of(Mixes[shown], scales);
+            var target = Of(Mixes[shown], scales);
+            Current = share < 1f ? Between(from, target, share) : target;
             Changed = Current != before;
         }
 

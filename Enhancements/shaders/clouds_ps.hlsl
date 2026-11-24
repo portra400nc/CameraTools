@@ -52,9 +52,12 @@ static const CloudKind kKinds[5] =
     // Altocumulus: the noise's soft overlapping puffs matched the user's photo, where Disney cloudlets read as stamps and
     // Disney's billows carved into the noise shredded the puffs at twice the cost (.work/clouds/kinds round12, round13).
     { 0.8, float2(0.35, 0.85), 0.55, 0.35, 0.5, 0.15, 0, float2(0.55, 0.75), float2(0.15, 0.45), 0, 0, 1, 1 },  // stratocumulus
-    { 0.8, float2(0.35, 0.85), 0.55, 0.35, 0.5, 0.1, 1, float2(0.98, 0.98), float2(0.6, 1), 1, 0, 6, 0 },      // stratus
+    // Stratus: the noise's closed sheet. Disney's cloud packed one to a cell left the cells' corners open, blue gaps in
+    // a rain deck (.work/clouds/weather/rainlook3). Full Coverage raises the cover past 1 wherever the weather is but
+    // middling, so a whole deck closes: at 0.85 it kept dark holes (rainlook6).
+    { 0.8, float2(0.35, 1.6), 0.55, 0.3, 0.5, 0.1, 0, float2(0.98, 0.98), float2(0.6, 1), 1, 0, 6, 0 },      // stratus
     { 0.6, float2(1.5, 1.5), 0.4, 0.6, 0.15, 0.25, 1, float2(0.4, 0.45), float2(0.55, 0.8), 0, 0.6, 6, 0 },  // cumulonimbus
-    { 0.6, float2(1.5, 1.5), 0.3, 1.0, 0.1, 0.25, 1, float2(0.4, 0.55), float2(0.45, 1), 0, 0, 6, 0 },        // towering cumulus
+    { 0.6, float2(1.5, 1.5), 0.3, 1.0, 0.1, 0.25, 3, float2(0.4, 0.55), float2(0.45, 1), 0, 0, 6, 0 },        // towering cumulus: a cluster (3)
 };
 static CloudKind kind_look;  // this type's, set by main
 
@@ -105,10 +108,13 @@ float cloud_in_cell(int2 at, float2 c, float y, float cell)
         stretch = lerp(0.7, 1.4, frac(r.w * 5.3));
         lift = frac(r.w * 11.9) * 0.4;
     }
-    if (r.x >= chance)
+    // A cloud grows in from small and thin as the coverage passes its cell's draw, and thins away as it falls back, as
+    // clouds form and evaporate: switched whole at the threshold, clouds popped in and out while the coverage drifted.
+    float forming = saturate((chance - r.x) / 0.12);
+    if (forming <= 0)
         return 0;
-    float length = cell * lerp(kind_look.size.x, kind_look.size.y, frac(r.w * 2.9)) * grow;
-    float tall = layer_thickness * lerp(kind_look.height.x, kind_look.height.y, frac(r.w * 7.31)) * lerp(0.6, 1, grow);
+    float length = cell * lerp(kind_look.size.x, kind_look.size.y, frac(r.w * 2.9)) * grow * lerp(0.45, 1, forming);
+    float tall = layer_thickness * lerp(kind_look.height.x, kind_look.height.y, frac(r.w * 7.31)) * lerp(0.6, 1, grow) * lerp(0.5, 1, forming);
     bool packed = kind_look.packed > 0;
     float2 middle = packed || kind_look.anvil > 0 ? at + 0.5 : kind_look.masked > 0 ? at + 0.4 + 0.2 * r.yz : at + 0.35 + 0.3 * r.yz;
     float turn = packed ? (frac(r.w * 13.7) > 0.5 ? 3.1415927 : 0) : frac(r.w * 13.7) * 6.2831853;
@@ -133,12 +139,104 @@ float cloud_in_cell(int2 at, float2 c, float y, float cell)
         float2 bend = float2(shape_noise.SampleLevel(linear_wrap, uvw * 0.5 + seed, 2), shape_noise.SampleLevel(linear_wrap, uvw * 0.5 + seed + 0.37, 2)) - 0.5;
         uvw.xz += bend * 0.25;
     }
+    return all(uvw >= 0) && all(uvw <= 1) ? cloud_volume.SampleLevel(linear_clamp, uvw, volume_lod) * forming : 0;
+}
+
+// One cloud of a towering cumulus's wall (cloud_cluster): k 0 to 5 a broad, flat row of base clouds along the cell's
+// direction, 6 to 11 turrets rising from it along its length, 6 the tallest. The turrets stretch at most 1.7 times
+// up: at 2.4, narrow, they stood like cypress trees.
+static const int kWallBases = 6, kWallParts = 12;
+static const float kWallBaseShare = 0.24, kWallBaseStretch = 0.55, kWallSpan = 0.24, kWallTurretShare = 0.18, kWallTallest = 1.7;
+// A part's placement: its middle, its length, how far up it starts and how tall it is, and how it is turned and mirrored.
+struct WallPart
+{
+    float4 a;   // middle.xy, length, lift
+    float4 b;   // tall, cos(turn), sin(turn), mirror (1 or -1)
+};
+
+WallPart wall_part(int2 at, int k, float theta, float cell)
+{
+    uint2 ha = cloud_hash(at * 13 + k * 7), hb = cloud_hash(at + int2(7919, 104729) + k * int2(101, 37));
+    float4 r = float4(ha & 0xffffu, hb & 0xffffu) / 65535.0;
+    bool base = k < kWallBases;
+    // Along the wall and across it, as shares of the cell; its share of the cell, its height over its length as the
+    // Disney cloud's own 170 to 307 scaled, and how far up it stands, in the base's heights.
+    float slot = base ? float(k) / float(kWallBases - 1) : float(k - kWallBases) / float(kWallParts - kWallBases - 1);
+    float span = base ? kWallSpan : kWallSpan * 0.85;
+    float along = -span + 2 * span * slot + (r.y - 0.5) * (base ? 0.04 : 0.08);
+    float across = (r.z - 0.5) * (base ? 0.12 : 0.07);
+    float share = base ? kWallBaseShare : kWallTurretShare;
+    float stretch = base ? kWallBaseStretch : k == kWallBases ? kWallTallest : 1.0 + 0.6 * r.x;
+    float base_tall = cell * kWallBaseShare * (170.0 / 307.0) * kWallBaseStretch;
+    float length = cell * share * (0.85 + 0.3 * r.w);
+    float2 middle = (at + 0.5) * cell + float2(cos(theta) * along - sin(theta) * across, sin(theta) * along + cos(theta) * across) * cell;
+    float turn = frac(r.w * 13.7) * 6.2831853;
+    WallPart part;
+    part.a = float4(middle, length, base ? 0 : (0.35 + 0.3 * r.w) * base_tall);
+    part.b = float4(length * (170.0 / 307.0) * stretch * (0.9 + 0.2 * frac(r.w * 7.31)), cos(turn), sin(turn), frac(r.w * 3.1) > 0.5 ? -1 : 1);
+    return part;
+}
+
+// With bounds, only whether the point lies in the part's cylinder, 1 or 0, without reading the volume.
+float cluster_part(WallPart part, float2 c, float y, bool bounds)
+{
+    float2 d = c - part.a.xy;
+    float length = part.a.z, lift = part.a.w, tall = part.b.x;
+    // Outside the part's cylinder there is nothing to read; the search's samples ask no more than that.
+    bool inside = dot(d, d) < length * length * 0.42 && y - layer_base > lift && y - layer_base < lift + tall;
+    if (bounds || !inside)
+        return inside ? 1 : 0;
+    float2 local = float2(part.b.y * d.x + part.b.z * d.y, part.b.y * d.y - part.b.z * d.x);
+    local.x *= part.b.w;
+    float3 uvw = float3(local.x / (length * kVolumeVoxels.x / kVolumeVoxels.z) + 0.5, (y - layer_base - lift) / tall, local.y / length + 0.5);
     return all(uvw >= 0) && all(uvw <= 1) ? cloud_volume.SampleLevel(linear_clamp, uvw, volume_lod) : 0;
+}
+
+// The towering cumulus: a long wall of Disney's cumulus a tower, merged into one mass as real ones build, in as many cells
+// of a grid as Coverage asks: a broad, flat base of six along a random direction and six turrets rising along it. One
+// stretched cloud a tower read as a slab, a round cluster as a lone heap, and a narrow base as turrets on stilts
+// (.work/clouds/sim cluster2.png, wall1-3.png); the wall reaches 0.5 of a cell from its middle, so the cell's lookup
+// holds it.
+float cloud_cluster(float2 c, float y)
+{
+    float cell = layer_size * kind_look.cell;
+    int2 at = int2(floor(c / cell));
+    uint h = cloud_hash(at).x;
+    float r = (h & 0xffffu) / 65535.0;
+    float forming = saturate((layer_coverage - r) / 0.12);
+    if (forming <= 0)
+        return 0;
+    // Outside the wall's reach, or above its tallest turret, there is nothing to read: each read a sample costs. The
+    // search's samples, which only ask whether a cloud may be near, take the bounds alone.
+    float reach = length(c - (at + 0.5) * cell) / cell;
+    float base_tall = cell * kWallBaseShare * (170.0 / 307.0) * kWallBaseStretch;
+    float top = base_tall * 0.65 + cell * kWallTurretShare * 1.15 * (170.0 / 307.0) * kWallTallest * 1.1;
+    float up = y - layer_base;
+    if (reach > 0.5 || up > top)
+        return 0;
+    float theta = ((h >> 16) & 0xffffu) / 65535.0 * 6.2831853;
+    // The search's samples ask only whether a cloud may be near: inside one part's cylinder, which costs no reads. The
+    // wall's whole outline, mostly air around the turrets, made rays spend their samples stepping back and forth in it
+    // and never reach the turrets.
+    bool bounds = volume_lod >= 3;
+    float best = 0;
+    bool above_base = up > base_tall * 1.1, below_turrets = up < base_tall * 0.35;
+    [loop] for (int k = 0; k < kWallParts; k++)
+    {
+        if ((k < kWallBases && above_base) || (k >= kWallBases && below_turrets))
+            continue;
+        best = max(best, cluster_part(wall_part(at, k, theta, cell), c, y, bounds));
+        if (bounds && best > 0)
+            break;
+    }
+    return best * forming;
 }
 
 float cloud_volume_at(float2 c, float y)
 {
     float cell = layer_size * kind_look.cell;
+    if (kind_look.volume == 3)
+        return cloud_cluster(c, y);
     if (kind_look.masked == 0)
         return cloud_in_cell(int2(floor(c / cell)), c, y, cell);
     // Masked cloudlets on a plain grid stood in rows like a lattice: their grid is bent by broad noise first. They are up
@@ -219,6 +317,8 @@ bool cloud_near(float3 p)
 
 // Optical depth from p toward the light, through six samples from 3% to 150% of a cloud's size along it: the nearest two,
 // with the detail, shade a billow's far side and the hollows between billows; the rest, the cloud's body behind it.
+// Beyond this many meters the light samples thin to three.
+static const float kNearLight = 8000;
 static const float kLightTaps[6] = { 0.03, 0.085, 0.19, 0.38, 0.77, 1.54 };
 // What the taps and the sky's samples are spaced by: a cloud's size, or its layer's thickness when that is smaller, so a
 // flat layer is not stepped through in one tap and shaded in bands.
@@ -227,13 +327,14 @@ static float light_scale = 1000;
 // tap stepping across a cloud's edge jumped the shading, and the jumps lined up into contour bands over the shaded sides;
 // varied, the history averages them into gradients.
 static float light_spread = 1;
-float depth_toward_light(float3 p, float3 l)
+// Far off (far), three of the six samples, all coarse: a cloud kilometers away shows no billow's own shade.
+float depth_toward_light(float3 p, float3 l, bool far)
 {
     float depth = 0, from = 0;
-    [loop] for (int j = 0; j < 6; j++)
+    [loop] for (int j = far ? 1 : 0; j < 6; j += far ? 2 : 1)
     {
         float at = kLightTaps[j] * light_scale * light_spread, h;
-        float sigma = j < 2 ? cloud_extinction(p + l * at, h) : cloud_extinction_coarse(p + l * at);
+        float sigma = j < 2 && !far ? cloud_extinction(p + l * at, h) : cloud_extinction_coarse(p + l * at);
         depth += sigma * (at - from);
         from = at;
     }
@@ -254,7 +355,11 @@ float volume_scattered(float c, float od)
         b *= 0.7;
         g *= 0.5;
     }
-    return lit;
+    // Through a thick deck the light diffuses rather than dying away: two-stream transmission, 1 / (1 + 3/4 (1 - g) od) at
+    // g = 0.85, of a white cloud's light, over half the optical depth, as our density 0.1 is some twice a real deck's. With
+    // the octaves alone a rain deck's base went black at noon (.work/clouds/weather rainlook4); a real nimbostratus passes
+    // some 15% and its base is the brightest thing under it.
+    return max(lit, 0.24 / (1 + 0.056 * od));
 }
 
 // The share of the sky's light reaching p, after Frostbite (Hillaire 2016, 5.6): from the sky above, stronger up the
@@ -313,7 +418,9 @@ void march_layer(float3 origin, float3 dir, float t0, float t1, float jitter, bo
     // step is a twentieth of the distance, at least a fifth of a cloud and at most an even share of the slab: one that
     // spanned whole clouds near the camera found or missed their edges by the pixel's offset, which drew stripes.
     float budget = (t1 - t0) / (cloud_steps * 0.5);
-    float fine = clamp(budget * 0.12, 10, 60);
+    // Small steps of at most 60 m, or a twentieth of a cloud for big ones: a towering cumulus's long flat base, 3 km clouds,
+    // took every sample of rays that grazed it at 60 m, and the turrets behind it never drew.
+    float fine = clamp(budget * 0.12, 10, max(60, layer_size * 0.05));
     detail_weight = saturate(3 * layer_size * kind_look.detail_tile / 32 / fine);
     float3 l = cloud_toward_sun;
     float c = dot(dir, l);
@@ -323,7 +430,8 @@ void march_layer(float3 origin, float3 dir, float t0, float t1, float jitter, bo
     float coarse = min(max(t0 * 0.05, least), max(budget, least));
     float t = t0 + jitter * coarse;
     bool inside = false;
-    uint empty = 0;
+    uint empty = 0, lit_samples = 0;
+    float od = 0;
     float found = 0;
     // With the physical sky's air over them, the clouds fade over the far two thirds of the march, which ends at 0.35 of
     // the map: the air takes the far ones into the haze, where the old fade thinned them from the start, and a fade over
@@ -357,11 +465,16 @@ void march_layer(float3 origin, float3 dir, float t0, float t1, float jitter, bo
             // for some pixels' offsets, which left dark specks.
             if (++empty > 8 && t > found)
                 inside = false;
-            t += step;
+            // Through empty air the small steps grow, up to a large step: a ray through the towering cumulus's bounding
+            // cylinders, mostly air, crawled through each at small steps and ran out of samples before the turrets.
+            t += min(step * (1 + 0.5 * empty), max(coarse, step));
             continue;
         }
         empty = 0;
-        float od = depth_toward_light(p, l);
+        // The light toward the sun changes slowly along a ray inside a cloud: every other small sample takes the last one's,
+        // which halves the light samples, the march's largest cost.
+        if (lit_samples++ % 2 == 0)
+            od = depth_toward_light(p, l, t > kNearLight);
         float lit = volume_scattered(c, od);
         float3 light = (physical ? physical_sunlight(origin, p) : sun) * lit + sky * sky_reaching(p, h);
         float through = exp(-sigma * step);

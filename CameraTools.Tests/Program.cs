@@ -235,13 +235,9 @@ Check("the table holds 115 fields, each at its own id's place, with the master s
         && EnhancementsModel.Settings(cloudCirrus, cloudLens).CloudPattern.Pattern == EnhancementsCloudPatternKind.Streaks);
     EnhancementsModel.ProbePaintedClouds = false;
     EnhancementsModel.ProbeCloud = 1;
-    Check("the probe's towering cumulus stands 2000 to 9000 m high as round volume clouds at its own coverage",
+    Check("the probe's towering cumulus stands 2000 to 11000 m high as round volume clouds at its own coverage",
         EnhancementsModel.Settings(cloudStratus, cloudLens) is { CloudPattern.Pattern: EnhancementsCloudPatternKind.Noise,
-            Clouds: { Type: EnhancementsCloudType.Towering, Base: 2000f, Thickness: 7000f, Coverage: 0.4f, Stretch: 1f } });
-    EnhancementsModel.ProbeCloud = 5;
-    EnhancementsModel.ProbeCoverage = 0.7f;
-    Check("the probe's cumulonimbus stands 9 km thick at the coverage the probe asks, and keeps the user's edge detail and sunlight",
-        EnhancementsModel.Settings(cloudStratus, cloudLens).Clouds is { Type: EnhancementsCloudType.Cumulonimbus, Thickness: 9000f, Coverage: 0.7f, Detail: 0.5f });
+            Clouds: { Type: EnhancementsCloudType.Towering, Base: 2000f, Thickness: 9000f, Coverage: 0.4f, Stretch: 1f } });
     EnhancementsModel.ProbeCloud = 0;
     EnhancementsModel.ProbeCoverage = null;
     Check("moving Sunlight or Wind leaves Type as it is",
@@ -254,11 +250,11 @@ Check("the table holds 115 fields, each at its own id's place, with the master s
         EnhancementsModel.Shown(EnhancementsModel.Field(Enhancement.CloudCoverage), cloudCirrus, false, false) && !EnhancementsModel.Shown(EnhancementsModel.Field(Enhancement.CloudCoverage), cloudFresh, false, false)
         && !EnhancementsModel.Shown(EnhancementsModel.Field(Enhancement.CloudCoverage), cloudOn, false, false) && EnhancementsModel.Shown(EnhancementsModel.Field(Enhancement.CloudSunlight), cloudOn, false, false)
         && !EnhancementsModel.Shown(EnhancementsModel.Field(Enhancement.CloudKind), cloudOn, false, false));
-    Check("Type keeps Custom at 6, as presets saved it, puts Layered, Towering cumulus and Cumulonimbus after it, and shows Layered first and Custom last",
+    Check("Type keeps Custom at 6, as presets saved it, puts Layered and Towering cumulus after it, and shows Layered first and Custom last",
         EnhancementsModel.Field(Enhancement.CloudType).Options[6] == "Custom" && EnhancementsModel.Field(Enhancement.CloudType).Options[7] == "Layered"
-        && EnhancementsModel.Field(Enhancement.CloudType).Options[9] == "Cumulonimbus" && EnhancementsModel.CloudTypeOrder[0] == 7 && EnhancementsModel.CloudTypeOrder[^1] == 6
-        && EnhancementsModel.CloudTypeOrder.OrderBy(value => value).SequenceEqual(Enumerable.Range(0, 10))
-        && EnhancementsModel.Settings(EnhancementsModel.Edit(cloudOn, Enhancement.CloudType, 8f), cloudLens).Clouds is { Type: EnhancementsCloudType.Towering, Thickness: 7000f });
+        && EnhancementsModel.Field(Enhancement.CloudType).Options.Length == 9 && EnhancementsModel.CloudTypeOrder[0] == 7 && EnhancementsModel.CloudTypeOrder[^1] == 6
+        && EnhancementsModel.CloudTypeOrder.OrderBy(value => value).SequenceEqual(Enumerable.Range(0, 9))
+        && EnhancementsModel.Settings(EnhancementsModel.Edit(cloudOn, Enhancement.CloudType, 8f), cloudLens).Clouds is { Type: EnhancementsCloudType.Towering, Thickness: 9000f });
     var mixed = EnhancementsSettings.Defaults;
     mixed.Clouds.Enabled = 1;
     LayeredSky.Apply(ref mixed, LayeredSky.Of(LayeredSky.Mixes.First(mix => mix.Name == "Altocumulus over cumulus"), SkyScales.One));
@@ -273,9 +269,9 @@ Check("the table holds 115 fields, each at its own id's place, with the master s
         && clearSky.Clouds.Enabled == 0 && cirrusOnly.CloudPattern.Pattern == EnhancementsCloudPatternKind.Streaks && cirrusOnly.Clouds.Coverage == 0.6f && cirrusOnly.CloudLayers.Middle == 0);
     var rainy = Enumerable.Range(0, 200).Select(day => LayeredSky.Mixes[LayeredSky.Pick(day, 0, WeatherKind.Rain)].Name).Distinct().OrderBy(name => name).ToArray();
     var anyDay = Enumerable.Range(0, 400).Select(day => LayeredSky.Pick(day, 0, null)).ToArray();
-    Check("a day keeps its mix, New sky rolls another, rain rolls only stratus or cumulonimbus, and clear or nearly clear skies come up often without weather",
+    Check("a day keeps its mix, New sky rolls another, rain rolls only nimbostratus, and clear or nearly clear skies come up often without weather",
         LayeredSky.Pick(12, 0, null) == LayeredSky.Pick(12, 0, null) && Enumerable.Range(0, 20).Any(roll => LayeredSky.Pick(12, roll, null) != LayeredSky.Pick(12, 0, null))
-        && string.Join(",", rainy) == "Cumulonimbus building,Overcast stratus"
+        && string.Join(",", rainy) == "Nimbostratus"
         && anyDay.Count(i => i < 4) > 400 / 5 && anyDay.Distinct().Count() == LayeredSky.Mixes.Length);
     var scaleDays = Enumerable.Range(0, 50).Select(day => LayeredSky.Scales(day + 0.5, day, 0)).ToArray();
     Check("each layer's coverage is its own random 0.45 to 1.75 times the mix's each day, a day keeps it, and New sky rolls it again",
@@ -283,14 +279,48 @@ Check("the table holds 115 fields, each at its own id's place, with the master s
         && scaleDays.Select(s => s.Low).Distinct().Count() > 30 && LayeredSky.Scales(3.5, 3, 0) == LayeredSky.Scales(3.5, 3, 0)
         && LayeredSky.Scales(3.5, 3, 1) != LayeredSky.Scales(3.5, 3, 0));
     Check("an overcast lets an eighth of the direct light through, broken cumulus all of it",
-        Math.Abs(LayeredSky.SunShare(LayeredSky.Of(LayeredSky.Mixes.First(mix => mix.Name == "Overcast stratus"), new SkyScales(1.2f, 1f, 1f))) - 0.12f) < 1e-3f
+        Math.Abs(LayeredSky.SunShare(LayeredSky.Of(LayeredSky.Mixes.First(mix => mix.Name == "Nimbostratus"), new SkyScales(0.7f, 1f, 1f))) - 0.12f) < 1e-3f
         && LayeredSky.SunShare(LayeredSky.Of(LayeredSky.Mixes.First(mix => mix.Name == "Cumulus"), SkyScales.One)) == 1f);
     var from = LayeredSky.Mixes[4];
     var to = LayeredSky.Mixes[9];
-    Check("blending, the first mix's clouds thin away by half way and the next one's grow in after",
-        LayeredSky.Between(from, to, 0.2f, SkyScales.One).Low is { Kind: 3 } early && Math.Abs(early.Coverage - from.Low.Value.Coverage * 0.6f) < 1e-6f
-        && LayeredSky.Between(from, to, 0.8f, SkyScales.One).Low is { Kind: 1 } late && Math.Abs(late.Coverage - to.Low.Value.Coverage * 0.6f) < 1e-6f
-        && LayeredSky.Between(from, to, 0.5f, SkyScales.One).Low?.Coverage == 0f);
+    var half = LayeredSky.Between(LayeredSky.Of(from, SkyScales.One), LayeredSky.Of(to, SkyScales.One), 0.5f);
+    Check("blending to another type, half way both mixes' clouds show at half their coverage, the coming one in the first layer",
+        half.Low is { Kind: 1 } coming && Math.Abs(coming.Coverage - to.Low.Value.Coverage * 0.5f) < 1e-6f
+        && half.Middle is { Kind: 3 } going && Math.Abs(going.Coverage - from.Low.Value.Coverage * 0.5f) < 1e-6f
+        && LayeredSky.Between(LayeredSky.Of(from, SkyScales.One), LayeredSky.Of(to, SkyScales.One), 1f).Middle == null);
+    var few = LayeredSky.Mixes.First(mix => mix.Name == "A few cumulus");
+    var many = LayeredSky.Mixes.First(mix => mix.Name == "Cumulus");
+    Check("blending between two cumulus mixes, the cumulus stay and their coverage goes the share of the way",
+        LayeredSky.Between(LayeredSky.Of(few, SkyScales.One), LayeredSky.Of(many, SkyScales.One), 0.5f).Low is { Kind: 3 } middle && Math.Abs(middle.Coverage - (few.Low.Value.Coverage + many.Low.Value.Coverage) / 2f) < 1e-6f);
+    LayeredSky.Update(5.5, null, 0.016f);
+    var rolledFrom = LayeredSky.Name;
+    int newSkies = 0, matched = 0;
+    for (int press = 0; press < 20; press++)
+    {
+        LayeredSky.Roll();
+        LayeredSky.Update(5.5, null, 0.016f);
+        var shownMix = LayeredSky.Mixes.First(mix => mix.Name == LayeredSky.Name);
+        newSkies += LayeredSky.Name != rolledFrom ? 1 : 0;
+        matched += LayeredSky.Current.Low?.Kind == shownMix.Low?.Kind && LayeredSky.Current.Middle?.Kind == shownMix.Middle?.Kind
+            && (LayeredSky.Current.Cirrus > 0) == (shownMix.Cirrus > 0) ? 1 : 0;
+        rolledFrom = LayeredSky.Name;
+    }
+    Check("New sky shows the mix its row names in the same frame, every press, and a different one on most presses", matched == 20 && newSkies >= 14);
+    int change = Enumerable.Range(10, 200).First(d => LayeredSky.Pick(d, 20, null) != LayeredSky.Pick(d + 1, 20, null)
+        && LayeredSky.Mixes[LayeredSky.Pick(d + 1, 20, null)].Low != null);
+    LayeredSky.Update(change + 0.999, null, 0.016f);
+    var lastNight = LayeredSky.Current;
+    LayeredSky.Update(change + 1.001, null, 1f);
+    var dawnTarget = LayeredSky.Of(LayeredSky.Mixes[LayeredSky.Pick(change + 1, 20, null)], LayeredSky.Scales(change + 1.001, change + 1, 20));
+    var firstSecond = LayeredSky.Current;
+    for (int second = 0; second < 200; second++)
+        LayeredSky.Update(change + 1.001, null, 1f);
+    Check("a new day's mix blends in over minutes from the sky shown, and is shown whole after",
+        firstSecond != dawnTarget && firstSecond != lastNight && LayeredSky.Current == dawnTarget);
+    var overcast = LayeredSky.Mixes.First(mix => mix.Name == "Overcast stratus");
+    Check("the overcast keeps its whole coverage whatever the day's scale", LayeredSky.Of(overcast, new SkyScales(0.5f, 0.5f, 0.5f)).Low?.Coverage == 0.95f);
+    var keptDays = Enumerable.Range(1, 300).Count(day => LayeredSky.Pick(day, 0, null) == LayeredSky.Pick(day - 1, 0, null));
+    Check("about half the days keep the day before's mix", keptDays > 120 && keptDays < 220);
     Check("the depth of field alone draws no clouds",
         EnhancementsModel.Settings(cloudOn.With(Enhancement.Enabled, 0f).With(Enhancement.DepthOfField, 1f), cloudLens with { FreeCamera = true }).Clouds.Enabled == 0);
 }
@@ -382,7 +412,7 @@ Check("Ambient light's Color is the game's at 1 and gray at 0, and the tone map'
         Check("with Weather on, Rain's look goes to the add-on: stratus at its height, its haziness, and its mist as the Haze effect, which Mist scales",
             weathered.Clouds is { Enabled: 1, Base: 900f, Type: EnhancementsCloudType.Stratus } && weathered.CloudPattern.Pattern == EnhancementsCloudPatternKind.Noise
             && weathered.Sky.Haze == 0.3f && weathered.Atmosphere.Enabled == 1 && weathered.Atmosphere.Density > 0f && weathered.Rain.Amount == 0.5f
-            && EnhancementsModel.Settings(user, weatherLens, WeatherLooks.Look(WeatherKind.Thunderstorm, user)).Rain.Amount == 1f && EnhancementsModel.Settings(user, weatherLens, WeatherLooks.Look(WeatherKind.Thunderstorm, user)).Rain.Lightning == 1f && weathered.Rain.Lightning == 0f && weathered.Mist.Patchiness == 0.6f && weathered.SceneLight.ExposureEv == 0f && EnhancementsModel.Settings(user, weatherLens, WeatherLooks.Look(WeatherKind.Snow, user)).SceneLight.ExposureEv == 1.5f && weathered.Mist.Size == 40f && EnhancementsModel.Settings(user, weatherLens, sunny).Mist.Patchiness == 0f && EnhancementsModel.Settings(user, weatherLens, sunny).Rain.Amount == 0f
+            && EnhancementsModel.Settings(user, weatherLens, WeatherLooks.Look(WeatherKind.Thunderstorm, user)).Rain.Amount == 1f && EnhancementsModel.Settings(user, weatherLens, WeatherLooks.Look(WeatherKind.Thunderstorm, user)).Rain.Lightning == 1f && weathered.Rain.Lightning == 0f && weathered.Mist.Patchiness == 0.1f && weathered.SceneLight.ExposureEv == 1f && EnhancementsModel.Settings(user, weatherLens, WeatherLooks.Look(WeatherKind.Snow, user)).SceneLight.ExposureEv == 1.5f && weathered.Mist.Size == 80f && EnhancementsModel.Settings(user, weatherLens, sunny).Mist.Patchiness == 0f && EnhancementsModel.Settings(user, weatherLens, sunny).Rain.Amount == 0f
             && Math.Abs(halfMist.Atmosphere.Density - weathered.Atmosphere.Density / 2f) < 1e-9f);
         Check("with Weather off, or the physical sky off, the user's own clouds go",
             EnhancementsModel.Settings(user.With(Enhancement.Weather, 0), weatherLens, rain).Clouds.Base == user[Enhancement.CloudHeight]
@@ -975,9 +1005,13 @@ Check("a choice's entry holds its option's label", Field(Enhancement.LightShaftQ
 }
 
 // The long exposure.
-Check("the shutters run 1/8 s to 120 s", Exposure.ShutterLabels.First() == "1/8 s" && Exposure.ShutterLabels.Last() == "120 s");
-Check("a saved shutter time rounds to the nearest full stop: 7 s to 8 s, 0.1 s to 1/8 s, 500 s to 120 s",
-    Exposure.Shutters[Exposure.NearestShutter(7f)] == 8f && Exposure.NearestShutter(0.1f) == 0 && Exposure.Shutters[Exposure.NearestShutter(500f)] == 120f);
+Check("the shutters run 1/250 s to 1/8 s in half stops, then to 120 s in full stops",
+    Exposure.ShutterLabels.SequenceEqual(new[] { "1/250 s", "1/180 s", "1/125 s", "1/90 s", "1/60 s", "1/45 s", "1/30 s", "1/20 s", "1/15 s", "1/10 s",
+        "1/8 s", "1/4 s", "1/2 s", "1 s", "2 s", "4 s", "8 s", "15 s", "30 s", "60 s", "120 s" }));
+Check("a saved shutter time rounds to the nearest stop: 7 s to 8 s, 0.1 s to 1/10 s, 0.004 s to 1/250 s, 0.0001 s to 1/250 s, 500 s to 120 s",
+    Exposure.ShutterLabels[Exposure.NearestShutter(7f)] == "8 s" && Exposure.ShutterLabels[Exposure.NearestShutter(0.1f)] == "1/10 s"
+    && Exposure.ShutterLabels[Exposure.NearestShutter(0.004f)] == "1/250 s" && Exposure.NearestShutter(0.0001f) == 0
+    && Exposure.ShutterLabels[Exposure.NearestShutter(500f)] == "120 s");
 // A replay's timeline, which character is on the field, and the Replays tab's words.
 {
     var timeline = new Timeline<string>();
