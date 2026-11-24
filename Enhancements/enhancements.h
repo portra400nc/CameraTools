@@ -7,7 +7,7 @@
 
 #include <stdint.h>
 
-#define ENHANCEMENTS_VERSION 53
+#define ENHANCEMENTS_VERSION 55
 
 // The native tests compile this header on macOS, where there is nothing to export.
 #ifdef _WIN32
@@ -738,6 +738,12 @@ typedef struct EnhancementsAccumulate
     float gain;                 // multiplies the sum's average where present mode writes it and where a DNG develops it,
                                 // as a long exposure's ISO brightens it; 0, negative or not finite reads as the default 1,
                                 // the rest clamp to 1/64..64. Version 21 added it.
+    float chromatic[2];         // axial chromatic aberration of lens samples: red's and blue's pictures lie this many render
+                                // pixels per unit of the lens sample further along it than green's, so each sample's red and
+                                // blue are read there; 0 (the default) reads them under green; clamped to -256..256
+    float swirl;                // swirl of lens samples: at each pixel, the lens points are stretched along the line from the
+                                // picture's center, more toward its corners, and only those still within 1 count, as the
+                                // depth of field's swirl squeezes a disc; 0 (the default) to 1. Version 55 added these.
 } EnhancementsAccumulate;
 
 // A traced shot: while active, every frame runs the trace pass with the gather on over whatever settings are applied,
@@ -1093,6 +1099,11 @@ typedef struct EnhancementsDngInfo
 // field's tag out. dng_state goes to WRITING, then WRITTEN or FAILED. Returns 1 when accepted, and 0 unless dng_state is
 // READY for id, or when path is null or empty. Version 18 added it, version 19 info, and version 21 its exposure.
 ENHANCEMENTS_EXPORT uint32_t EnhancementsWriteDng(uint32_t id, const char *path, const EnhancementsDngInfo *info);
+
+// The rectangle of the back buffer, as shares of its width and height from its top left, that the depth of field and the
+// lens flare drawn on the back buffer leave as it was, so CameraTools' toast drawn over the frame stays sharp whatever size
+// the frame is drawn at; an empty one keeps nothing. Version 54 added it.
+ENHANCEMENTS_EXPORT void EnhancementsSetKeepRect(float left, float top, float right, float bottom);
 
 // Copies the accumulation's state; it takes effect at the next frame boundary, like EnhancementsApply. A null pointer, or a
 // size too small to hold mode, changes nothing. It works whether settings.enabled is on or not.

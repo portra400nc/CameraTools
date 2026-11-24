@@ -490,6 +490,9 @@ namespace CameraToolsEnhancements
         public float CatEye;
         public float CatEyeFalloff;
         public float Gain;              // 0 reads as 1
+        public float ChromaticRed;      // render pixels per unit of the lens sample that red's picture lies further along it
+        public float ChromaticBlue;
+        public float Swirl;
     }
 
     // EnhancementsCamera.lens_sample in enhancements.h: the aperture point the camera was moved to, x right and y up in the unit
@@ -709,7 +712,7 @@ namespace CameraToolsEnhancements
     internal static class Enhancements
     {
         private const string ModuleName = "CameraToolsEnhancements.addon64";
-        private const uint Version = 53;
+        private const uint Version = 55;
         private const float LookInterval = 1f;
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -733,6 +736,9 @@ namespace CameraToolsEnhancements
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate void SetAccumulateCall(ref EnhancementsAccumulate accumulate);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate void SetKeepRectCall(float left, float top, float right, float bottom);
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate float DepthAtCall(float u, float v);
@@ -785,7 +791,7 @@ namespace CameraToolsEnhancements
         private sealed record AddOn(IntPtr Module, ApplyCall Apply, SetCameraCall SetCamera, GetStatusCall GetStatus, DescribeCall Describe, CompareCall Compare,
             SetAccumulateCall SetAccumulate, DepthAtCall DepthAt, CaptureSceneCall CaptureScene, SaveTraceCall SaveTrace, SetShotCall SetShot, SaveFrameCall SaveFrame,
             DevelopDngCall DevelopDng, WriteDngCall WriteDng, SetShotLightsCall SetShotLights, SetGameLightsCall SetGameLights,
-            SetCharacterLightsCall SetCharacterLights, SetCelestialCall SetCelestial, GetWorldLightCall GetWorldLight);
+            SetCharacterLightsCall SetCharacterLights, SetCelestialCall SetCelestial, GetWorldLightCall GetWorldLight, SetKeepRectCall SetKeepRect);
 
         private static readonly float[] camera = new float[52];
         private static readonly byte[] line = new byte[512];
@@ -885,6 +891,22 @@ namespace CameraToolsEnhancements
             var light = new EnhancementsWorldLight { Size = (uint)Marshal.SizeOf<EnhancementsWorldLight>(), SkyShare = float.NaN };
             addOn.GetWorldLight(ref celestial, haze, ref light);
             return float.IsNaN(light.SkyShare) ? null : light;
+        }
+
+        private static (float Left, float Top, float Right, float Bottom)? kept;
+
+        // The part of the screen, as shares of its width and height from its top left, that the depth of field and the lens
+        // flare drawn over the finished frame leave as it was: the toast's, so it stays sharp. null keeps nothing. Sent only
+        // when it changes; the log says when keeping starts.
+        public static void SetKeepRect((float Left, float Top, float Right, float Bottom)? rect)
+        {
+            if (addOn == null || rect == kept)
+                return;
+            if (rect != null && kept == null)
+                MelonLogger.Msg($"Enhancements: keeping the toast sharp at {rect.Value.Left:0.000}, {rect.Value.Top:0.000} to {rect.Value.Right:0.000}, {rect.Value.Bottom:0.000} of the screen.");
+            kept = rect;
+            var r = rect ?? default;
+            addOn.SetKeepRect(r.Left, r.Top, r.Right, r.Bottom);
         }
 
         // Starts, presents or stops lens-sampled depth of field; it takes effect at the add-on's next frame boundary. While
@@ -1127,14 +1149,16 @@ namespace CameraToolsEnhancements
                 || !TryExport<SetGameLightsCall>(module, "EnhancementsSetGameLights", out var setGameLights)
                 || !TryExport<SetCharacterLightsCall>(module, "EnhancementsSetCharacterLights", out var setCharacterLights)
                 || !TryExport<SetCelestialCall>(module, "EnhancementsSetCelestial", out var setCelestial)
-                || !TryExport<GetWorldLightCall>(module, "EnhancementsGetWorldLight", out var getWorldLight))
+                || !TryExport<GetWorldLightCall>(module, "EnhancementsGetWorldLight", out var getWorldLight)
+                || !TryExport<SetKeepRectCall>(module, "EnhancementsSetKeepRect", out var setKeepRect))
             {
                 MelonLogger.Warning($"Enhancements: {ModuleName} version {found} is missing an export.");
                 return;
             }
             rejected = IntPtr.Zero;
             addOn = new AddOn(module, apply, setCamera, getStatus, describe, compare, setAccumulate, depthAt, captureScene, saveTrace, setShot, saveFrame,
-                developDng, writeDng, setShotLights, setGameLights, setCharacterLights, setCelestial, getWorldLight);
+                developDng, writeDng, setShotLights, setGameLights, setCharacterLights, setCelestial, getWorldLight, setKeepRect);
+            kept = null;
             Connections++;
             MelonLogger.Msg($"Enhancements: connected to {ModuleName} version {found}.");
         }

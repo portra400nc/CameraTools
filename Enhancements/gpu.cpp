@@ -170,9 +170,13 @@ namespace enhancements
         float cloud_mid_type;
         float cloud_layers;         // 1 the main layer alone, 2 with the middle one
         float flare_clouds;         // 1 while this frame's volume clouds are in their history
-        float cloud_layers_pad[2];
+        uint32_t water_stamp;       // this frame's number for water_ps.hlsl's marks, never 0
+        float cloud_layers_pad;
+        float accum_chromatic[2];
+        float accum_swirl;
+        float accum_pad;
     };
-    static_assert(sizeof(Constants) == 1008 && offsetof(Constants, cloud_mid_coverage) == 960 && offsetof(Constants, water_clarity) == 864 && offsetof(Constants, sky_aerial) == 848 && offsetof(Constants, sky_vegetation) == 852 && offsetof(Constants, sky_toward_sun) == 736 && offsetof(Constants, sky_cloud_illuminance) == 844 && offsetof(Constants, cloud_prev_world_to_view) == 576 && offsetof(Constants, cloud_phase) == 704
+    static_assert(sizeof(Constants) == 1024 && offsetof(Constants, accum_chromatic) == 1008 && offsetof(Constants, cloud_mid_coverage) == 960 && offsetof(Constants, water_clarity) == 864 && offsetof(Constants, sky_aerial) == 848 && offsetof(Constants, sky_vegetation) == 852 && offsetof(Constants, sky_toward_sun) == 736 && offsetof(Constants, sky_cloud_illuminance) == 844 && offsetof(Constants, cloud_prev_world_to_view) == 576 && offsetof(Constants, cloud_phase) == 704
         && sizeof(Constants) % 16 == 0 && offsetof(Constants, cloud_coverage) == 496 && offsetof(Constants, cloud_map_center) == 528
         && offsetof(Constants, cloud_toward_sun) == 560 && offsetof(Constants, tone_shadows) == 480 && offsetof(Constants, accum_gain) == 488 && offsetof(Constants, flare_sun_uv) == 456 && offsetof(Constants, wetness) == 408 && offsetof(Constants, shafts_anisotropy) == 432 && offsetof(Constants, label) == 272 && offsetof(Constants, sun_color) == 304
         && offsetof(Constants, sky_color) == 320 && offsetof(Constants, bloom_strength) == 352 && offsetof(Constants, sun_cascades) == 368
@@ -3166,6 +3170,51 @@ namespace enhancements
         water_frame_ = frame;
     }
 
+    bool Gpu::save_keep(ID3D11Resource *back_buffer, const std::array<float, 4> &rect)
+    {
+        kept_ = false;
+        ComPtr<ID3D11Texture2D> texture;
+        if (!(rect[2] > rect[0]) || !(rect[3] > rect[1]) || !back_buffer || FAILED(back_buffer->QueryInterface(IID_PPV_ARGS(&texture))))
+            return false;
+        D3D11_TEXTURE2D_DESC d;
+        texture->GetDesc(&d);
+        const auto at = [](float share, UINT size) { return std::clamp<int32_t>(int32_t(std::lround(share * float(size))), 0, int32_t(size)); };
+        const int32_t x0 = at(rect[0], d.Width), y0 = at(rect[1], d.Height), x1 = at(rect[2], d.Width), y1 = at(rect[3], d.Height);
+        if (d.SampleDesc.Count != 1 || x1 <= x0 || y1 <= y0)
+            return false;
+        const UINT width = UINT(x1 - x0), height = UINT(y1 - y0);
+        if (!keep_ || keep_desc_.Width != width || keep_desc_.Height != height || keep_desc_.Format != d.Format)
+        {
+            D3D11_TEXTURE2D_DESC k = {};
+            k.Width = width;
+            k.Height = height;
+            k.MipLevels = 1;
+            k.ArraySize = 1;
+            k.Format = d.Format;
+            k.SampleDesc.Count = 1;
+            k.Usage = D3D11_USAGE_DEFAULT;
+            keep_.Reset();
+            if (FAILED(device_->CreateTexture2D(&k, nullptr, &keep_)))
+                return false;
+            keep_desc_ = k;
+        }
+        const D3D11_BOX box = { UINT(x0), UINT(y0), 0, UINT(x1), UINT(y1), 1 };
+        context_->CopySubresourceRegion(keep_.Get(), 0, 0, 0, 0, back_buffer, 0, &box);
+        keep_x_ = UINT(x0);
+        keep_y_ = UINT(y0);
+        kept_ = true;
+        return true;
+    }
+
+    void Gpu::restore_keep(ID3D11Resource *back_buffer)
+    {
+        if (kept_ && back_buffer)
+            context_->CopySubresourceRegion(back_buffer, 0, keep_x_, keep_y_, 0, keep_.Get(), 0, nullptr);
+        kept_ = false;
+    }
+
+    constexpr UINT kWaterMarksSlot = 7;  // u7 in water_ps.hlsl
+
     bool Gpu::draw_water(const GameDraw &w, const FrameMap &map, const SkyDraw &sky, const PhysicalWaterSettings &water, const Camera &camera,
         bool flip, uint64_t frame, float seconds, float wind_radians)
     {
@@ -3182,6 +3231,9 @@ namespace enhancements
         k.water_size = water.size;
         k.water_time = seconds;
         k.water_wind = wind_radians;
+        k.water_stamp = static_cast<uint32_t>(frame % 255) + 1;
+        if (!water_marks_.sync(device_.Get(), map.render, DXGI_FORMAT_R32_UINT, false, true))
+            return false;
         upload(k);
 
         ID3D11ShaderResourceView *game_depth = nullptr;
@@ -3196,7 +3248,13 @@ namespace enhancements
         ours[19] = sky_view_[2].srv();
         ours[20] = sky_view_[3].srv();
         ours[21] = sky_view_[4].srv();
+        // The game draws some water in overlapping meshes, and the change added twice drew a straight, deeper blue strip
+        // where two met (2026-11-24, Inazuma's harbor): the marks let each surface's water into a pixel once a frame. The
+        // UAV takes the last slot, after any render target the game's water draw binds.
+        ID3D11UnorderedAccessView *marks = water_marks_.uav(), *none = nullptr;
+        context_->OMSetRenderTargetsAndUnorderedAccessViews(D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, nullptr, nullptr, kWaterMarksSlot, 1, &marks, nullptr);
         draw_in_place(w, water_ps_.Get(), ours, water_blend_.Get());
+        context_->OMSetRenderTargetsAndUnorderedAccessViews(D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, nullptr, nullptr, kWaterMarksSlot, 1, &none, nullptr);
         if (game_depth)
             game_depth->Release();
         return true;
@@ -3585,6 +3643,9 @@ namespace enhancements
         constants.cat_eye = settings.cat_eye;
         constants.cat_eye_falloff = settings.cat_eye_falloff;
         constants.accum_gain = settings.gain;
+        constants.accum_chromatic[0] = settings.chromatic[0];
+        constants.accum_chromatic[1] = settings.chromatic[1];
+        constants.accum_swirl = settings.swirl;
         upload(constants);
 
         ID3D11DeviceContext1 *c = context_.Get();

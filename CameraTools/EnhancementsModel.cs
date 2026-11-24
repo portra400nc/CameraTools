@@ -163,7 +163,11 @@ namespace CameraTools
     // the ReShade effects that read the depth buffer, so RTGI and the like light the sharp frame and the shot has the blur;
     // the iris that Eyes focuses on, null while the focus point stands in for it; and the game's speed, which the clouds'
     // wind follows, so they stand still while the game is paused.
-    internal readonly record struct LensView(bool FreeCamera, float Aspect, int Miniature, ShotStage Shot, EyeSight? Eye = null, float GameSpeed = 1f);
+    // While a lens-sampled screenshot runs, its camera moves make the blur: while its samples are added, each is blurred
+    // only by the gap fill's share of the lens's CoC (LensFill) at the locked focus (LensFocus), so the copies of a point
+    // the samples leave merge; then the add-on's depth of field stays off over the average.
+    internal readonly record struct LensView(bool FreeCamera, float Aspect, int Miniature, ShotStage Shot, EyeSight? Eye = null, float GameSpeed = 1f,
+        bool LensSampled = false, float LensFill = 0f, float LensFocus = 0f);
 
     // One of Clouds' Types: its row's name, the shape rows it sets, and the stretch, volume cloud type and pattern it gives
     // the add-on, which have no rows, with Painted the Azurite pattern it falls back to (ProbePaintedClouds). Custom keeps
@@ -186,6 +190,10 @@ namespace CameraTools
         private static readonly string[] Shapes = { "Round", "5 blades", "6 blades", "7 blades", "8 blades", "9 blades" };
         // Aperture shape's options as blades: 0 is round.
         private const uint FewestBlades = 5;
+
+        // The add-on's achromat: red's and blue's focal lengths are this share longer than green's at chromatic 1
+        // (shaders/dof.hlsli, kDofChromaticRed and kDofChromaticBlue).
+        public const float ChromaticRed = 0.0005f, ChromaticBlue = 0.0012f;
         // Light shafts' Quality: Low, Medium and High as samples along each ray.
         private static readonly uint[] ShaftSteps = { 24, 48, 96 };
         // Clouds' Types, by index (Last type's value). The volume types draw the add-on's clouds, Disney's cloud or our
@@ -611,10 +619,18 @@ namespace CameraTools
         // 1, the add-on's from 0 at the top left. Eyes autofocuses at the iris's point, from the distance reckoned to it.
         // Focus speed is the seconds the autofocus, and the focus on an eye, take to cover 99% of the way; a manual distance
         // jumps. Max blur is the largest disc's radius in hundredths of the picture's height.
+        // The depth of field's aperture rows as a lens-sampled screenshot's aperture.
+        public static Aperture LensAperture(EnhancementValues values, float edgeSoftness)
+        {
+            int shape = (int)values[Enhancement.BokehShape];
+            return new Aperture(shape == 0 ? 0 : (int)FewestBlades + shape - 1, values[Enhancement.BladeRoundness], values[Enhancement.BladeRotation],
+                values[Enhancement.AnamorphicRatio], edgeSoftness);
+        }
+
         public static EnhancementsDepthOfField DepthOfField(EnhancementValues values, LensView lens)
         {
             var dof = EnhancementsSettings.Defaults.DepthOfField;
-            dof.Enabled = values.On(Enhancement.DepthOfField) && lens.FreeCamera ? 1u : 0u;
+            dof.Enabled = values.On(Enhancement.DepthOfField) && lens.FreeCamera && (!lens.LensSampled || lens.LensFill > 0f) ? 1u : 0u;
             dof.FNumber = Stops[(int)values[Enhancement.DepthOfFieldAperture]];
             dof.SensorHeightMm = Lens.SensorHeight(lens.Aspect) * Math.Max(lens.Miniature, 1);
             int mode = (int)values[Enhancement.DepthOfFieldFocusMode];
@@ -641,6 +657,25 @@ namespace CameraTools
             dof.Samples = lens.Shot != ShotStage.None ? ShotSamples : LiveSamples;
             // Live play and the countdown blur in the scene, so the HUD, the panel and the countdown's toast stay sharp.
             dof.Place = lens.Shot == ShotStage.Capture ? EnhancementsDofPlace.Display : EnhancementsDofPlace.Scene;
+            if (lens.LensSampled && lens.LensFill > 0f)
+            {
+                // The gap fill: the lens's CoC times the fill is the CoC at the f-number over the fill. In the scene, so each
+                // sample is blurred before the add-on adds it, as a plain disc of the aperture's shape: the lens character
+                // comes from the samples.
+                dof.FNumber /= lens.LensFill;
+                dof.FocusDistance = lens.LensFocus;
+                dof.FocusSeconds = 0f;
+                dof.EyeDistance = 0f;
+                dof.Place = EnhancementsDofPlace.Scene;
+                dof.SphericalAberration = 0f;
+                dof.Chromatic = 0f;
+                dof.CatEye = 0f;
+                dof.Swirl = 0f;
+                dof.Scatter = 0u;
+                dof.HighlightGain = 0f;
+                dof.BokehContrast = 0f;
+                dof.Samples = LiveSamples;
+            }
             return dof;
         }
 

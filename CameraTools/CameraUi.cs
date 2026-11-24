@@ -111,6 +111,24 @@ namespace CameraTools
 
         public static void ClearToast() => toastUntil = 0f;
 
+        // The toast's pill on screen, as shares of the screen from its top left with a canvas unit to spare for its ring, while
+        // it shows: from its layout, in the canvas's units, as Unity's world corners of the canvas's rectangles read zero
+        // during a shot. Ten units to spare left a band of sharp scene around it.
+        public static (float Left, float Top, float Right, float Bottom)? ToastScreenRect
+        {
+            get
+            {
+                if (live == null || !live.Toast.Visible || live.Canvas == null || live.ToastWidth == null)
+                    return null;
+                float canvasWidth = live.Canvas.rect.width, canvasHeight = live.Canvas.rect.height;
+                if (canvasWidth <= 0f || canvasHeight <= 0f)
+                    return null;
+                const float spare = 1f;
+                float half = live.ToastWidth.preferredWidth / 2f + Style.ToastPadding + spare, height = live.ToastRow.sizeDelta.y;
+                return (0.5f - half / canvasWidth, (Style.ToastY - spare) / canvasHeight, 0.5f + half / canvasWidth, (Style.ToastY + height + spare) / canvasHeight);
+            }
+        }
+
         // Whether anything of CameraTools' is on screen, a part that is still fading out included.
         public static bool OnScreen => live != null
             ? live.Hud.Visible || live.Guide.Visible || live.Focus.Visible || live.PlayBar.Visible || live.Panel.Visible || live.Toast.Visible
