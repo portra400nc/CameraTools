@@ -7,7 +7,7 @@
 
 #include <stdint.h>
 
-#define ENHANCEMENTS_VERSION 55
+#define ENHANCEMENTS_VERSION 57
 
 // The native tests compile this header on macOS, where there is nothing to export.
 #ifdef _WIN32
@@ -772,6 +772,10 @@ typedef struct EnhancementsShot
                                 // where it still shows the same surfaces instead of starting them again; reflections, which
                                 // depend on the view, stay off, and characters, which move once the game runs, cast nothing.
                                 // 0, and a caller without it, start again. Version 45 added it.
+    uint32_t anchor;            // 1 with live: the samples the shot has when it rises become the anchor, and every move after
+                                // takes its samples from the anchor's view, not the last one, so a lens-sampled shot's views
+                                // reuse the lighting converged at the aperture's center without resampling it each move;
+                                // reflections and characters' shadows stay as they were and carry over too. Version 56 added it.
 } EnhancementsShot;
 
 // A light a traced shot traces: one of CameraTools' own, which the caller switches off in the game while the shot traces. The
@@ -977,6 +981,10 @@ typedef struct EnhancementsStatus
                                 // the three dng fields, the first in the status's 4 bytes of padding, which makes it 168 bytes
     uint32_t dng_state;         // ENHANCEMENTS_DNG_* of that DNG
     uint32_t dng_failure;       // ENHANCEMENTS_DNG_FAILED_* while dng_state is FAILED, else 0
+    uint32_t trace_lens_index;  // the camera's lens sample index on the last frame the trace pass wrote from its samples, every
+                                // pixel with one, else 0xffffffff: after an anchored shot's move, the frame of that move once
+                                // the pixels the anchor did not see are traced. Version 57 added it.
+    uint32_t reserved_172;
 } EnhancementsStatus;
 
 ENHANCEMENTS_EXPORT uint32_t EnhancementsVersion(void);

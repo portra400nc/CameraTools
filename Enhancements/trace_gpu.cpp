@@ -14,7 +14,9 @@ namespace enhancements
         constexpr UINT kGroupsPerTile = (kTileSize / 8) * (kTileSize / 8);
         // The counters buffer's uints: the trace kernel's, then the gather kernel's, padded.
         constexpr UINT kCounterSlots = 32;
-        static_assert(kAllCounters <= kCounterSlots);
+        // The last slot of the counters' copy holds an anchored move's count of unseen pixels.
+        constexpr UINT kHoleCountSlot = kCounterSlots - 1;
+        static_assert(kAllCounters <= kHoleCountSlot);
 
         HRESULT raw_buffer(ID3D11Device *device, UINT bytes, const void *data, ComPtr<ID3D11Buffer> &buffer, ComPtr<ID3D11ShaderResourceView> &srv)
         {
@@ -33,6 +35,34 @@ namespace enhancements
             view.BufferEx.NumElements = bytes / 4;
             view.BufferEx.Flags = D3D11_BUFFEREX_SRV_FLAG_RAW;
             return device->CreateShaderResourceView(buffer.Get(), &view, srv.ReleaseAndGetAddressOf());
+        }
+
+        // A buffer of uints the GPU writes through a typed view, with misc flags, and a raw shader resource view when srv is
+        // given. vkd3d's compiler has no atomics on raw buffers.
+        HRESULT raw_rw_buffer(ID3D11Device *device, UINT bytes, UINT misc, ComPtr<ID3D11Buffer> &buffer, ComPtr<ID3D11UnorderedAccessView> &uav,
+            ComPtr<ID3D11ShaderResourceView> *srv)
+        {
+            D3D11_BUFFER_DESC desc = {};
+            desc.ByteWidth = bytes;
+            desc.Usage = D3D11_USAGE_DEFAULT;
+            desc.BindFlags = D3D11_BIND_UNORDERED_ACCESS | (srv ? D3D11_BIND_SHADER_RESOURCE : 0u);
+            desc.MiscFlags = misc | (srv ? D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS : 0u);
+            HRESULT hr = device->CreateBuffer(&desc, nullptr, buffer.ReleaseAndGetAddressOf());
+            if (FAILED(hr))
+                return hr;
+            D3D11_UNORDERED_ACCESS_VIEW_DESC access = {};
+            access.Format = DXGI_FORMAT_R32_UINT;
+            access.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+            access.Buffer.NumElements = bytes / 4;
+            hr = device->CreateUnorderedAccessView(buffer.Get(), &access, uav.ReleaseAndGetAddressOf());
+            if (FAILED(hr) || !srv)
+                return hr;
+            D3D11_SHADER_RESOURCE_VIEW_DESC view = {};
+            view.Format = DXGI_FORMAT_R32_TYPELESS;
+            view.ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX;
+            view.BufferEx.NumElements = bytes / 4;
+            view.BufferEx.Flags = D3D11_BUFFEREX_SRV_FLAG_RAW;
+            return device->CreateShaderResourceView(buffer.Get(), &view, srv->ReleaseAndGetAddressOf());
         }
 
         HRESULT structured_buffer(ID3D11Device *device, UINT stride, UINT count, ComPtr<ID3D11Buffer> &buffer, ComPtr<ID3D11UnorderedAccessView> &uav,
@@ -186,9 +216,29 @@ namespace enhancements
         old_lights_srv_.Reset();
         kept_depth_srv_.Reset();
         kept_depth_.Reset();
+        hole_debug_uav_.Reset();
+        hole_debug_.Reset();
+        hole_debug_read_.Reset();
+        last_history_srv_.Reset();
+        last_hit_srv_.Reset();
+        last_sky_srv_.Reset();
+        last_lights_srv_.Reset();
+        last_reflect_srv_.Reset();
+        last_history_uav_.Reset();
+        last_hit_uav_.Reset();
+        last_sky_uav_.Reset();
+        last_lights_uav_.Reset();
+        last_reflect_uav_.Reset();
+        last_history_.Reset();
+        last_hit_.Reset();
+        last_sky_.Reset();
+        last_lights_.Reset();
+        last_reflect_.Reset();
     }
 
-    bool TraceGpu::keep_depth(ID3D11ShaderResourceView *depth)
+    bool TraceGpu::keep_depth(ID3D11ShaderResourceView *depth) { return copy_depth(depth, kept_depth_, kept_depth_srv_); }
+
+    bool TraceGpu::copy_depth(ID3D11ShaderResourceView *depth, ComPtr<ID3D11Texture2D> &to, ComPtr<ID3D11ShaderResourceView> &to_srv)
     {
         if (!depth)
             return false;
@@ -200,30 +250,29 @@ namespace enhancements
         D3D11_TEXTURE2D_DESC desc;
         texture->GetDesc(&desc);
         D3D11_TEXTURE2D_DESC kept {};
-        if (kept_depth_)
-            kept_depth_->GetDesc(&kept);
-        if (!kept_depth_ || kept.Width != desc.Width || kept.Height != desc.Height || kept.Format != desc.Format)
+        if (to)
+            to->GetDesc(&kept);
+        if (!to || kept.Width != desc.Width || kept.Height != desc.Height || kept.Format != desc.Format)
         {
             D3D11_SHADER_RESOURCE_VIEW_DESC view;
             depth->GetDesc(&view);
-            kept_depth_srv_.Reset();
-            if (FAILED(device_->CreateTexture2D(&desc, nullptr, kept_depth_.ReleaseAndGetAddressOf()))
-                || FAILED(device_->CreateShaderResourceView(kept_depth_.Get(), &view, kept_depth_srv_.ReleaseAndGetAddressOf())))
+            to_srv.Reset();
+            if (FAILED(device_->CreateTexture2D(&desc, nullptr, to.ReleaseAndGetAddressOf()))
+                || FAILED(device_->CreateShaderResourceView(to.Get(), &view, to_srv.ReleaseAndGetAddressOf())))
             {
-                kept_depth_.Reset();
-                kept_depth_srv_.Reset();
+                to.Reset();
+                to_srv.Reset();
                 return false;
             }
         }
-        context_->CopyResource(kept_depth_.Get(), texture.Get());
+        context_->CopyResource(to.Get(), texture.Get());
         return true;
     }
 
-    bool TraceGpu::reproject(const TraceFrame &frame, ID3D11ShaderResourceView *depth)
+    // An anchored live shot's anchor: copies of the samples it has now, which every later move takes its samples from, with
+    // the depth and camera they were traced with.
+    bool TraceGpu::anchor(ID3D11ShaderResourceView *depth)
     {
-        const std::optional<ReprojectConstants> constants = started_constants_ ? reproject_constants(*started_constants_, frame.constants) : std::nullopt;
-        if (!constants || !reproject_cs_)
-            return false;
         const UINT pixels = size_.width * size_.height;
         const auto copy = [&](const ComPtr<ID3D11Buffer> &from, ComPtr<ID3D11Buffer> &to, ComPtr<ID3D11UnorderedAccessView> &uav,
                               ComPtr<ID3D11ShaderResourceView> &srv) {
@@ -234,35 +283,117 @@ namespace enhancements
             context_->CopyResource(to.Get(), from.Get());
             return true;
         };
-        if (!copy(history_, old_history_, old_history_uav_, old_history_srv_) || !copy(gather_hit_, old_hit_, old_hit_uav_, old_hit_srv_)
-            || !copy(gather_sky_, old_sky_, old_sky_uav_, old_sky_srv_) || !copy(light_history_, old_lights_, old_lights_uav_, old_lights_srv_))
+        if (!started_constants_ || !copy(history_, old_history_, old_history_uav_, old_history_srv_) || !copy(gather_hit_, old_hit_, old_hit_uav_, old_hit_srv_)
+            || !copy(gather_sky_, old_sky_, old_sky_uav_, old_sky_srv_) || !copy(light_history_, old_lights_, old_lights_uav_, old_lights_srv_)
+            || !copy(reflect_sum_, old_reflect_, old_reflect_uav_, old_reflect_srv_) || !copy_depth(depth, anchor_depth_, anchor_depth_srv_))
+            return false;
+        if (FAILED(raw_rw_buffer(device_.Get(), (pixels + 1) * 4, 0, hole_list_, hole_list_uav_, &hole_list_srv_))
+            || FAILED(raw_rw_buffer(device_.Get(), 12, D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS, hole_args_, hole_args_uav_, nullptr)))
+            return false;
+        anchor_constants_ = started_constants_;
+        anchor_moves_ = 0;
+        return true;
+    }
+
+    bool TraceGpu::reproject(const TraceFrame &frame, ID3D11ShaderResourceView *depth)
+    {
+        // Anchored, the samples come from the anchor's view, whose copies stay as they are; else from the last view's.
+        const std::optional<TraceConstants> &from = anchored_ ? anchor_constants_ : started_constants_;
+        std::optional<ReprojectConstants> constants = from ? reproject_constants(*from, frame.constants) : std::nullopt;
+        if (!constants || !reproject_cs_)
+            return false;
+        // Anchored, the view before this move is the last one started: its samples fill what the anchor did not see. Against
+        // tracing those pixels afresh in every view this took a 4K shot's 256 lens samples from 492 s to 336 s, with the
+        // same picture within 0.08 levels.
+        const bool fill = anchored_;
+        if (fill)
+        {
+            const std::optional<ReprojectConstants> last = started_constants_ ? reproject_constants(*started_constants_, frame.constants) : std::nullopt;
+            if (!last)
+                return false;
+            std::memcpy(constants->last_rows, last->from_rows, sizeof constants->last_rows);
+            std::memcpy(constants->last_clip, last->from_clip, sizeof constants->last_clip);
+        }
+        const UINT pixels = size_.width * size_.height;
+        const auto copy = [&](const ComPtr<ID3D11Buffer> &from, ComPtr<ID3D11Buffer> &to, ComPtr<ID3D11UnorderedAccessView> &uav,
+                              ComPtr<ID3D11ShaderResourceView> &srv) {
+            if (!from)
+                return true;
+            if (!to && FAILED(structured_buffer(device_.Get(), 16, pixels, to, uav, &srv)))
+                return false;
+            context_->CopyResource(to.Get(), from.Get());
+            return true;
+        };
+        if (!anchored_ && (!copy(history_, old_history_, old_history_uav_, old_history_srv_) || !copy(gather_hit_, old_hit_, old_hit_uav_, old_hit_srv_)
+            || !copy(gather_sky_, old_sky_, old_sky_uav_, old_sky_srv_) || !copy(light_history_, old_lights_, old_lights_uav_, old_lights_srv_)))
         {
             fail("a live shot's move could not copy the samples");
             return false;
         }
+        if (fill && (!copy(history_, last_history_, last_history_uav_, last_history_srv_) || !copy(gather_hit_, last_hit_, last_hit_uav_, last_hit_srv_)
+            || !copy(gather_sky_, last_sky_, last_sky_uav_, last_sky_srv_) || !copy(light_history_, last_lights_, last_lights_uav_, last_lights_srv_)
+            || !copy(reflect_sum_, last_reflect_, last_reflect_uav_, last_reflect_srv_)))
+        {
+            fail("an anchored move could not copy the view before it");
+            return false;
+        }
         ID3D11DeviceContext1 *c = context_.Get();
+        // An anchored move lists the pixels its anchor did not see, for its pass to trace alone.
+        if (anchored_)
+        {
+            const UINT none = 0;
+            const D3D11_BOX count = { 0, 0, 0, 4, 1, 1 };
+            c->UpdateSubresource(hole_list_.Get(), 0, &count, &none, 0, 0);
+            const UINT args[3] = { kGroupsPerTile, 0, 1 };
+            c->UpdateSubresource(hole_args_.Get(), 0, nullptr, args, 0, 0);
+        }
+        if (anchored_)
+            anchor_moves_++;
+        const bool dump = anchored_ && dump_holes_ && (anchor_moves_ == 1 || anchor_moves_ == 128 || anchor_moves_ == 255)
+            && (hole_debug_ || SUCCEEDED(raw_rw_buffer(device_.Get(), size_.width * size_.height * 4, 0, hole_debug_, hole_debug_uav_, nullptr)))
+            && (hole_debug_read_ || SUCCEEDED(staging_buffer(device_.Get(), 4, size_.width * size_.height, hole_debug_read_)));
+        ReprojectConstants sent = *constants;
+        sent.render[3] = (anchored_ ? 1u : 0u) | (dump ? 2u : 0u);
         D3D11_MAPPED_SUBRESOURCE mapped;
         if (FAILED(c->Map(reproject_constants_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
             return false;
-        std::memcpy(mapped.pData, &*constants, sizeof *constants);
+        std::memcpy(mapped.pData, &sent, sizeof sent);
         c->Unmap(reproject_constants_.Get(), 0);
         ID3D11Buffer *const buffers[] = { reproject_constants_.Get() };
+        // Reflections depend on the view: an unanchored move clears them, as the kernel writes 0 where it reads no copy; an
+        // anchored one carries the anchor's, its moves being a lens's few centimeters.
         ID3D11ShaderResourceView *const srvs[] = { old_history_srv_.Get(), gather_hit_ ? old_hit_srv_.Get() : nullptr, gather_sky_ ? old_sky_srv_.Get() : nullptr,
-            light_history_ ? old_lights_srv_.Get() : nullptr, kept_depth_srv_.Get(), depth };
-        ID3D11UnorderedAccessView *const uavs[] = { history_uav_.Get(), gather_hit_uav_.Get(), gather_sky_uav_.Get(), light_history_uav_.Get() };
+            light_history_ ? old_lights_srv_.Get() : nullptr, anchored_ ? anchor_depth_srv_.Get() : kept_depth_srv_.Get(), depth,
+            anchored_ && reflect_sum_ ? old_reflect_srv_.Get() : nullptr, fill ? last_history_srv_.Get() : nullptr,
+            fill && gather_hit_ ? last_hit_srv_.Get() : nullptr, fill && gather_sky_ ? last_sky_srv_.Get() : nullptr,
+            fill && light_history_ ? last_lights_srv_.Get() : nullptr, fill && reflect_sum_ ? last_reflect_srv_.Get() : nullptr,
+            fill ? kept_depth_srv_.Get() : nullptr };
+        ID3D11UnorderedAccessView *const uavs[] = { history_uav_.Get(), gather_hit_uav_.Get(), gather_sky_uav_.Get(), light_history_uav_.Get(),
+            reflect_sum_ ? reflect_sum_uav_.Get() : nullptr, anchored_ ? hole_list_uav_.Get() : nullptr, anchored_ ? hole_args_uav_.Get() : nullptr,
+            dump ? hole_debug_uav_.Get() : nullptr };
         c->CSSetShader(reproject_cs_.Get(), nullptr, 0);
         c->CSSetConstantBuffers(0, 1, buffers);
         c->CSSetShaderResources(0, static_cast<UINT>(std::size(srvs)), srvs);
         c->CSSetUnorderedAccessViews(0, static_cast<UINT>(std::size(uavs)), uavs, nullptr);
         c->Dispatch((size_.width + 7) / 8, (size_.height + 7) / 8, 1);
-        ID3D11ShaderResourceView *const no_srvs[6] = {};
-        ID3D11UnorderedAccessView *const no_uavs[4] = {};
-        c->CSSetShaderResources(0, 6, no_srvs);
-        c->CSSetUnorderedAccessViews(0, 4, no_uavs, nullptr);
-        if (reflect_sum_)
+        ID3D11ShaderResourceView *const no_srvs[std::size(srvs)] = {};
+        ID3D11UnorderedAccessView *const no_uavs[std::size(uavs)] = {};
+        c->CSSetShaderResources(0, static_cast<UINT>(std::size(no_srvs)), no_srvs);
+        c->CSSetUnorderedAccessViews(0, static_cast<UINT>(std::size(no_uavs)), no_uavs, nullptr);
+        if (dump)
         {
-            const UINT zero[4] = {};
-            c->ClearUnorderedAccessViewUint(reflect_sum_uav_.Get(), zero);
+            // A debug dump stalls for its copy: "HOLES1", then width, height, flip and the move as uint32, then the pixels.
+            c->CopyResource(hole_debug_read_.Get(), hole_debug_.Get());
+            D3D11_MAPPED_SUBRESOURCE read;
+            if (SUCCEEDED(c->Map(hole_debug_read_.Get(), 0, D3D11_MAP_READ, 0, &read)))
+            {
+                const uint32_t header[4] = { size_.width, size_.height, sent.render[2], anchor_moves_ };
+                std::string bytes("HOLES1\0\0", 8);
+                bytes.append(reinterpret_cast<const char *>(header), sizeof header);
+                bytes.append(static_cast<const char *>(read.pData), size_t(size_.width) * size_.height * 4);
+                c->Unmap(hole_debug_read_.Get(), 0);
+                dumps_.emplace_back("holes-move-" + std::to_string(anchor_moves_) + ".bin", std::move(bytes));
+            }
         }
         return true;
     }
@@ -480,14 +611,28 @@ namespace enhancements
         }
         f.target = trace_target(settings, gather_settings, f.gathering);
         const uint32_t tiles = static_cast<uint32_t>(((key.render.width + kTileSize - 1) / kTileSize) * ((key.render.height + kTileSize - 1) / kTileSize));
-        f.restart = !key_ ? TraceRestart::scene : trace_restart(*key_, key);
+        // An anchored shot's lens samples keep the anchor's light: the world is held, but a layered sky's clouds drift on and
+        // move the sky map, and the sun and sky colors with it, and starting the samples again lost the anchor, after which
+        // every move started them again too. So it compares its moves against the anchor's sky, sun and light.
+        TraceKey compared = key;
+        if (settings.reproject && settings.anchor && anchored_ && key_)
+        {
+            compared.sky = key_->sky;
+            compared.light = key_->light;
+            compared.toward_sun = key_->toward_sun;
+        }
+        f.restart = !key_ ? TraceRestart::scene : trace_restart(*key_, compared);
         if (f.restart == TraceRestart::none && schedule_.tiles != tiles)
             f.restart = TraceRestart::render;
         f.live = settings.reproject;
+        f.anchor = settings.reproject && settings.anchor;
         // A live shot carries its samples over a camera move, where the history and the depth they were traced over are
         // this size's; reflections, which depend on the view, are off in a live shot.
-        f.reproject = f.restart == TraceRestart::camera && settings.reproject && started_constants_ && history_ && kept_depth_srv_ && size_ == key.render
-            && !f.reflecting;
+        // An anchored shot's moves take the anchor's depth; an unanchored live shot's, the depth it kept at its last start or
+        // move, which a shot that converged before it went live never kept.
+        const bool anchored = f.anchor && anchored_;
+        f.reproject = f.restart == TraceRestart::camera && settings.reproject && started_constants_ && history_ && size_ == key.render
+            && (anchored ? anchor_depth_srv_ != nullptr : kept_depth_srv_ != nullptr) && (!f.reflecting || anchored);
         f.reset = f.restart != TraceRestart::none && !f.reproject;
         if (f.reset)
         {
@@ -501,7 +646,10 @@ namespace enhancements
         if (f.reproject)
         {
             f.schedule.tiles = tiles;
-            f.schedule.visits = std::min<uint64_t>(f.schedule.visits, tiles);
+            // An anchored shot's move carries the anchor's samples, but the view sees some of the scene the anchor did not:
+            // those pixels are traced over a whole pass before the frame counts as traced, so a lens sample shows their own
+            // light, and the views' average takes their noise out.
+            f.schedule.visits = f.anchor && anchored_ ? 0 : std::min<uint64_t>(f.schedule.visits, tiles);
         }
         // Else the samples go on with the camera, sun and light they started with.
         else if (started_constants_)
@@ -511,7 +659,16 @@ namespace enhancements
                 f.gather = held_gather(started_gather_, f.gather);
         }
         const uint32_t before = trace_passes(f.schedule);
-        f.dispatch = trace_next(f.schedule, f.target);
+        // An anchored shot's move traces its whole pass at once, whatever the budget: the pixels its anchor lacked, while
+        // the rest skip their rays, so the move's own frame is traced whole and the lens sample's view is added from it.
+        // Spread over the budget's frames, with the shot waiting on the status between, each view took seconds.
+        if (f.reproject && f.anchor && anchored_)
+        {
+            f.dispatch = TraceDispatch { 0, tiles };
+            f.schedule.visits = tiles;
+        }
+        else
+            f.dispatch = trace_next(f.schedule, f.target);
         f.traced = trace_passes(f.schedule) >= 1;
         f.trace_kernel = !f.gathering || trace_kernel_runs(before, settings.sun_samples);
         return f;
@@ -622,6 +779,7 @@ namespace enhancements
             key_ = frame.key;
             started_constants_ = frame.constants;
             started_gather_ = frame.gather;
+            anchored_ = false;
             if (frame.live && !keep_depth(depth))
                 return false;
         }
@@ -635,14 +793,30 @@ namespace enhancements
             started_constants_ = frame.constants;
             started_gather_ = frame.gather;
         }
+        // An anchored shot takes its anchor on its first frame with every pixel traced, before its camera first moves.
+        if (!frame.anchor)
+            anchored_ = false;
+        else if (!anchored_ && !frame.reset && !frame.reproject && trace_passes(schedule_) >= 1)
+        {
+            if (!anchor(depth))
+            {
+                fail("an anchored shot could not copy its anchor");
+                return false;
+            }
+            anchored_ = true;
+        }
         schedule_ = frame.schedule;
         gathering_ = frame.gathering;
         target_ = frame.target;
 
         // The constants with a dispatch's first tile, at b0 for the kernel and b1 for the apply draw.
+        const bool holes = frame.reproject && frame.anchor && anchored_ && hole_args_;
         const auto upload = [&](uint32_t first) {
             TraceConstants constants = frame.constants;
             constants.trace_tiles[0] = first;
+            // An anchored shot's views show each pixel's own samples, however few: the views' average takes out the
+            // noise that the blur of its neighbors would otherwise hide with their light.
+            constants.trace_tiles[2] = holes ? 2u : frame.anchor && anchored_ ? 1u : 0u;
             constants.trace_tiles[1] = tile_count_;
             D3D11_MAPPED_SUBRESOURCE mapped;
             const HRESULT result = c->Map(constants_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped);
@@ -719,7 +893,9 @@ namespace enhancements
         ID3D11Buffer *const buffers[] = { constants_.Get(), frame.gathering ? gather_constants_.Get() : nullptr,
             frame.gathering ? faces_constants_.Get() : nullptr, frame.gathering ? lights_constants_.Get() : nullptr,
             frame.reflecting ? reflect_constants_.Get() : nullptr };
-        ID3D11ShaderResourceView *const srvs[] = { node_srv_.Get(), triangle_srv_.Get(), normals, depth, stencil, tiles_srv_.Get(), alpha_srv_.Get(),
+        // An anchored move traces only the pixels its reprojection listed, in as many group rows as it counted.
+        ID3D11ShaderResourceView *const srvs[] = { node_srv_.Get(), triangle_srv_.Get(), normals, depth, stencil,
+            holes ? hole_list_srv_.Get() : tiles_srv_.Get(), alpha_srv_.Get(),
             frame.gathering ? sky_srv_.Get() : nullptr, frame.gathering ? faces_srv_.Get() : nullptr,
             frame.reflecting ? smoothness : nullptr, frame.reflecting ? material : nullptr };
         ID3D11UnorderedAccessView *const uavs[] = { history_uav_.Get(), counters_uav_.Get(), frame.gathering ? gather_hit_uav_.Get() : nullptr,
@@ -736,7 +912,30 @@ namespace enhancements
         c->Flush();
         c->Begin(flight.disjoint.Get());
         bool uploaded = true;
-        const std::vector<TraceDispatch> parts = trace_chunks(*frame.dispatch, tile_count_, schedule_.chunk);
+        const std::vector<TraceDispatch> parts = holes ? std::vector<TraceDispatch>() : trace_chunks(*frame.dispatch, tile_count_, schedule_.chunk);
+        if (holes && (uploaded = upload(0)))
+        {
+            c->End(flight.begin.Get());
+            if (frame.trace_kernel)
+            {
+                c->CSSetShader(cs_.Get(), nullptr, 0);
+                c->DispatchIndirect(hole_args_.Get(), 0);
+            }
+            c->End(flight.middle.Get());
+            if (frame.gathering)
+            {
+                c->CSSetShader(gather_cs_.Get(), nullptr, 0);
+                c->DispatchIndirect(hole_args_.Get(), 0);
+            }
+            if (frame.reflecting)
+            {
+                c->CSSetShader(reflect_cs_.Get(), nullptr, 0);
+                for (uint32_t ray = 0; ray < static_cast<uint32_t>(frame.reflect.params[3]); ray++)
+                    c->DispatchIndirect(hole_args_.Get(), 0);
+            }
+            c->End(flight.end.Get());
+            c->Flush();
+        }
         for (size_t i = 0; i < parts.size(); i++)
         {
             uploaded = upload(parts[i].first);
@@ -776,11 +975,17 @@ namespace enhancements
         if (!uploaded)
             return false;
         c->CopyResource(flight.counters.Get(), counters_.Get());
+        if (holes)
+        {
+            const D3D11_BOX count = { 0, 0, 0, 4, 1, 1 };
+            c->CopySubresourceRegion(flight.counters.Get(), 0, kHoleCountSlot * 4, 0, 0, hole_list_.Get(), 0, &count);
+        }
         dispatched_ = true;
         pace_.tiles += frame.dispatch->count;
         flight.pending = true;
         flight.tiles = frame.dispatch->count;
         flight.measured = parts.empty() ? 0 : parts[0].count;
+        flight.holes = holes;
         flight.passes_before = trace_passes(TraceSchedule { schedule_.tiles, schedule_.visits - frame.dispatch->count, schedule_.batch });
         flight.passes_after = trace_passes(schedule_);
         flight.epoch = epoch_;
@@ -803,6 +1008,8 @@ namespace enhancements
     TraceGpu::Poll TraceGpu::poll(const TraceSettings &settings)
     {
         Poll out;
+        out.files = std::move(dumps_);
+        dumps_.clear();
         // This present's frame: its wall time goes to the frames that traced or to the others.
         const auto now = std::chrono::steady_clock::now();
         if (polled_)
@@ -810,6 +1017,11 @@ namespace enhancements
             const double frame_ms = std::chrono::duration<double, std::milli>(now - polled_at_).count();
             (dispatched_ ? pace_.traced_ms : pace_.idle_ms) += frame_ms;
             (dispatched_ ? pace_.traced : pace_.idle)++;
+            if (anchored_)
+            {
+                holes_.frames++;
+                holes_.frame_ms += frame_ms;
+            }
             // Once every pixel has its samples the frame costs the game's work and the trace's draws alone.
             if (state_ == TraceState::ready && !dispatched_ && target_ != 0 && passes() >= target_ && !settled_logged_)
             {
@@ -856,7 +1068,7 @@ namespace enhancements
             }
             std::memcpy(counts, mapped.pData, sizeof counts);
             context_->Unmap(f.counters.Get(), 0);
-            const double ms = disjoint.Disjoint || disjoint.Frequency == 0 || end < begin ? -1 : double(end - begin) * 1000.0 / double(disjoint.Frequency);
+            const double ms = f.holes || disjoint.Disjoint || disjoint.Frequency == 0 || end < begin ? -1 : double(end - begin) * 1000.0 / double(disjoint.Frequency);
             if (ms > 0)
             {
                 schedule_.batch = next_batch(f.tiles, f.measured, ms, settings.budget_ms, tile_count_);
@@ -864,6 +1076,24 @@ namespace enhancements
             }
             if (f.epoch != epoch_ || state_ != TraceState::ready)
                 continue;
+            if (f.holes && !disjoint.Disjoint && disjoint.Frequency != 0 && middle >= begin && end >= middle)
+            {
+                holes_.moves++;
+                holes_.pixels += counts[kHoleCountSlot];
+                holes_.trace_ms += double(middle - begin) * 1000.0 / double(disjoint.Frequency);
+                holes_.rest_ms += double(end - middle) * 1000.0 / double(disjoint.Frequency);
+                if (holes_.moves == kHoleMoves)
+                {
+                    const double n = holes_.moves, pixels = double(holes_.pixels) / n;
+                    char line[400];
+                    std::snprintf(line, sizeof line, "anchored moves: the last %u traced %.0f unseen pixels each, %.2f%% of the view, in %.1f ms of the "
+                        "GPU on the trace and %.1f ms on the gather and reflections; the %u frames while anchored took %.0f ms each.", holes_.moves, pixels,
+                        100.0 * pixels / (double(size_.width) * size_.height), holes_.trace_ms / n, holes_.rest_ms / n, holes_.frames,
+                        holes_.frames != 0 ? holes_.frame_ms / holes_.frames : 0.0);
+                    out.log.push_back(line);
+                    holes_ = {};
+                }
+            }
             if (ms > 0 && middle >= begin && end >= middle)
             {
                 pace_.measured_tiles += f.measured;

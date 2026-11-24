@@ -35,8 +35,9 @@ bool Fails(Action read)
 }
 
 // The binding: what enhancements.h's static_asserts say of version 19.
-Check("the binding's status is enhancements.h's 168 bytes, with the restarts at 132, their reason at 136, the shot at 140, the saved frames at 144, the focus at 148, the flare's visibility at 152 and the DNG's id, state and failure at 156, 160 and 164",
-    Marshal.SizeOf<EnhancementsStatus>() == 168 && Offset<EnhancementsStatus>(nameof(EnhancementsStatus.DngId)) == 156
+Check("the binding's status is enhancements.h's 176 bytes with the trace's lens index at 168, with the restarts at 132, their reason at 136, the shot at 140, the saved frames at 144, the focus at 148, the flare's visibility at 152 and the DNG's id, state and failure at 156, 160 and 164",
+    Marshal.SizeOf<EnhancementsStatus>() == 176 && Offset<EnhancementsStatus>(nameof(EnhancementsStatus.TraceLensIndex)) == 168
+    && Offset<EnhancementsStatus>(nameof(EnhancementsStatus.DngId)) == 156
     && Offset<EnhancementsStatus>(nameof(EnhancementsStatus.DngState)) == 160 && Offset<EnhancementsStatus>(nameof(EnhancementsStatus.DngFailure)) == 164
     && Offset<EnhancementsStatus>(nameof(EnhancementsStatus.FlareVisibility)) == 152 && Offset<EnhancementsStatus>(nameof(EnhancementsStatus.TraceTarget)) == 116
     && Offset<EnhancementsStatus>(nameof(EnhancementsStatus.TraceLight)) == 128 && Offset<EnhancementsStatus>(nameof(EnhancementsStatus.TraceRestarts)) == 132
@@ -44,7 +45,8 @@ Check("the binding's status is enhancements.h's 168 bytes, with the restarts at 
     && Offset<EnhancementsStatus>(nameof(EnhancementsStatus.FramesSaved)) == 144 && Offset<EnhancementsStatus>(nameof(EnhancementsStatus.DofFocusMeters)) == 148);
 Check("the binding's shot is 40 bytes with its strength at 16, its outputs at 20 and its bounces at 36, its character lights 336 with the count at 36, the lights at 40 and the world light at 296, its settings 600 with the cloud layers at 560, the grass at 536 with the depth of field at 236 and its highlights at 68, scatter at 76, bokeh contrast at 80, place at 84 and the eye at 88 in it, the lens flare at 332 and 68 bytes long, the ambient color at 400, the tones at 404, the lens softness at 412, the auto exposure at 416 and the sky at 420, and its scene request 20",
     Marshal.SizeOf<EnhancementsShotLight>() == 64 && Offset<EnhancementsShotLight>(nameof(EnhancementsShotLight.Reserved0)) == 48
-    && Marshal.SizeOf<EnhancementsShot>() == 44 && Offset<EnhancementsShot>(nameof(EnhancementsShot.Bounces)) == 36 && Offset<EnhancementsShot>(nameof(EnhancementsShot.Live)) == 40
+    && Marshal.SizeOf<EnhancementsShot>() == 48 && Offset<EnhancementsShot>(nameof(EnhancementsShot.Bounces)) == 36 && Offset<EnhancementsShot>(nameof(EnhancementsShot.Live)) == 40
+    && Offset<EnhancementsShot>(nameof(EnhancementsShot.Anchor)) == 44
     && Marshal.SizeOf<EnhancementsCharacterLights>() == 336 && Offset<EnhancementsCharacterLights>(nameof(EnhancementsCharacterLights.Count)) == 36
     && Offset<EnhancementsCharacterLights>(nameof(EnhancementsCharacterLights.World)) == 296
     && Offset<EnhancementsCharacterLights>(nameof(EnhancementsCharacterLights.Lights)) == 40

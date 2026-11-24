@@ -33,6 +33,7 @@ namespace enhancements
         bool reset = false;                     // the samples start again: the history is cleared first
         bool reproject = false;                 // a live shot's camera moved: the samples are carried to its new view first
         bool live = false;                      // a live shot's: the depth the samples are traced over is kept for a move
+        bool anchor = false;                    // an anchored live shot's: moves take the anchor's samples
         TraceRestart restart = TraceRestart::none;  // and why
         bool traced = false;                    // every traced pixel has a sample after this frame's tiles
         TraceConstants constants {};            // tiles left 0; dispatch sets them
@@ -87,6 +88,8 @@ namespace enhancements
         uint32_t nodes() const { return node_count_; }
         uint64_t hash() const { return hash_; }
         uint32_t passes() const { return trace_passes(schedule_); }
+        // An anchored shot's views carry the anchor's converged samples, whatever passes their own moves have traced.
+        bool anchored() const { return anchored_; }
         // The scene's light, empty for a scene captured without it.
         const SceneLight *light() const { return light_.get(); }
         // Puts sky's texels in place of the sky map the scene's faces gave, for the gather's rays that meet the sky, and
@@ -139,8 +142,12 @@ namespace enhancements
         {
             std::vector<std::string> log;
             bool went_stale = false;
+            std::vector<std::pair<std::string, std::string>> files;    // debug dumps to write: name, bytes
         };
         Poll poll(const TraceSettings &settings);
+        // While on, an anchored shot's moves kHoleDumpMoves write each pixel's class in the reprojection, whether the anchor
+        // saw it and why not, and its distance (trace_reproject_cs.hlsl), as Poll's files.
+        void set_dump_holes(bool on) { dump_holes_ = on; }
 
         // A save of this frame: copies the history, the normals, the depth with its stencil, and the game's shadow mask and
         // irradiance mirrors (as the trace pass found them) into CPU-readable copies, keeping save's other fields but the
@@ -168,6 +175,7 @@ namespace enhancements
         bool reproject(const TraceFrame &frame, ID3D11ShaderResourceView *depth);
         // The depth the samples are traced over, copied from depth for the next move.
         bool keep_depth(ID3D11ShaderResourceView *depth);
+        bool copy_depth(ID3D11ShaderResourceView *depth, ComPtr<ID3D11Texture2D> &to, ComPtr<ID3D11ShaderResourceView> &to_srv);
         // Frees a move's copies and the kept depth, which follow the history's size.
         void free_moves();
         bool sync(Size render, bool gathering, bool lit, bool reflecting);
@@ -180,6 +188,7 @@ namespace enhancements
             bool pending = false;
             uint32_t tiles = 0;                 // the frame's
             uint32_t measured = 0;              // the first submission's, which the timestamps bracket
+            bool holes = false;                 // an anchored move's pass over its listed pixels, which paces nothing
             uint32_t passes_before = 0, passes_after = 0;
             uint64_t epoch = 0;                 // the samples' start it belongs to
         };
@@ -247,6 +256,25 @@ namespace enhancements
         ComPtr<ID3D11ShaderResourceView> old_history_srv_, old_hit_srv_, old_sky_srv_, old_lights_srv_;
         ComPtr<ID3D11Texture2D> kept_depth_;    // the depth the samples are traced over
         ComPtr<ID3D11ShaderResourceView> kept_depth_srv_;
+        // An anchored live shot's anchor: the old_* copies hold its samples, and these its depth and camera, until the
+        // shot stops anchoring or its samples start again.
+        bool anchored_ = false;
+        ComPtr<ID3D11Texture2D> anchor_depth_;
+        ComPtr<ID3D11ShaderResourceView> anchor_depth_srv_;
+        std::optional<TraceConstants> anchor_constants_;
+        // An anchored shot's move traces only the pixels its anchor did not see: their count and list, and the indirect
+        // dispatch's arguments (64 groups, a row for each 4096 pixels, 1), which the move's reprojection writes.
+        ComPtr<ID3D11Buffer> hole_list_, hole_args_;
+        ComPtr<ID3D11UnorderedAccessView> hole_list_uav_, hole_args_uav_;
+        ComPtr<ID3D11ShaderResourceView> hole_list_srv_;
+        ComPtr<ID3D11Buffer> old_reflect_;
+        ComPtr<ID3D11UnorderedAccessView> old_reflect_uav_;
+        ComPtr<ID3D11ShaderResourceView> old_reflect_srv_;
+        // An anchored move's copies of the view before it, whose samples fill what the anchor did not see.
+        ComPtr<ID3D11Buffer> last_history_, last_hit_, last_sky_, last_lights_, last_reflect_;
+        ComPtr<ID3D11UnorderedAccessView> last_history_uav_, last_hit_uav_, last_sky_uav_, last_lights_uav_, last_reflect_uav_;
+        ComPtr<ID3D11ShaderResourceView> last_history_srv_, last_hit_srv_, last_sky_srv_, last_lights_srv_, last_reflect_srv_;
+        bool anchor(ID3D11ShaderResourceView *depth);
         std::optional<TraceKey> key_;           // what the samples started with
         std::optional<TraceConstants> started_constants_;   // the constants of the frame that started them, and its gather's,
         GatherConstants started_gather_ {};                 // which every later frame's camera, sun and light are
@@ -256,6 +284,11 @@ namespace enhancements
         TraceSchedule schedule_;
         uint64_t epoch_ = 0;
         uint64_t moves_ = 0;                    // a live shot's moves that carried the samples over
+        uint32_t anchor_moves_ = 0;             // the anchored moves since the anchor
+        bool dump_holes_ = false;
+        ComPtr<ID3D11Buffer> hole_debug_, hole_debug_read_;
+        ComPtr<ID3D11UnorderedAccessView> hole_debug_uav_;
+        std::vector<std::pair<std::string, std::string>> dumps_;
         TraceRestart restart_ = TraceRestart::none;
         TraceCounts totals_ {};
         TraceCounts window_ {};                 // since the last pass the consistency grid judged
@@ -286,6 +319,16 @@ namespace enhancements
         static constexpr uint32_t kSettledFrames = 30;
         std::string pace_text(uint32_t from_pass, uint32_t to_pass) const;
         Pace pace_;
+        // An anchored shot's moves, logged each kHoleMoves: the unseen pixels they traced, the kernels' GPU time on them,
+        // and the wall time of every frame while anchored.
+        struct HolePace
+        {
+            uint32_t moves = 0, frames = 0;
+            uint64_t pixels = 0;
+            double trace_ms = 0, rest_ms = 0, frame_ms = 0;
+        };
+        static constexpr uint32_t kHoleMoves = 64;
+        HolePace holes_;
         std::chrono::steady_clock::time_point polled_at_ {};
         bool polled_ = false;
         bool dispatched_ = false;               // tiles went out since the last present

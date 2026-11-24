@@ -392,11 +392,16 @@ namespace CameraTools
                 // A generation the add-on's sum does not have yet, so it empties before the first sample.
                 uint generation = CameraToolsEnhancements.Enhancements.Status.AccumGeneration + 1;
                 string lens = "";
-                if (Supersampling.LensSampled && !traced)
+                // A traced shot's lens samples reuse the lighting it converged at the aperture's center.
+                if (Supersampling.LensSampled && (!traced || EnhancementsShot.Converged))
                 {
                     var (lensShot, why) = DepthOfField.LensShot();
                     if (lensShot != null)
+                    {
                         Supersampling.BeginLens(lensShot);
+                        if (traced)
+                            EnhancementsShot.AnchorForLensSamples();
+                    }
                     lens = lensShot != null ? $"lens-sampled: {why}; " : $"not lens-sampled: {why}; ";
                 }
                 string hold = Supersampling.Hold();
@@ -452,11 +457,14 @@ namespace CameraTools
                 Supersampling.Centre();
                 Supersampling.Accumulate(CameraToolsEnhancements.EnhancementsAccumulateMode.Present, sampling.Generation);
                 ReShade.SetEffects(true);
-                Melon<CameraTools>.Logger.Msg($"Screenshot: {sampling.Count} samples shown in {now - sampling.Since:0.0} s.");
+                Melon<CameraTools>.Logger.Msg($"Screenshot: {sampling.Count} samples shown in {now - sampling.Since:0.0} s, "
+                    + $"{CameraToolsEnhancements.Enhancements.Status.AccumSamples} added.");
                 State = new ShotState.Presenting(sampling.Before, sampling.Resized, sampling.Started, now, sampling.Generation, ReShade.Status.Presents);
                 return;
             }
-            Supersampling.Show(sampling.Index, mark: sampling.Frame == 0);
+            // A traced lens-sampled shot marks both frames of a view: the add-on adds it once, from the first frame it traced
+            // whole under that lens sample.
+            Supersampling.Show(sampling.Index, mark: sampling.Frame == 0 || (sampling.Before.Traced && Supersampling.Lens != null));
             State = sampling.Frame + 1 < HoldFrames ? sampling with { Frame = sampling.Frame + 1 } : sampling with { Index = sampling.Index + 1, Frame = 0 };
         }
 

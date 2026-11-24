@@ -344,6 +344,7 @@ namespace enhancements
         uint64_t restart_burst_frame = 0;           // the frame of the burst's first
         bool trace_traced = false;                  // the trace pass writes this frame
         bool trace_wrote = false;                   // the trace pass wrote the last frame from its samples
+        uint32_t trace_lens_index = 0xffffffffu;    // the lens sample of the camera it wrote that frame with
         bool gather_without_light = false;          // the gather is on over a scene captured without light
         std::string gather_sun_source;              // where the gather's sun came from at the last frame, for the log
         std::string trace_sun_source = "none";      // where the trace's sun came from at the last frame, for the log
@@ -789,7 +790,10 @@ namespace enhancements
         {
             if (accumulate.mode == AccumulateMode::off || !map[Entry::hdr_scene])
                 return;
-            const AccumulateTick tick = accumulate_tick(accumulator, accumulate, camera.lens, camera_age == 0, map.render);
+            // An anchored traced shot's view is added only from a frame the trace wrote whole under its lens sample: before
+            // that, the pixels its anchor lacked would show the game's light.
+            const bool traced_view = !trace_gpu.anchored() || (trace_wrote && trace_lens_index == camera.lens.index);
+            const AccumulateTick tick = accumulate_tick(accumulator, accumulate, camera.lens, camera_age == 0 && traced_view, map.render);
             if (!tick.clear && !tick.add && !tick.present)
                 return;
             const char *moved = nullptr;
@@ -1326,6 +1330,7 @@ namespace enhancements
                         if (saved)
                             trace_save_wanted = false;
                         trace_wrote = call && trace_frame && trace_frame->traced;
+                        trace_lens_index = trace_wrote ? camera.lens.index : 0xffffffffu;
                         const bool gathering = trace_frame && trace_frame->gathering;
                         report.trace_ao = gathering ? 0 : std::min(trace_gpu.passes(), settings.trace.ao_samples);
                         report.trace_gather = gathering ? std::min(trace_gpu.passes(), settings.gather.samples) : 0;
@@ -2555,8 +2560,19 @@ namespace enhancements
                 trace_gpu.upload_step();
             if (wants_combine())
                 combine_read = gpu.combine_constants(frames);
-            for (const std::string &line : trace_gpu.poll(settings.trace).log)
-                log(reshade::log::level::info, line);
+            {
+                // A debug dump of anchored moves while C:\ReShade\Enhancements\dump-holes exists.
+                std::error_code missing;
+                trace_gpu.set_dump_holes(fs::exists(output_root() / "dump-holes", missing));
+                TraceGpu::Poll polled = trace_gpu.poll(settings.trace);
+                for (const std::string &line : polled.log)
+                    log(reshade::log::level::info, line);
+                for (const auto &[name, bytes] : polled.files)
+                {
+                    write_file(output_root() / "holes" / name, bytes);
+                    log(reshade::log::level::info, "wrote the debug dump Enhancements\\holes\\" + name + ".");
+                }
+            }
             if (restart_burst.count != 0 && trace_gpu.passes() >= 1)
             {
                 if (restart_burst.count > 1)
@@ -2673,6 +2689,7 @@ namespace enhancements
             s.frames_saved = frames_saved;
             s.dof_focus_meters = dof_focus;
             s.flare_visibility = flare_visibility;
+            s.trace_lens_index = trace_lens_index;
             {
                 std::lock_guard lock(dng_mutex);
                 s.dng_id = dng.id;
@@ -3015,7 +3032,10 @@ namespace enhancements
             trace_traced = false;
             accum_presented = false;
             if (!report.armed || !settings.trace.enabled)
+            {
                 trace_wrote = false;
+                trace_lens_index = 0xffffffffu;
+            }
             combine_copied = false;
             armed.store(arm, std::memory_order_relaxed);
         }
