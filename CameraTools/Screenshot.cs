@@ -1,4 +1,5 @@
 using MelonLoader;
+using MelonLoader.Utils;
 using UnityEngine;
 using static CameraTools.CameraTools;
 
@@ -80,9 +81,28 @@ namespace CameraTools
         private const ulong SaveFrames = 3;
         // A sample's limit counts from the previous one, so a slow frame rate at 4K does not fail a long run.
         private const float SampleTimeout = 15f;
-        // Frames each sample stays on screen. The first is marked: whether the add-on takes the camera push before the frame
-        // renders or one frame later, the frame it adds then shows that sample.
-        private const int HoldFrames = 2;
+        // Frames each sample stays on screen: one, as the add-on adds the frame whose camera push came in time, and in a
+        // traced shot traces a view's unseen pixels in the frame its camera moves. Two took 256 untraced samples 186 s at 4K
+        // on the Deck and one 94.5 s, all 256 added; waiting for the add-on's count to grow, which CameraTools reads about two
+        // frames late, 207 s.
+        private const int HoldFrames = 1;
+        // A developer's override, read as a shot's samples begin: UserData/CameraTools/lens-hold-frames holding a number
+        // from 1 to 8, to compare holds without a rebuild.
+        private static readonly string HoldFramesFile = Path.Combine(MelonEnvironment.UserDataDirectory, "CameraTools", "lens-hold-frames");
+        private static int holdFrames = HoldFrames;
+
+        private static int ReadHoldFrames()
+        {
+            try
+            {
+                if (File.Exists(HoldFramesFile) && int.TryParse(File.ReadAllText(HoldFramesFile).Trim(), out int frames))
+                    return Math.Clamp(frames, 1, 8);
+            }
+            catch (IOException)
+            {
+            }
+            return HoldFrames;
+        }
         // Presents of the average before the capture, so it reaches ReShade's frame and RTGI's history.
         private const ulong PresentFrames = 4;
 
@@ -120,7 +140,9 @@ namespace CameraTools
         {
             ("the supersampling", busy =>
             {
-                if (busy.Before.Supersampled)
+                // A lens-sampled long exposure is not supersampled but sets the lens too, which left the live view's depth of
+                // field off after it.
+                if (busy.Before.Supersampled || Supersampling.Lens != null)
                     Supersampling.End();
             }),
             ("the traced lighting", busy =>
@@ -379,10 +401,23 @@ namespace CameraTools
             if (unmet == null && settling.Before.Long is { } shot)
             {
                 uint generation = CameraToolsEnhancements.Enhancements.Status.AccumGeneration + 1;
-                int target = LongExposurePlan.Frames(shot.Exposure.Seconds, shot.FramesPerSecond);
-                string world = NativeExposure.Start(shot.FramesPerSecond, generation);
+                int target = LongExposurePlan.Frames(shot.Exposure.Seconds, shot.FramesPerSecond), rate = shot.FramesPerSecond;
+                string lens = "";
+                // Through Lens samples, each frame is a time step and an aperture point at once, so the motion and the lens
+                // blur average in one sum, as on film: at least the lens samples' frames, their order spread over the shutter.
+                if (DepthOfField.LensSampledWanted)
+                {
+                    (target, rate) = LongExposurePlan.LensFrames(shot.Exposure.Seconds, shot.FramesPerSecond, Supersampling.LensSamples);
+                    var (lensShot, why) = DepthOfField.LensShot(target, LensSampler.TimeOrder(target));
+                    if (lensShot != null)
+                        Supersampling.BeginLens(lensShot);
+                    else
+                        (target, rate) = (LongExposurePlan.Frames(shot.Exposure.Seconds, shot.FramesPerSecond), shot.FramesPerSecond);
+                    lens = lensShot != null ? $"lens-sampled, a point a frame: {why}; " : $"not lens-sampled: {why}; ";
+                }
+                string world = NativeExposure.Start(rate, generation);
                 Melon<CameraTools>.Logger.Msg($"Screenshot: recording {target} frames for generation {generation} {now - settling.Started:0.0} s after the button; "
-                    + $"{world}; window {Window}; {bridge}.");
+                    + $"{lens}{world}; window {Window}; {bridge}.");
                 float real = Time.realtimeSinceStartup;
                 State = new ShotState.Recording(settling.Before, settling.Resized, settling.Started, real, generation, target, 0, 0, real);
                 return;
@@ -443,7 +478,12 @@ namespace CameraTools
             {
                 var status = CameraToolsEnhancements.Enhancements.Status;
                 if (status.AccumMode == CameraToolsEnhancements.EnhancementsAccumulateMode.Add && status.AccumGeneration == sampling.Generation)
+                {
+                    holdFrames = ReadHoldFrames();
+                    if (holdFrames != HoldFrames)
+                        Melon<CameraTools>.Logger.Msg($"Screenshot: each sample holds {holdFrames} frames ({HoldFramesFile}).");
                     State = sampling = sampling with { Index = 0, Frame = 0, Since = now };
+                }
                 else
                 {
                     if (now - sampling.Since >= SampleTimeout)
@@ -457,15 +497,14 @@ namespace CameraTools
                 Supersampling.Centre();
                 Supersampling.Accumulate(CameraToolsEnhancements.EnhancementsAccumulateMode.Present, sampling.Generation);
                 ReShade.SetEffects(true);
-                Melon<CameraTools>.Logger.Msg($"Screenshot: {sampling.Count} samples shown in {now - sampling.Since:0.0} s, "
-                    + $"{CameraToolsEnhancements.Enhancements.Status.AccumSamples} added.");
+                Melon<CameraTools>.Logger.Msg($"Screenshot: {sampling.Count} samples shown in {now - sampling.Since:0.0} s.");
                 State = new ShotState.Presenting(sampling.Before, sampling.Resized, sampling.Started, now, sampling.Generation, ReShade.Status.Presents);
                 return;
             }
-            // A traced lens-sampled shot marks both frames of a view: the add-on adds it once, from the first frame it traced
-            // whole under that lens sample.
-            Supersampling.Show(sampling.Index, mark: sampling.Frame == 0 || (sampling.Before.Traced && Supersampling.Lens != null));
-            State = sampling.Frame + 1 < HoldFrames ? sampling with { Frame = sampling.Frame + 1 } : sampling with { Index = sampling.Index + 1, Frame = 0 };
+            // Every frame of a sample is marked: the add-on adds it once, from the first whose camera push came in time and, in
+            // a traced lens-sampled shot, which it traced whole under that sample. The capture's log counts the samples added.
+            Supersampling.Show(sampling.Index, mark: true);
+            State = sampling.Frame + 1 < holdFrames ? sampling with { Frame = sampling.Frame + 1 } : sampling with { Index = sampling.Index + 1, Frame = 0 };
         }
 
         // One frame of a long exposure. Runs before the free camera pushes the camera this frame. Every frame looks through

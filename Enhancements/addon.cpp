@@ -203,6 +203,10 @@ namespace enhancements
         bool shot_frame = false;            // this frame runs with the shot
         uint64_t settings_seen = 0, camera_seen = 0, compare_seen = 0, accumulate_seen = 0, scene_seen = 0, shot_seen = 0, lights_seen = 0;
         AccumulateSettings accumulate;      // this frame's, taken at present
+        uint32_t lift_generation = 0xffffffffu;    // the sum generation whose highlight lift the log last named
+        uint32_t accumulate_notes = 0;              // the accumulator's passes and skips the log named this sum
+        uint32_t accumulate_first = 0;              // the sum's first sample added
+        uint32_t presented_generation = 0xffffffffu;   // the sum generation whose presenting the log last named
         Accumulator accumulator;
         // The depth texel in flight: the point it answers, and the frame and camera it was copied with.
         struct DepthCopy
@@ -214,6 +218,7 @@ namespace enhancements
         std::optional<DepthCopy> depth_copy;
         Camera camera {};
         uint32_t camera_age = UINT32_MAX;
+        bool camera_taken = false;          // this frame's camera push was taken, at its first step
         bool scene_frame = false;           // the scene capture replays this frame's G-buffer draws
         bool scene_gbuffer = false;         // and copies its G-buffer at the combine step: the view face of a GBUFFER request
         bool scene_light = false;           // and its albedo, stencil and HDR: every face of a LIGHT request
@@ -785,15 +790,59 @@ namespace enhancements
             sun_frame = sun_check(sun_parse, gpu.gather_sun(*map[Entry::sun_atlas], frames), map[Entry::sun_atlas]->size);
         }
 
+        // At the bloom step, before our passes and the lens sample's gap fill among them: the highlight lift over the HDR scene.
+        void lift_at_bloom(const FrameMap &map)
+        {
+            if (accumulate.generation != lift_generation)
+            {
+                lift_generation = accumulate.generation;
+                log(reshade::log::level::info, "the highlight lift of generation " + std::to_string(accumulate.generation) + ": out-of-focus light "
+                    + std::to_string(accumulate.lift_threshold) + " times its surroundings and above, at strength " + std::to_string(accumulate.lift)
+                    + ", CoC " + std::to_string(accumulate.lift_coc[0]) + " px a diopter from focus at " + std::to_string(accumulate.lift_coc[1]) + " diopters.");
+            }
+            const char *moved = nullptr;
+            std::optional<GameCall> call;
+            {
+                StateGuard guard(gpu.context(), moved);
+                call = gpu.run_lift(map, accumulate, camera);
+            }
+            if (moved)
+                trip(moved);
+            else if (!call)
+                frame_error = ENHANCEMENTS_ERROR_TEXTURE;
+        }
+
         // At the bloom step, after our passes: the accumulator, so each sample's scene includes their effects.
         void accumulate_at_bloom(const FrameMap &map)
         {
             if (accumulate.mode == AccumulateMode::off || !map[Entry::hdr_scene])
                 return;
             // An anchored traced shot's view is added only from a frame the trace wrote whole under its lens sample: before
-            // that, the pixels its anchor lacked would show the game's light.
-            const bool traced_view = !trace_gpu.anchored() || (trace_wrote && trace_lens_index == camera.lens.index);
+            // that, the pixels its anchor lacked would show the game's light. Only while the shot asks for its anchor: the
+            // trace keeps the last traced shot's anchor while it does not run, as in an untraced shot after it.
+            const bool anchored = settings.trace.anchor && trace_gpu.anchored();
+            const bool traced_view = !anchored || (trace_wrote && trace_lens_index == camera.lens.index);
             const AccumulateTick tick = accumulate_tick(accumulator, accumulate, camera.lens, camera_age == 0 && traced_view, map.render);
+            // Which marked frames a sum passes by, and which samples it skips, for a shot that adds fewer samples than it shows.
+            if (accumulate.mode == AccumulateMode::add && camera.lens.mark && !tick.add && tick.next.last_index != camera.lens.index && accumulate_notes < 12)
+            {
+                accumulate_notes++;
+                log(reshade::log::level::info, "the accumulator passes by sample " + std::to_string(camera.lens.index) + "'s marked frame: its camera is "
+                    + std::to_string(camera_age) + " frames old" + (traced_view ? std::string() : ", not traced whole under it") + ".");
+            }
+            if (tick.add && tick.next.samples > 1 && accumulator.last_index && camera.lens.index != *accumulator.last_index + 1 && accumulate_notes < 12)
+            {
+                accumulate_notes++;
+                log(reshade::log::level::info, "the accumulator adds sample " + std::to_string(camera.lens.index) + " after sample "
+                    + std::to_string(*accumulator.last_index) + ".");
+            }
+            if (tick.clear)
+                accumulate_notes = 0;
+            if (tick.add && tick.next.samples == 1)
+                accumulate_first = camera.lens.index;
+            if (tick.present && presented_generation != accumulate.generation && (presented_generation = accumulate.generation, true))
+                log(reshade::log::level::info, "the accumulator presents " + std::to_string(accumulator.samples) + " samples, the first sample "
+                    + std::to_string(accumulate_first) + " and the last " + (accumulator.last_index ? std::to_string(*accumulator.last_index) : std::string("none")) + ".");
             if (!tick.clear && !tick.add && !tick.present)
                 return;
             const char *moved = nullptr;
@@ -1129,6 +1178,12 @@ namespace enhancements
         // The work at one moment. Returns the event's return value: true skips the game's call.
         bool on_step(Step step)
         {
+            if (!camera_taken)
+            {
+                camera_taken = true;
+                if (camera_box.take(camera, camera_seen))
+                    camera_age = 0;
+            }
             const FrameMap &map = tracker.map();
             // The plug-ins draw into the G-buffer when its pass ends, before anything reads it, and read it whole once the
             // lighting begins.
@@ -1157,7 +1212,8 @@ namespace enhancements
                 gpu.copy_water_scene(map, frames);
                 water_scene_stale = false;
             }
-            // The HDR scene before any pass of ours: a LIGHT capture's face's, and a trace save's.
+            // The HDR scene before any pass of ours: a LIGHT capture's face's, and a trace save's. Then a lens sample's highlight
+            // lift, before the passes and the gap fill among them.
             if (step == Step::bloom)
             {
                 if (scene_light)
@@ -1168,6 +1224,8 @@ namespace enhancements
                     frame_copy = FrameSave { map.render, settings.flip, frames, camera, {}, {} };
                     frame_save_wanted = false;
                 }
+                if (accumulate.mode == AccumulateMode::add && accumulate.lift > 0 && map[Entry::hdr_scene])
+                    lift_at_bloom(map);
             }
             const Plan p = plan(step, map, settings, inputs());
             report.note(p);
@@ -2994,9 +3052,11 @@ namespace enhancements
             }
             shot_frame = !capture && shot.active;
             trace_gpu.shot_consistency(shot_frame);
-            if (camera_box.take(camera, camera_seen))
-                camera_age = 0;
-            else if (camera_age != UINT32_MAX)
+            // The camera is taken at the frame's first step, not here: the game's main thread pushes the camera of the frame
+            // it is about to render after the last frame's present, so taken here every frame ran on the camera before it, which
+            // a lens-sampled shot holding a sample one frame showed as each view reprojected with the last view's camera.
+            camera_taken = false;
+            if (camera_age != UINT32_MAX)
                 camera_age++;
             accumulate_box.take(accumulate, accumulate_seen);
             celestial_box.take(celestial, celestial_seen);
