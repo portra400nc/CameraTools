@@ -270,7 +270,9 @@ namespace enhancements
         float logged_rain = 0;              // the rain the log last named
         bool logged_lift = false;           // whether the log last said the scene's light ran
         bool water_scene_stale = false;     // whether the game drew since physical water's copy of the scene
-        bool after_dome = false;        // the dome drew the physical sky and no targets were bound since
+        bool after_dome = false;
+        std::string leaves_why;         // why the last leaf capture failed, empty when it did not
+        bool leaves_none_said = false;  // the log said the leaf pass found no leaves        // the dome drew the physical sky and no targets were bound since
         bool ambient_physical_said = false;     // the log said the ambient pass took the physical sky's color
 
         // How overcast the physical sky's clouds make it, 0 to 1: nothing at 60% coverage and below, all of it at 100%, by
@@ -439,6 +441,44 @@ namespace enhancements
         uint32_t bloom_traces = 0;
         uint64_t bloom_trace_until = 0;
 
+        // A frame recorded on request: a file named record-frame in output_root() records the next frame's draws from the
+        // combine step to the tone map, as diagnose_bloom does, with the copies into the HDR scene among them and the draws
+        // the steps matched at, and is removed.
+        bool record_frame = false;
+        std::vector<std::string> record_notes;
+        fs::path output_root();
+
+        void note_record(const std::string &note)
+        {
+            if (record_frame && record_notes.size() < 200)
+                record_notes.push_back("after draw " + std::to_string(tracker.traced().size()) + ": " + note);
+        }
+
+        // At present: the recorded frame to the log, then whether the next one is asked for.
+        void record_present()
+        {
+            if (record_frame)
+            {
+                record_frame = false;
+                log(reshade::log::level::info, "the recorded frame " + std::to_string(frames) + ": its " + std::to_string(tracker.traced().size())
+                    + " draws from the combine step to the tonemap draw, with render targets (rt), depth (ds) and pixel shader inputs (t):");
+                for (const std::string &line : describe_trace(tracker))
+                    log(reshade::log::level::info, "  " + line);
+                for (const std::string &note : record_notes)
+                    log(reshade::log::level::info, "  " + note);
+                record_notes.clear();
+            }
+            if (frames % 30 != 0)
+                return;
+            std::error_code error;
+            const fs::path ask = output_root() / "record-frame";
+            if (fs::exists(ask, error))
+            {
+                fs::remove(ask, error);
+                record_frame = true;
+            }
+        }
+
         // At present, for a frame whose bloom step fell back.
         void diagnose_bloom()
         {
@@ -460,6 +500,20 @@ namespace enhancements
             for (const std::string &line : lines)
                 log(reshade::log::level::info, "  " + line);
             bloom_traces++;
+        }
+
+        std::string hdr_copy_note(resource source, resource dest, const char *how)
+        {
+            const std::optional<Texture> &hdr = tracker.map()[Entry::hdr_scene];
+            if (!hdr)
+                return {};
+            const uint64_t id = static_cast<uint64_t>(hdr->id);
+            if (dest.handle != id && source.handle != id)
+                return {};
+            char text[160];
+            std::snprintf(text, sizeof text, "%s %s the HDR scene (%s #%llx)", how, dest.handle == id ? "into" : "out of", dest.handle == id ? "from" : "to",
+                static_cast<unsigned long long>(dest.handle == id ? source.handle : dest.handle));
+            return text;
         }
 
         // A restore that left the game's bindings different would corrupt the rest of every frame, so the add-on stops
@@ -1277,7 +1331,18 @@ namespace enhancements
                         call = gpu.run_traced_foliage(map, settings.leaf_shading, sky_camera(), settings.flip);
                         break;
                     case PassId::transmission:
-                        call = gpu.run_transmission(map, settings.transmission, settings.leaf_shading, sky_camera(), settings.flip);
+                    {
+                        const uint64_t missed = gpu.leaves_missed();
+                        call = gpu.run_transmission(map, settings.transmission, settings.leaf_shading, settings.leaf_brightness, settings.leaf_saturation,
+                            sky_camera(), settings.flip);
+                        // A leaf pass with no leaves of its frame does nothing; the log says when that starts and stops.
+                        const bool none = gpu.leaves_missed() != missed;
+                        if (none != leaves_none_said)
+                            log(none ? reshade::log::level::warning : reshade::log::level::info, none
+                                ? "the leaf pass found no leaves captured this frame, so Leaf shading and Light through leaves do nothing."
+                                : "the leaf pass has its frame's leaves again.");
+                        leaves_none_said = none;
+                    }
                         break;
                     case PassId::grass:
                         call = gpu.run_grass(map, settings.grass_roots, sky_camera(), settings.flip);
@@ -1417,7 +1482,13 @@ namespace enhancements
                 {
                     if (!guard)
                         guard.emplace(gpu.context(), moved);
-                    gpu.capture_leaves(map);
+                    std::string why;
+                    gpu.capture_leaves(map, why);
+                    // Without its leaves the leaf pass does nothing, so the log says when the capture stops and starts again.
+                    if (why != leaves_why)
+                        log(why.empty() ? reshade::log::level::info : reshade::log::level::warning,
+                            why.empty() ? "the leaves are captured at the combine step again." : "the leaves could not be captured at the combine step: " + why + ".");
+                    leaves_why = why;
                 }
                 // So does the grass pass copy its blades and ground.
                 if (step == Step::combine && settings.enabled && settings.grass_roots > 0)
@@ -1492,7 +1563,10 @@ namespace enhancements
             bool skip = false;
             for (const StepSpec &spec : kRecipe)
                 if (moments.has(spec.step))
+                {
+                    note_record(std::string("the ") + spec.name + " step " + (tracker.fell_back().has(spec.step) ? "fell back here" : "matched at the next draw"));
                     skip |= on_step(spec.step);
+                }
             return skip;
         }
 
@@ -3083,7 +3157,8 @@ namespace enhancements
             if (scene_frame)
                 scene_gpu.begin_frame();
             gpu.end_frame(arm && settings.enabled ? settings.view : View::off);
-            tracker.trace(bloom_traces < kBloomTraces && frames < bloom_trace_until);
+            record_present();
+            tracker.trace(record_frame || (bloom_traces < kBloomTraces && frames < bloom_trace_until));
             tracker.begin_frame();
             report = FrameReport::start(settings);
             report.armed = arm;
@@ -3149,6 +3224,36 @@ namespace enhancements
         bool listen(typename reshade::addon_event_traits<ev>::decl callback)
         {
             return host->listen(static_cast<uint32_t>(ev), reinterpret_cast<void *>(callback));
+        }
+    }
+}
+
+namespace enhancements
+{
+    namespace
+    {
+        bool on_copy_resource(command_list *cmd_list, resource source, resource dest)
+        {
+            if (record_frame && cmd_list == immediate)
+                if (const std::string note = hdr_copy_note(source, dest, "a copy"); !note.empty())
+                    note_record(note);
+            return false;
+        }
+
+        bool on_copy_texture_region(command_list *cmd_list, resource source, uint32_t, const subresource_box *, resource dest, uint32_t, const subresource_box *, filter_mode)
+        {
+            if (record_frame && cmd_list == immediate)
+                if (const std::string note = hdr_copy_note(source, dest, "a region copy"); !note.empty())
+                    note_record(note);
+            return false;
+        }
+
+        bool on_resolve_texture_region(command_list *cmd_list, resource source, uint32_t, const subresource_box *, resource dest, uint32_t, uint32_t, uint32_t, uint32_t, format)
+        {
+            if (record_frame && cmd_list == immediate)
+                if (const std::string note = hdr_copy_note(source, dest, "a resolve"); !note.empty())
+                    note_record(note);
+            return false;
         }
     }
 }
@@ -3428,6 +3533,9 @@ extern "C" __declspec(dllexport) bool EnhancementsStart(const Host *stub)
         && listen<reshade::addon_event::draw>(on_draw)
         && listen<reshade::addon_event::draw_indexed>(on_draw_indexed)
         && listen<reshade::addon_event::draw_or_dispatch_indirect>(on_draw_or_dispatch_indirect)
+        && listen<reshade::addon_event::copy_resource>(on_copy_resource)
+        && listen<reshade::addon_event::copy_texture_region>(on_copy_texture_region)
+        && listen<reshade::addon_event::resolve_texture_region>(on_resolve_texture_region)
         && listen<reshade::addon_event::destroy_device>(on_destroy_device);
 }
 
