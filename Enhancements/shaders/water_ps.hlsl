@@ -49,7 +49,7 @@ float noise3(float3 p)
 // The water's height at world (x, z), in meters: five layers of noise from six meters long down to forty centimeters,
 // each turned its own way and carried down the wind at the speed deep water carries waves of its length, which also
 // sets how fast each one changes, and two long swells along the wind. water_waves scales its height, water_size its length. A layer fades out where
-// its waves span fewer than four of pixel_m, the meters a pixel covers there, so far water does not shimmer; no layer
+// its waves span fewer than eight of pixel_m, the meters a pixel covers there, so far water does not shimmer; no layer
 // shorter than shortest counts.
 float wave_height(float2 world, float pixel_m, float shortest)
 {
@@ -66,7 +66,7 @@ float wave_height(float2 world, float pixel_m, float shortest)
         float2x2 turn = float2x2(cos(angle), -sin(angle), sin(angle), cos(angle));
         float speed = sqrt(9.81 * length_m / 6.2831853);
         float2 q = mul(turn, p - wind * speed * water_time) / length_m;
-        float seen = saturate(length_m / (4 * pixel_m) - 1) * (length_m >= shortest ? 1 : 0);
+        float seen = saturate(length_m / (8 * pixel_m) - 1) * (length_m >= shortest ? 1 : 0);
         h += seen * amplitude * noise3(float3(q, water_time * speed / length_m * 0.5 + i * 17.13));
         length_m *= 0.53;
         amplitude *= 0.5;
@@ -76,7 +76,9 @@ float wave_height(float2 world, float pixel_m, float shortest)
         float angle = water_wind + (k == 0 ? 0.3 : -0.45), swell = k == 0 ? 11 : 7.3;
         float2 d = float2(cos(angle), sin(angle));
         float kw = 6.2831853 / swell;
-        h += 0.05 * sin(kw * dot(d, p) - sqrt(9.81 * kw) * water_time + k * 2.1);
+        // Faded as the layers are: unfaded, far out the swells aliased into rings around the camera.
+        float seen = saturate(swell / (8 * pixel_m) - 1);
+        h += seen * 0.05 * sin(kw * dot(d, p) - sqrt(9.81 * kw) * water_time + k * 2.1);
     }
     return h * water_waves * water_size;
 }
@@ -204,6 +206,20 @@ float4 main(float4 position : SV_Position) : SV_Target0
     // showing the sunlit bed through it; past a hundred meters the water is taken to be at least a twentieth as deep as
     // it is far, which a sea's floor is at such a slant anyway.
     path = max(path, max(length(at) - 100, 0) * 0.05);
+    // Near the end of the seabed the game draws, the water deepens over some 120 m of the surface instead of at once: past
+    // it the depth buffer holds no bed, and the shallows' sunlit sand ended at a hard line against deep water.
+    if (bed_depth > 0)
+    {
+        float reach = clamp(120 / max(pixel_m, 1e-3), 4, 160);
+        float bedded = 0;
+        [unroll] for (uint k = 0; k < 18; k++)
+        {
+            float angle = k * 2.3999632, radius = reach * (k % 3 + 1) / 3;
+            int2 q = clamp(pixel + int2(float2(cos(angle), sin(angle)) * radius), int2(0, 0), int2(render_size.xy) - 1);
+            bedded += game_depth.Load(int3(q, 0)) > 0 ? 1 : 0;
+        }
+        path = lerp(max(path, 100), path, smoothstep(0.3, 1, bedded / 18));
+    }
     float3 absorb = float3(0.45, 0.07, 0.035) * (6 / water_clarity) + 0.01;
     float3 through = exp(-absorb * path);
     // The water's own color: the sky's and the sun's light scattered back by the water it lies in.

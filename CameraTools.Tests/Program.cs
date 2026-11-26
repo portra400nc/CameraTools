@@ -51,7 +51,7 @@ Check("the binding's shot is 40 bytes with its strength at 16, its outputs at 20
     && Offset<EnhancementsCharacterLights>(nameof(EnhancementsCharacterLights.World)) == 296
     && Offset<EnhancementsCharacterLights>(nameof(EnhancementsCharacterLights.Lights)) == 40
     && Offset<EnhancementsShot>(nameof(EnhancementsShot.BudgetMs)) == 12 && Offset<EnhancementsShot>(nameof(EnhancementsShot.Outputs)) == 20
-    && Offset<EnhancementsShot>(nameof(EnhancementsShot.Strength)) == 16 && Marshal.SizeOf<EnhancementsSettings>() == 608 && Offset<EnhancementsSettings>(nameof(EnhancementsSettings.CloudLayers)) == 560 && Offset<EnhancementsSettings>(nameof(EnhancementsSettings.Grass)) == 536 && Offset<EnhancementsSettings>(nameof(EnhancementsSettings.Transmission)) == 532 && Offset<EnhancementsSettings>(nameof(EnhancementsSettings.SceneLight)) == 528 && Offset<EnhancementsSettings>(nameof(EnhancementsSettings.Mist)) == 520 && Offset<EnhancementsSettings>(nameof(EnhancementsSettings.CloudPattern)) == 508 && Offset<EnhancementsSettings>(nameof(EnhancementsSettings.Rain)) == 512 && Offset<EnhancementsSettings>(nameof(EnhancementsSettings.Aerial)) == 484
+    && Offset<EnhancementsShot>(nameof(EnhancementsShot.Strength)) == 16 && Marshal.SizeOf<EnhancementsSettings>() == 612 && Offset<EnhancementsSettings>(nameof(EnhancementsSettings.OvercastLight)) == 608 && Offset<EnhancementsSettings>(nameof(EnhancementsSettings.CloudLayers)) == 560 && Offset<EnhancementsSettings>(nameof(EnhancementsSettings.Grass)) == 536 && Offset<EnhancementsSettings>(nameof(EnhancementsSettings.Transmission)) == 532 && Offset<EnhancementsSettings>(nameof(EnhancementsSettings.SceneLight)) == 528 && Offset<EnhancementsSettings>(nameof(EnhancementsSettings.Mist)) == 520 && Offset<EnhancementsSettings>(nameof(EnhancementsSettings.CloudPattern)) == 508 && Offset<EnhancementsSettings>(nameof(EnhancementsSettings.Rain)) == 512 && Offset<EnhancementsSettings>(nameof(EnhancementsSettings.Aerial)) == 484
     && Offset<EnhancementsSettings>(nameof(EnhancementsSettings.Water)) == 488
     && Offset<EnhancementsSettings>(nameof(EnhancementsSettings.AmbientColor)) == 400 && Offset<EnhancementsSettings>(nameof(EnhancementsSettings.Tones)) == 404
     && Offset<EnhancementsSettings>(nameof(EnhancementsSettings.LensSoftness)) == 412 && Offset<EnhancementsSettings>(nameof(EnhancementsSettings.AutoExposure)) == 416 && Offset<EnhancementsSettings>(nameof(EnhancementsSettings.Sky)) == 420
@@ -207,8 +207,8 @@ var fresh = EnhancementValues.Defaults;
 var outside = new LensView(false, 1.6f, 1, ShotStage.None);
 var inside = new LensView(true, 1.6f, 1, ShotStage.None);
 EnhancementsSettings Settings(EnhancementValues values) => EnhancementsModel.Settings(values, outside);
-Check("the table holds 117 fields, each at its own id's place, with the master switch and sixteen effects' switches, and 21 of the depth of field",
-    EnhancementsModel.Fields.Length == 117 && EnhancementsModel.Fields.Select((field, at) => (int)field.Id == at).All(ok => ok)
+Check("the table holds 118 fields, each at its own id's place, with the master switch and sixteen effects' switches, and 21 of the depth of field",
+    EnhancementsModel.Fields.Length == 118 && EnhancementsModel.Fields.Select((field, at) => (int)field.Id == at).All(ok => ok)
     && EnhancementsModel.Fields.Count(field => field.Lens) == 21
     && string.Join(",", EnhancementsModel.Effects.Select(field => field.Label)) == "Ambient light,Contact shadows,Light through leaves,Leaf shading,Skill light,Grass,Soft sun shadows,Haze,Light shafts,Wet surfaces,Tone map,Lens flare,Physical sky,Physical water,Clouds,Weather");
 {
@@ -402,6 +402,9 @@ Check("Ambient light's Color is the game's at 1 and gray at 0, and the tone map'
             && WeatherLooks.OfPreset("BigWorld/Weather_Storm") == WeatherKind.Thunderstorm && WeatherLooks.OfPreset("BigWorld/Weather_Snow_Heavy") == WeatherKind.Snow
             && WeatherLooks.OfPreset("BigWorld/Weather_Foggy") == WeatherKind.Mist && WeatherLooks.OfPreset("BigWorld/Weather_Cloudy") == WeatherKind.Cloudy
             && WeatherLooks.OfPreset(null) == WeatherKind.Sunny && WeatherLooks.OfPreset("Desert/Weather_Sandstorm") == WeatherKind.Mist);
+        Check("a cloudy climate over a clear-sky preset looks Cloudy, and over rain still rains",
+            WeatherLooks.Of("BigWorld/Weather_ClearSky", true) == WeatherKind.Cloudy && WeatherLooks.Of("BigWorld/Weather_ClearSky", false) == WeatherKind.Sunny
+            && WeatherLooks.Of("BigWorld/Weather_Rain_Light", true) == WeatherKind.Rain);
         Check("Sunny is the user's clouds and haziness, its sun whole; Rain a low stratus with most of the sun held back",
             sunny.Coverage == user[Enhancement.CloudCoverage] && sunny.Height == user[Enhancement.CloudHeight] && sunny.Haziness == user[Enhancement.SkyHaziness] && sunny.Sun == 1f
             && rain.Kind == 2 && rain.Coverage > 90f && rain.Height < 1000f && rain.Sun < 0.2f && rain.Mist > 0f);
@@ -413,10 +416,10 @@ Check("Ambient light's Color is the game's at 1 and gray at 0, and the tone map'
         Check("from a sky without clouds the cover grows from nothing", clear.Clouds && Math.Abs(clear.Coverage - 0.2f * rain.Coverage) < 1e-3f);
         var weathered = EnhancementsModel.Settings(user, weatherLens, rain);
         var halfMist = EnhancementsModel.Settings(user.With(Enhancement.WeatherMist, 50), weatherLens, rain);
-        Check("with Weather on, Rain's look goes to the add-on: stratus at its height, its haziness, and its mist as the Haze effect, which Mist scales",
+        Check("with Weather on, Rain's look goes to the add-on: stratus at its height, its haziness, its mist as the Haze effect, which Mist scales, +1.5 EV, and its deck and mist 2.3 stops brighter",
             weathered.Clouds is { Enabled: 1, Base: 900f, Type: EnhancementsCloudType.Stratus } && weathered.CloudPattern.Pattern == EnhancementsCloudPatternKind.Noise
             && weathered.Sky.Haze == 0.3f && weathered.Atmosphere.Enabled == 1 && weathered.Atmosphere.Density > 0f && weathered.Rain.Amount == 0.5f
-            && EnhancementsModel.Settings(user, weatherLens, WeatherLooks.Look(WeatherKind.Thunderstorm, user)).Rain.Amount == 1f && EnhancementsModel.Settings(user, weatherLens, WeatherLooks.Look(WeatherKind.Thunderstorm, user)).Rain.Lightning == 1f && weathered.Rain.Lightning == 0f && weathered.Mist.Patchiness == 0.1f && weathered.SceneLight.ExposureEv == 1f && EnhancementsModel.Settings(user, weatherLens, WeatherLooks.Look(WeatherKind.Snow, user)).SceneLight.ExposureEv == 1.5f && weathered.Mist.Size == 80f && EnhancementsModel.Settings(user, weatherLens, sunny).Mist.Patchiness == 0f && EnhancementsModel.Settings(user, weatherLens, sunny).Rain.Amount == 0f
+            && EnhancementsModel.Settings(user, weatherLens, WeatherLooks.Look(WeatherKind.Thunderstorm, user)).Rain.Amount == 1f && EnhancementsModel.Settings(user, weatherLens, WeatherLooks.Look(WeatherKind.Thunderstorm, user)).Rain.Lightning == 1f && weathered.Rain.Lightning == 0f && weathered.Mist.Patchiness == 0.1f && weathered.SceneLight.ExposureEv == 1.5f && weathered.OvercastLight.SkyEv == 2.3f && EnhancementsModel.Settings(user, weatherLens, sunny).OvercastLight.SkyEv == 0f && EnhancementsModel.Settings(user, weatherLens, WeatherLooks.Look(WeatherKind.Snow, user)).SceneLight.ExposureEv == 1.5f && weathered.Mist.Size == 80f && EnhancementsModel.Settings(user, weatherLens, sunny).Mist.Patchiness == 0f && EnhancementsModel.Settings(user, weatherLens, sunny).Rain.Amount == 0f
             && Math.Abs(halfMist.Atmosphere.Density - weathered.Atmosphere.Density / 2f) < 1e-9f);
         Check("with Weather off, or the physical sky off, the user's own clouds go",
             EnhancementsModel.Settings(user.With(Enhancement.Weather, 0), weatherLens, rain).Clouds.Base == user[Enhancement.CloudHeight]
@@ -483,7 +486,7 @@ Check("a choice's entry holds its option's label", Field(Enhancement.LightShaftQ
     Check("the values write as name=number pairs and read back the same",
         text.StartsWith("Enabled=0;AmbientLight=0;AmbientLevel=0.6;AmbientColor=1;AmbientOcclusion=0.5;AmbientOcclusionRadius=1;") && text.Contains(";Haze=1;HazeDensity=2.5;")
         && text.Contains(";ToneMap=0;ToneMapCurve=1;ToneMapExposure=0;ToneMapAutoExposure=0;ToneMapBloom=1;ToneMapSaturation=1;ToneMapContrast=1;ToneMapShadows=0;ToneMapHighlights=0;LensFlare=0;LensFlareSource=0;")
-        && text.Contains(";LensFlareWarmth=0.5;LensFlareRedFringe=1;LensFlareTexture=1;PhysicalSky=0;SkyHaziness=0.1;SunsetColor=0;DistanceHaze=8;NightBrightness=85;PhysicalWater=0;WaterClarity=6;WaterWaves=100;WaterSize=100;Clouds=0;")
+        && text.Contains(";LensFlareWarmth=0.5;LensFlareRedFringe=1;LensFlareTexture=1;PhysicalSky=0;SkyHaziness=0.1;SunsetColor=0;DistanceHaze=8;NightBrightness=85;HideGameMist=1;PhysicalWater=0;WaterClarity=6;WaterWaves=100;WaterSize=100;Clouds=0;")
         && text.EndsWith(";HighlightDiscs=0;HighlightBoost=2;HighlightThreshold=2;BokehContrast=0;LensSoftness=0")
         && EnhancementsModel.Parse(text, skipped).Equals(fresh.With(Enhancement.Haze, 1f).With(Enhancement.HazeDensity, 2.5f)) && skipped.Count == 0);
     var partial = EnhancementsModel.Parse("Haze=1; nonsense; Fog=3; HazeDensity=x; ToneMapBloom=0", skipped);

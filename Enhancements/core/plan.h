@@ -327,6 +327,7 @@ namespace enhancements
         float grass_height = 1;                 // EnhancementsGrass.height
         float leaf_shading = 0;                 // EnhancementsLeaves.shading
         float leaf_brightness = 1, leaf_saturation = 1;     // 1 plus EnhancementsLeafLook's
+        float overcast_sky_ev = 0;                          // EnhancementsOvercastLight's
         bool plugins = false;                   // plug-ins are loaded, which draw at the G-buffer's end and the combine step
         ContactShadowSettings contact_shadows;
         AtmosphereSettings atmosphere;
@@ -550,6 +551,8 @@ namespace enhancements
 
     // Letters of either case share a glyph, and any other character reads as '?'. Text past the capacity is cut.
     Label encode_label(std::string_view text);
+    // The pass's name, as the status line and the skip-passes debug file write it.
+    const char *pass_name(PassId id);
 
     // The view's name as describe() writes it; when its entry was not found, then ": " and why, or " missing" without one.
     Label view_label(View view, bool found, std::string_view why = {});

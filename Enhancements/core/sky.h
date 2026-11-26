@@ -11,6 +11,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -99,6 +100,9 @@ namespace enhancements
         float night_stops = 17;
     };
 
+    // The sine of the sun at 10 degrees up, below which the exposure lifts the light by more than kDayAdaptation, and of the
+    // sun at 18 degrees down, where the night begins: the twilight between shows no darker than either.
+    constexpr float kLowSunSine = 0.17365f, kNightSine = -0.30902f;
     // How far the exposure follows the day's light on a level floor below the noon sun's: 0 not at all, 1 holding it as bright.
     constexpr float kDayAdaptation = 0.5f;
     // The sun's direct light on the world over the white balance's white: about 5200 K, its luminance 1.
@@ -160,6 +164,10 @@ namespace enhancements
     // Whether two requests build skies far enough apart to build again: a light's direction a quarter of a degree, its
     // illuminance 1%, the haze or the exposure at all.
     bool sky_request_differs(const SkyRequest &a, const SkyRequest &b);
+
+    // What differs between two requests as sky_request_differs counts it, for the log: "sun direction 0.31 degrees",
+    // "moon illuminance 3.2%" and so on, comma-separated; empty when nothing does.
+    std::string sky_request_change(const SkyRequest &a, const SkyRequest &b);
 
     // A thunderstorm's lightning at one moment: how bright the flash lights the scene, 0 to 1.5, and its bolt, drawn in the
     // sky while bolt is above 0, at an azimuth in radians from the camera's heading toward world +z's side, most of them

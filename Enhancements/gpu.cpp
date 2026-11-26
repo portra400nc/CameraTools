@@ -183,8 +183,9 @@ namespace enhancements
         float leaf_brightness;      // Settings.leaf_brightness, for transmission_ps.hlsl
         float leaf_saturation;
         float accum_lift_pad;
+        float cloud_shadow_map[4];  // cloud_shadows_ps.hlsl's map: center x and z, span, mode
     };
-    static_assert(sizeof(Constants) == 1072 && offsetof(Constants, accum_lift) == 1020 && offsetof(Constants, accum_lift_depth) == 1040 && offsetof(Constants, accum_chromatic) == 1008 && offsetof(Constants, cloud_mid_coverage) == 960 && offsetof(Constants, water_clarity) == 864 && offsetof(Constants, sky_aerial) == 848 && offsetof(Constants, sky_vegetation) == 852 && offsetof(Constants, sky_toward_sun) == 736 && offsetof(Constants, sky_cloud_illuminance) == 844 && offsetof(Constants, cloud_prev_world_to_view) == 576 && offsetof(Constants, cloud_phase) == 704
+    static_assert(sizeof(Constants) == 1088 && offsetof(Constants, cloud_shadow_map) == 1072 && offsetof(Constants, accum_lift) == 1020 && offsetof(Constants, accum_lift_depth) == 1040 && offsetof(Constants, accum_chromatic) == 1008 && offsetof(Constants, cloud_mid_coverage) == 960 && offsetof(Constants, water_clarity) == 864 && offsetof(Constants, sky_aerial) == 848 && offsetof(Constants, sky_vegetation) == 852 && offsetof(Constants, sky_toward_sun) == 736 && offsetof(Constants, sky_cloud_illuminance) == 844 && offsetof(Constants, cloud_prev_world_to_view) == 576 && offsetof(Constants, cloud_phase) == 704
         && sizeof(Constants) % 16 == 0 && offsetof(Constants, cloud_coverage) == 496 && offsetof(Constants, cloud_map_center) == 528
         && offsetof(Constants, cloud_toward_sun) == 560 && offsetof(Constants, tone_shadows) == 480 && offsetof(Constants, accum_gain) == 488 && offsetof(Constants, flare_sun_uv) == 456 && offsetof(Constants, wetness) == 408 && offsetof(Constants, shafts_anisotropy) == 432 && offsetof(Constants, label) == 272 && offsetof(Constants, sun_color) == 304
         && offsetof(Constants, sky_color) == 320 && offsetof(Constants, bloom_strength) == 352 && offsetof(Constants, sun_cascades) == 368
@@ -1588,6 +1589,7 @@ namespace enhancements
         const std::optional<Texture> &normals = map[Entry::normals];
         // Without a sun, before sunrise and after sunset, the game draws no shadow mask: the leaves are captured unlit by
         // the sun (an unbound mask reads 0), and Leaf shading still lights them by the sky.
+        const std::optional<Texture> &smoothness = map[Entry::smoothness];
         if (!albedo || !depth || !normals || !map[Entry::ambient_diffuse])
         {
             why = std::string("the frame found no ") + (!albedo ? "albedo" : !depth ? "depth" : !normals ? "normals" : "diffuse irradiance");
@@ -1603,7 +1605,8 @@ namespace enhancements
             || !normals_.sync(d, native(*normals), static_cast<DXGI_FORMAT>(normals->format), false)
             || (mask && !shadow_mask_in_.sync(d, native(*mask), static_cast<DXGI_FORMAT>(mask->format), false))
             || !leaf_albedo_.sync(d, native(*albedo), static_cast<DXGI_FORMAT>(albedo->format), false)
-            || !depth_.sync(d, native(*depth), static_cast<DXGI_FORMAT>(depth->format), false))
+            || !depth_.sync(d, native(*depth), static_cast<DXGI_FORMAT>(depth->format), false)
+            || (smoothness && !smoothness_in_.sync(d, native(*smoothness), static_cast<DXGI_FORMAT>(smoothness->format), false)))
         {
             why = "a mirror of the game's targets could not be made";
             return false;
@@ -1615,8 +1618,10 @@ namespace enhancements
         depth_.copy_from(c, native(*depth));
         normals_.copy_from(c, native(*normals));
         irradiance_in_.copy_from(c, native(*map[Entry::ambient_diffuse]));
-        ID3D11ShaderResourceView *const srvs[] = { mask ? shadow_mask_in_.srv() : nullptr, normals_.srv(), depth_.srv(), depth_.stencil_srv(), nullptr,
-            leaf_albedo_.srv(), irradiance_in_.srv() };
+        if (smoothness)
+            smoothness_in_.copy_from(c, native(*smoothness));
+        ID3D11ShaderResourceView *const srvs[] = { mask ? shadow_mask_in_.srv() : nullptr, normals_.srv(), depth_.srv(), depth_.stencil_srv(),
+            smoothness ? smoothness_in_.srv() : nullptr, leaf_albedo_.srv(), irradiance_in_.srv() };
         ID3D11RenderTargetView *const targets[] = { leaves_.rtv(), leaf_normals_.rtv(), leaf_light_.rtv() };
         draw_fullscreen(leaf_capture_ps_.Get(), srvs, 7, targets, 3, map.render);
         leaves_fresh_ = true;
@@ -2327,13 +2332,41 @@ namespace enhancements
         // The game's sun, whose light the shadow mask scales.
         for (int k = 0; k < 3; k++)
             constants.cloud_toward_sun[k] = camera.toward_sun[k];
-        upload(constants);
         ID3D11DeviceContext1 *c = context_.Get();
+        // The map: kCloudShadowMapSpan meters around where the sun's ray from below the camera enters the lowest layer,
+        // its center on whole texels so the shadows hold still as the camera moves.
+        constexpr uint32_t kCloudShadowMapSide = 384;   // kCloudShadowMapSide in shaders/cloud_shadows_ps.hlsl
+        constexpr float kCloudShadowMapSpan = 12000;
+        const float *l = camera.toward_sun;
+        const bool mapped = l[1] >= 0.02f && cloud_shadow_map_.sync(d, { kCloudShadowMapSide, kCloudShadowMapSide }, DXGI_FORMAT_R16G16_FLOAT);
+        if (mapped)
+        {
+            float base = settings.base;
+            if (settings.middle)
+                base = std::min(base, settings.middle->base);
+            const float *m = camera.world_to_view;
+            float eye[3];
+            for (int k = 0; k < 3; k++)
+                eye[k] = -(m[k] * m[3] + m[4 + k] * m[7] + m[8 + k] * m[11]);
+            const float rise = std::max(base - eye[1], 0.0f) / l[1], texel = kCloudShadowMapSpan / kCloudShadowMapSide;
+            constants.cloud_shadow_map[0] = std::round((eye[0] + l[0] * rise) / texel) * texel;
+            constants.cloud_shadow_map[1] = std::round((eye[2] + l[2] * rise) / texel) * texel;
+            constants.cloud_shadow_map[2] = kCloudShadowMapSpan;
+            constants.cloud_shadow_map[3] = 2;
+            upload(constants);
+            ID3D11ShaderResourceView *const fill[] = { nullptr, nullptr, nullptr, nullptr, nullptr, cloud_map_.srv(), lattice_srv_.Get(),
+                cloud_shape_srv_.Get(), cloud_detail_srv_.Get(), nullptr, nullptr, nullptr, cloud_types_srv_.Get(), cloud_volume_srv_.Get() };
+            draw_fullscreen(cloud_shadows_ps_.Get(), fill, 14, cloud_shadow_map_.rtv(), { kCloudShadowMapSide, kCloudShadowMapSide });
+            constants.cloud_shadow_map[3] = 1;
+        }
+        upload(constants);
         shadow_mask_in_.copy_from(c, native(mask));
         depth_.copy_from(c, native(depth));
         ID3D11ShaderResourceView *const srvs[] = { shadow_mask_in_.srv(), nullptr, depth_.srv(), depth_.stencil_srv(), nullptr, cloud_map_.srv(), lattice_srv_.Get(),
-            cloud_shape_srv_.Get(), cloud_detail_srv_.Get(), nullptr, nullptr, nullptr, cloud_types_srv_.Get(), cloud_volume_srv_.Get() };
-        draw_fullscreen(cloud_shadows_ps_.Get(), srvs, 14, shadow_mask_out_.rtv(), map.render);
+            cloud_shape_srv_.Get(), cloud_detail_srv_.Get(), nullptr, nullptr, nullptr, cloud_types_srv_.Get(), cloud_volume_srv_.Get(), mapped ? cloud_shadow_map_.srv() : nullptr };
+        draw_fullscreen(cloud_shadows_ps_.Get(), srvs, 15, shadow_mask_out_.rtv(), map.render);
+        ID3D11ShaderResourceView *const unbound[1] = {};
+        c->PSSetShaderResources(14, 1, unbound);
         shadow_mask_out_.copy_to(c, native(mask));
         return GameCall::keep;
     }
@@ -2535,6 +2568,9 @@ namespace enhancements
             constants.sun_columns = sun->columns;
             constants.sun_rows = sun->rows;
         }
+        // The water drawn this frame, which writes no depth: its marks give the haze its surface's distance.
+        const bool marked = water_frame_ == frame_ && water_marks_.srv();
+        constants.water_stamp = marked ? static_cast<uint32_t>(frame_ % 255) + 1 : 0;
         upload(constants);
         ID3D11DeviceContext1 *c = context_.Get();
         scene_in_.copy_from(c, native(scene));
@@ -2563,10 +2599,13 @@ namespace enhancements
             sky_transmittance_srv_.Get(), sky_multiple_srv_.Get() };
         ID3D11RenderTargetView *const view_out[] = { sky_view_[0].rtv(), sky_view_[1].rtv(), sky_view_[2].rtv(), sky_view_[3].rtv(), sky_view_[4].rtv() };
         draw_fullscreen(sky_view_ps_.Get(), tables, kSrvSlots, view_out, 5, kView);
-        ID3D11ShaderResourceView *const drawn[kSrvSlots] = { scene_in_.srv(), sky_view_[0].srv(), depth_.srv(), sky_view_[1].srv(), sky_view_[2].srv(),
+        ID3D11ShaderResourceView *const drawn[kSrvSlots + 1] = { scene_in_.srv(), sky_view_[0].srv(), depth_.srv(), sky_view_[1].srv(), sky_view_[2].srv(),
             sky_view_[3].srv(), sky_view_[4].srv(), moon_face_srv_.Get(), shaded ? aerial_lit_.srv() : nullptr, sky_transmittance_srv_.Get(), sky_multiple_srv_.Get(),
-            vegetation ? depth_.stencil_srv() : nullptr, vegetation ? normals_.srv() : nullptr, vegetation ? albedo_.srv() : nullptr, last_auto_exposure() };
-        draw_fullscreen(sky_ps_.Get(), drawn, kSrvSlots, scene_out_.rtv(), map.render);
+            vegetation ? depth_.stencil_srv() : nullptr, vegetation ? normals_.srv() : nullptr, vegetation ? albedo_.srv() : nullptr, last_auto_exposure(),
+            marked ? water_marks_.srv() : nullptr };
+        draw_fullscreen(sky_ps_.Get(), drawn, kSrvSlots + 1, scene_out_.rtv(), map.render);
+        ID3D11ShaderResourceView *const unbound[1] = {};
+        c->PSSetShaderResources(kSrvSlots, 1, unbound);
         if (sky.stars && star_count_ > 0)
         {
             // draw_fullscreen's state with the stars' shaders: a strip of 4 vertices a star, added where the sky shows.
