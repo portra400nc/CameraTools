@@ -3302,6 +3302,14 @@ namespace enhancements
         k.water_stamp = static_cast<uint32_t>(frame % 255) + 1;
         if (!water_marks_.sync(device_.Get(), map.render, DXGI_FORMAT_R32_UINT, false, true))
             return false;
+        // The stamp comes round again every 255 frames, so a pixel water left long ago would match it once more: the sky
+        // drew stale water depths as pale blocks, ghosts of earlier views, for three frames every 255 (2026-11-26).
+        if (frame != marks_frame_)
+        {
+            const UINT zero[4] = {};
+            context_->ClearUnorderedAccessViewUint(water_marks_.uav(), zero);
+            marks_frame_ = frame;
+        }
         upload(k);
 
         ID3D11ShaderResourceView *game_depth = nullptr;
