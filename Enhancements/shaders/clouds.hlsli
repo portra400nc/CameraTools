@@ -20,6 +20,22 @@ void use_layer(uint i)
     layer_type = i == 0 ? cloud_type : cloud_mid_type;
 }
 
+// The share of the sun's light (x) and the sky's (y) that reaches the current layer through the other one when that one
+// lies over it: a near-whole deck passes a twentieth of the sun and a third of the sky, so scud shows dark under it; a broken
+// one, all. The march lights a layer as if nothing stood over it, so scud under a rain deck took the full sun and glowed
+// white toward it (.work/rdr-clouds/storm-fix.png).
+float2 light_under_other_layer()
+{
+    if (cloud_layers < 1.5)
+        return 1;
+    uint other = 1 - layer_index;
+    float other_base = other == 0 ? cloud_base : cloud_mid_base;
+    if (other_base < layer_base + layer_thickness)
+        return 1;
+    float o = smoothstep(0.6, 1, other == 0 ? cloud_coverage : cloud_mid_coverage);
+    return float2(1 - 0.95 * o, 1 - 0.7 * o);
+}
+
 Texture3D<float> lattice : register(t6);    // noise_lattice() in core/plan.h, as the light shafts read it
 Texture2D<float4> pattern_texture : register(t11);  // the pattern's Azurite Weathers II texture: painted gray, alpha the cover
 SamplerState linear_wrap : register(s3);
