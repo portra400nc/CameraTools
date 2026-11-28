@@ -434,6 +434,16 @@ Check("Ambient light's Color is the game's at 1 and gray at 0, and the tone map'
         Check("with Weather off, or the physical sky off, the user's own clouds go",
             EnhancementsModel.Settings(user.With(Enhancement.Weather, 0), weatherLens, rain).Clouds.Base == user[Enhancement.CloudHeight]
             && EnhancementsModel.Settings(user.With(Enhancement.PhysicalSky, 0), weatherLens, rain).Clouds.Base == user[Enhancement.CloudHeight]);
+        var storm = WeatherLooks.Look(WeatherKind.Thunderstorm, user);
+        var layered = user.With(Enhancement.CloudType, EnhancementsModel.LayeredClouds);
+        var stormDay = Enumerable.Range(10, 200).First(d => LayeredSky.Mixes[LayeredSky.Pick(d, 0, WeatherKind.Thunderstorm)].Name == "Storm deck");
+        LayeredSky.Update(stormDay + 0.5, WeatherKind.Thunderstorm, 10f);
+        var layeredStorm = EnhancementsModel.Settings(layered, weatherLens, storm);
+        Check("rain's and a storm's decks have scud under them, and the Layered sky keeps the storm's darker light",
+            weathered.CloudLayers.Middle == 1 && weathered.CloudLayers.MiddleLayer.Base < weathered.Clouds.Base
+            && layeredStorm.Clouds.Sun == 0.4f && layeredStorm.Clouds.Ambient == 0.6f && layeredStorm.Clouds.Thickness == 2500f
+            && layeredStorm.CloudLayers.Middle == 1 && layeredStorm.CloudLayers.MiddleLayer.Base < layeredStorm.Clouds.Base
+            && EnhancementsModel.Settings(user, weatherLens, sunny).CloudLayers.Middle == 0);
         Check("Weather's rows need the physical sky", !EnhancementsModel.Usable(Field(Enhancement.Weather), user.With(Enhancement.PhysicalSky, 0))
             && EnhancementsModel.Usable(Field(Enhancement.WeatherMist), user) && EnhancementsModel.Experimental(Field(Enhancement.WeatherMist)));
     }

@@ -458,6 +458,12 @@ namespace CameraTools
             {
                 settings.Clouds = Clouds(values, lens.GameSpeed);
                 LayeredSky.Apply(ref settings, LayeredSky.Current);
+                // A weather's clouds keep its light: rain's and a storm's decks drew as bright as a fair day's.
+                if (weather != null && WeatherRuns(values))
+                {
+                    settings.Clouds.Sun = weather.CloudSun;
+                    settings.Clouds.Ambient = weather.CloudSky;
+                }
             }
             if (ProbeRdrMix > 0)
                 ApplyRdrMix(ref settings, RdrMixes[ProbeRdrMix - 1]);
