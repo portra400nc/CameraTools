@@ -44,6 +44,8 @@ namespace CameraTools
         }
 
         private static SkyLayer Middle(float coverage) => new(Altocumulus, coverage, 4300f, 500f, 260f, 0.1f);
+        // Low ragged cloud under a rain deck, as the second layer.
+        internal static SkyLayer Scud(float coverage) => new(Stratocumulus, coverage, 650f, 200f, 350f, 0.1f);
 
         private static readonly WeatherKind Sunny = WeatherKind.Sunny, Cloudy = WeatherKind.Cloudy, Rain = WeatherKind.Rain,
             Storm = WeatherKind.Thunderstorm, Snow = WeatherKind.Snow, Mist = WeatherKind.Mist;
@@ -63,8 +65,12 @@ namespace CameraTools
             new("Stratocumulus", Low(Stratocumulus, 0.75f), null, 0f, 1f, Cloudy, Snow),
             new("Overcast stratus", Low(Stratus, 0.95f), null, 0f, 0.6f, Cloudy, Snow, Mist) { Whole = true },
             // Rain and thunderstorms fall from a whole gray deck, low and a kilometer and a half thick so its base is dark:
-            // under white towers, rain read as a sunny day's.
-            new("Nimbostratus", new SkyLayer(Stratus, 1f, 800f, 1500f, 900f, 0.1f), null, 0f, 1f, Rain, Storm) { Whole = true },
+            // under white towers, rain read as a sunny day's. Ragged scud drifts under it, as under a real rain deck: the
+            // deck alone was one even slate sheet overhead (.work/rdr-clouds/rain-now.png). The scud hangs just under the
+            // deck, no lower than the deck stood before: at 400 to 500 m it filled hilltops with white fog. The storm's deck
+            // is thicker, so darker.
+            new("Nimbostratus", new SkyLayer(Stratus, 1f, 900f, 1500f, 900f, 0.1f), Scud(0.5f), 0f, 1f, Rain) { Whole = true },
+            new("Storm deck", new SkyLayer(Stratus, 1f, 900f, 2500f, 1000f, 0.12f), Scud(0.6f), 0f, 1f, Storm) { Whole = true },
             new("Storm cells building", Low(Towering, 0.45f), Middle(0.5f), 0f, 0.5f, Cloudy),
         };
 
