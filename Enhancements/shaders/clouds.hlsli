@@ -161,6 +161,10 @@ float rdr_weather(float2 c)
     float coverage = saturate(layer_coverage + k.cover);
     float low = 0.68 - coverage * 0.3;
     float masses = saturate((big - low) / k.ramp) * (1 - k.cells * (1 - smoothstep(0.35, 0.65, small)));
+    // A whole layer, as rain and storms ask for, has no gap: at full coverage the masses still left clear patches kilometers
+    // wide where the noise ran low, and the rain deck stood open over the camera (.work/rain-tune/deck-test.png). Its
+    // thickness still follows the masses.
+    masses = max(masses, smoothstep(0.9, 1, layer_coverage) * (0.45 + 0.4 * saturate(big)));
     float scattered = saturate((small - (0.7 - coverage * 0.25)) / 0.12) * k.speckle;
     float skirt = k.skirt * smoothstep(low - 0.16, low - 0.04, big);
     return max(max(masses, scattered), skirt);
