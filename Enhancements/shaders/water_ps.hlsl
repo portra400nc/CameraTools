@@ -8,6 +8,7 @@
 #include "common.hlsli"
 #include "sky.hlsli"
 #include "sky_octahedron.hlsli"
+#include "sky_camera.hlsli"
 
 Texture2D<float> game_depth : register(t0);         // the game's own copy of the opaque scene's depth, which its water reads
 Texture2D<float3> scene : register(t16);            // the HDR scene as the first water draw found it
@@ -204,31 +205,34 @@ float4 main(float4 position : SV_Position) : SV_Target0
         discard;
     float2 uv = position.xy * render_size.zw;
     float3 at = view_position(uv, position.z);
+    // The turn between view and world is the dome's (sky_camera.hlsli), as the sky's and the clouds' is: the pushed
+    // camera's lags, so the waves' up and the mirrored sky swung against the sky as the camera turned or a lens sample
+    // shifted it.
     float3x3 to_view = (float3x3)world_to_view;
     float3 eye_offset = float3(world_to_view[0].w, world_to_view[1].w, world_to_view[2].w);
-    float3 world = mul(transpose(to_view), at - eye_offset);
+    float3 world = sky_world_from_view(at) - mul(transpose(to_view), eye_offset);
     // The meters a pixel covers on the water here, along the view.
     float pixel_m = length(at) / max(projection_scale, 1);
     WaveField field = wave_field(world.xz);
     float2 slope = wave_slope(world.xz, pixel_m, 0, field);
     float3 n_world = normalize(float3(-slope.x, 1, -slope.y));
-    float3 n = normalize(mul(to_view, n_world));
+    float3 n = normalize(sky_view_from_world(n_world));
     // The mirrored ray follows only the waves a meter and longer: the small ripples' reflections would change from
     // pixel to pixel and frame to frame.
     float2 swell = wave_slope(world.xz, pixel_m, 1, field);
-    float3 n_mirror = normalize(mul(to_view, normalize(float3(-swell.x, 1, -swell.y))));
+    float3 n_mirror = normalize(sky_view_from_world(normalize(float3(-swell.x, 1, -swell.y))));
     float3 v = -normalize(at);
-    float3 v_world = mul(transpose(to_view), v);
+    float3 v_world = sky_world_from_view(v);
     float nv = saturate(dot(n, v));
     float fresnel = kWaterF0 + (1 - kWaterF0) * pow(1 - nv, 5);
 
     // What the surface mirrors: the frame, else the sky. At a low view a long wave tilts the mirrored ray down into the
     // water, where it met the bed through the frame and flickered as the wave passed; a slope that steep hides behind
     // the next wave, so the ray rises at least half as steeply as off still water.
-    float3 r_world = mul(transpose(to_view), reflect(-v, n_mirror));
+    float3 r_world = sky_world_from_view(reflect(-v, n_mirror));
     r_world.y = max(r_world.y, 0.5 * max(v_world.y, 0));
     r_world = normalize(r_world);
-    float3 r = mul(to_view, r_world);
+    float3 r = sky_view_from_world(r_world);
     float3 toward_sky = normalize(float3(r_world.x, max(r_world.y, 0.01), r_world.z));
     float4 clouds = cloud_sky.SampleLevel(linear_wrap, octahedron_uv(toward_sky), 0);
     float3 sky = air_light(toward_sky) * sky_scale * (1 - saturate(clouds.a)) + max(clouds.rgb, 0);

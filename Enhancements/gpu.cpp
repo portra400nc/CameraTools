@@ -3410,7 +3410,15 @@ namespace enhancements
         // UAV takes the last slot, after any render target the game's water draw binds.
         ID3D11UnorderedAccessView *marks = water_marks_.uav(), *none = nullptr;
         context_->OMSetRenderTargetsAndUnorderedAccessViews(D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, nullptr, nullptr, kWaterMarksSlot, 1, &marks, nullptr);
+        // b7 the dome's camera turn, which the game's draw may use for its own; put back after.
+        ID3D11Buffer *game_b7 = nullptr;
+        context_->PSGetConstantBuffers(7, 1, &game_b7);
+        ID3D11Buffer *const sky_turn[] = { sky_camera() };
+        context_->PSSetConstantBuffers(7, 1, sky_turn);
         draw_in_place(w, water_ps_.Get(), ours, water_blend_.Get());
+        context_->PSSetConstantBuffers(7, 1, &game_b7);
+        if (game_b7)
+            game_b7->Release();
         context_->OMSetRenderTargetsAndUnorderedAccessViews(D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, nullptr, nullptr, kWaterMarksSlot, 1, &none, nullptr);
         if (game_depth)
             game_depth->Release();
@@ -3516,26 +3524,28 @@ namespace enhancements
         c->Unmap(sky_camera_frame_cb_.Get(), 0);
         ComPtr<ID3D11ComputeShader> game_cs;
         c->CSGetShader(&game_cs, nullptr, nullptr);
-        ID3D11Buffer *game_cs_cb = nullptr;
-        c->CSGetConstantBuffers(0, 1, &game_cs_cb);
+        ID3D11Buffer *game_cs_cb[2] = {};
+        c->CSGetConstantBuffers(0, 2, game_cs_cb);
         ID3D11ShaderResourceView *game_cs_srv = nullptr;
         c->CSGetShaderResources(0, 1, &game_cs_srv);
         ID3D11UnorderedAccessView *game_cs_uav = nullptr;
         c->CSGetUnorderedAccessViews(0, 1, &game_cs_uav);
-        ID3D11Buffer *const frame_cb[] = { sky_camera_frame_cb_.Get() };
+        // b0 the dome draw's constants, this frame's pushed camera, which the turn is fitted against.
+        ID3D11Buffer *const frame_cb[] = { constants_.Get(), sky_camera_frame_cb_.Get() };
         ID3D11ShaderResourceView *const in[] = { sky_direction_.srv() };
         ID3D11UnorderedAccessView *const out[] = { sky_camera_uav_.Get() };
         c->CSSetShader(sky_camera_cs_.Get(), nullptr, 0);
-        c->CSSetConstantBuffers(0, 1, frame_cb);
+        c->CSSetConstantBuffers(0, 2, frame_cb);
         c->CSSetShaderResources(0, 1, in);
         c->CSSetUnorderedAccessViews(0, 1, out, nullptr);
         c->Dispatch(1, 1, 1);
         c->CSSetShader(game_cs.Get(), nullptr, 0);
-        c->CSSetConstantBuffers(0, 1, &game_cs_cb);
+        c->CSSetConstantBuffers(0, 2, game_cs_cb);
         c->CSSetShaderResources(0, 1, &game_cs_srv);
         c->CSSetUnorderedAccessViews(0, 1, &game_cs_uav, nullptr);
-        if (game_cs_cb)
-            game_cs_cb->Release();
+        for (ID3D11Buffer *b : game_cs_cb)
+            if (b)
+                b->Release();
         if (game_cs_srv)
             game_cs_srv->Release();
         if (game_cs_uav)
