@@ -28,10 +28,12 @@ namespace CameraTools
         private static readonly Dictionary<WeatherKind, WeatherLook> Looks = new()
         {
             [WeatherKind.Cloudy] = new(Stratocumulus, 75f, 1200f, 800f, 600f, 0.1f, 1f, 1f, 1f, 0.15f, 1.5f, 0.02f, 0.45f, Banks: 0.4f, BankSize: 80f),
-            // Rain's exposure is a rainy-road photo's: a pale gray sky (190 of 255) over dark wet road (64); its deck and mist
-            // showed a quarter as bright as the light they sent onto the ground.
-            [WeatherKind.Rain] = new(Stratus, 97f, 900f, 900f, 800f, 0.1f, 1f, 0.6f, 0.8f, 0.3f, 3f, 0.006f, 0.12f, Rain: 0.5f, Banks: 0.1f, BankSize: 80f, Exposure: 1.5f, SkyEv: 2.3f) { Scud = 0.5f },
-            [WeatherKind.Thunderstorm] = new(Stratus, 100f, 900f, 2500f, 1000f, 0.14f, 1f, 0.4f, 0.6f, 0.35f, 4f, 0.006f, 0.06f, Rain: 1f, Lightning: 1f, Banks: 0.15f, BankSize: 80f, Exposure: 1f) { Scud = 0.6f },
+            // Rain's exposure is the user's rainy-road photo's (.work/rain-tune/ref-road.jpg): a pale gray sky (188 of 255)
+            // over dark wet road (44), the distance fading gray but readable for kilometers. With the deck whole, the earlier
+            // +1.5 EV and the clouds' and mist's +2.3 EV lift turned the sky and the distance white (rt-0.png); a storm sits a
+            // half stop darker, its mist a little thinner so the distance still reads.
+            [WeatherKind.Rain] = new(Stratus, 97f, 900f, 900f, 800f, 0.1f, 1f, 0.6f, 0.8f, 0.3f, 3f, 0.006f, 0.12f, Rain: 0.5f, Banks: 0.1f, BankSize: 80f, Exposure: -0.7f) { Scud = 0.5f },
+            [WeatherKind.Thunderstorm] = new(Stratus, 100f, 900f, 2500f, 1000f, 0.14f, 1f, 0.4f, 0.6f, 0.35f, 3f, 0.006f, 0.06f, Rain: 1f, Lightning: 1f, Banks: 0.15f, BankSize: 80f, Exposure: -1.2f) { Scud = 0.6f },
             // Snow is bright: a thinner, broken deck lit through, a whiter sky, more of the sun let through, and more
             // exposure, as the snow on the ground lights the air and the game lights its snowy world dimly.
             [WeatherKind.Snow] = new(Stratocumulus, 80f, 1200f, 600f, 600f, 0.08f, 1f, 1f, 1.3f, 0.45f, 5f, 0.012f, 0.7f, Banks: 0.5f, BankSize: 60f, Exposure: 1.5f),
