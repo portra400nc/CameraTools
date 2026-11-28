@@ -244,6 +244,9 @@ void march_layer(float3 origin, float3 dir, float t0, float t1, float jitter, bo
     // the map: the air takes the far ones into the haze, where the old fade thinned them from the start, and a fade over
     // only the last 30% left a bright band of layer ending above the horizon (.work/clouds/kinds round14).
     float reach = cloud_map_extent * 0.35;
+    float2 under = light_under_other_layer();
+    float3 last_light = 0;
+    float last_fade = 1;
     for (uint i = 0; i < cloud_steps * 2 && t < t1 && m.transmittance > 0.01; i++)
     {
         float3 p = origin + dir * t;
@@ -304,19 +307,30 @@ void march_layer(float3 origin, float3 dir, float t0, float t1, float jitter, bo
         if (lit_samples++ % 2 == 0)
             od = depth_toward_light(p, l, t > kNearLight);
         float lit = volume_scattered(c, od);
-        float3 light = (physical ? physical_sunlight(origin, p) : sun) * lit + sky * sky_reaching(p, h);
+        float3 light = (physical ? physical_sunlight(origin, p) : sun) * lit * under.x + sky * sky_reaching(p, h) * under.y;
         // The RDR2 style's clouds stand bright but short of white, so their gray shading shows: at full light they burned
         // to flat white over the sky (.work/rdr-clouds/v6-mix1.png).
         light *= kRdrBrightness;
         float through = exp(-sigma * step);
         float fade = physical ? 1 - smoothstep(0.3, 1, t / reach) : exp(-t / cloud_fade);
         float taken = m.transmittance * (1 - through);
+        last_light = light;
+        last_fade = fade;
         m.inscatter += taken * light * fade;
         m.opacity += taken * fade;
         m.weighted += taken * t;
         m.taken_all += taken;
         m.transmittance *= through;
         t += step;
+    }
+    // A march that stopped inside a cloud, all but a hundredth of the light taken, gives the cloud that hundredth too:
+    // left to the sky behind, it showed the sun's bright aureole through a storm's 2.5 km deck
+    // (.work/rdr-clouds/storm-nomist.png).
+    if (m.transmittance <= 0.01)
+    {
+        m.inscatter += m.transmittance * last_light * last_fade;
+        m.opacity += m.transmittance * last_fade;
+        m.transmittance = 0;
     }
 }
 
