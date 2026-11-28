@@ -141,19 +141,27 @@ float depth_toward_light(float3 p, float3 l, bool far)
     // The RDR2 style is seen thin and shaded thick, as Bauer's clouds take their sun's transmittance from a lookup tuned
     // apart from the view: at one density, 0.1 a meter banded the tops at the march's steps (.work/deck-screens/mapped15.png)
     // and 0.005 left them flat white (mapped18.png).
-    return depth * rdr_look().light / rdr_look().view;
+    return depth;
 }
+
+// The optical depth the RDR2 style shades with: the depth toward the light thickened per type.
+float thickened(float depth) { return depth * rdr_look().light / rdr_look().view; }
 
 // Sunlight scattered toward the eye after Frostbite (Hillaire 2016, 5.6): octaves of multiple scattering, each through
 // a quarter of the optical depth, 0.7 as strong and half as forward, of a forward and a weaker backward Henyey-Greenstein
 // lobe. A real cloud scatters its light a thousand times (Disney's reference renders it so) and glows white through:
 // three octaves at half strength left the Disney cloud gray at noon.
-float volume_scattered(float c, float od)
+// How low the sun stands for the clouds' light, 0 from 17 degrees up to 1 at the horizon.
+float low_sun() { return 1 - smoothstep(0.02, 0.3, cloud_toward_sun.y); }
+
+// The forward lobe passes through the cloud at its seen thickness, thin, so the rims toward a low sun glow as they do;
+// through the thickened depth they stood dark brown against a sunrise (.work/rain-tune/sunrise-now.png).
+float volume_scattered(float c, float od, float thin)
 {
     float lit = 0, a = 1, b = 1, g = 1;
     [unroll] for (int k = 0; k < 5; k++)
     {
-        lit += b * (0.55 * henyey_greenstein(c, 0.8 * g) + 0.45 * henyey_greenstein(c, -0.3 * g)) * exp(-od * a);
+        lit += b * (0.55 * henyey_greenstein(c, 0.8 * g) * exp(-thin * a) + 0.45 * henyey_greenstein(c, -0.3 * g) * exp(-od * a));
         a *= 0.25;
         b *= 0.7;
         g *= 0.5;
@@ -161,8 +169,10 @@ float volume_scattered(float c, float od)
     // Through a thick deck the light diffuses rather than dying away: two-stream transmission, 1 / (1 + 3/4 (1 - g) od) at
     // g = 0.85, of a white cloud's light, over half the optical depth, as our density 0.1 is some twice a real deck's. With
     // the octaves alone a rain deck's base went black at noon (.work/clouds/weather rainlook4); a real nimbostratus passes
-    // some 15% and its base is the brightest thing under it.
-    return max(lit, 0.24 / (1 + 0.056 * od));
+    // some 15% and its base is the brightest thing under it. A low sun lights a cloud from the side, where the sky lights
+    // the shade blue: the floor's orange through every cloud left a sunrise's clouds flat brown, their shade as bright as
+    // their lit side (.work/rain-tune/sunrise-now.png), so it fades out below 15 degrees of sun.
+    return max(lit, 0.24 / (1 + 0.056 * od) * smoothstep(0, 0.26, cloud_toward_sun.y));
 }
 
 // The share of the sky's light reaching p, after Frostbite (Hillaire 2016, 5.6): from the sky above, stronger up the
@@ -177,7 +187,11 @@ float sky_reaching(float3 p, float h)
     // The RDR2 style's cloud over a point hides the sky as thick as it hides the sun: seen at the march's thin density,
     // the undersides took the whole sky's light and every cloud stood flat white (.work/rdr-clouds/v1-mix1.png).
     above *= rdr_look().light / rdr_look().view;
-    return (0.25 + 0.75 * pow(saturate(h), 0.7)) * lerp(0.3, 1, exp(-above * 0.3)) + 0.25 * (1 - h);
+    float reach = (0.25 + 0.75 * pow(saturate(h), 0.7)) * lerp(0.3, 1, exp(-above * 0.3)) + 0.25 * (1 - h);
+    // Under a low sun the shaded sides face the open sky and its bright horizon, not only the sky overhead through the
+    // cloud: a sunrise's clouds took a tenth of the sky's light and stood as brown silhouettes, where a photo's shade is
+    // as bright as the blue sky behind it (.work/rain-tune/ref-sunrise.png, sunrise-ab4.png).
+    return lerp(reach, max(reach, 0.9), low_sun());
 }
 
 // What the march carries from layer to layer along a ray.
@@ -236,7 +250,7 @@ void march_layer(float3 origin, float3 dir, float t0, float t1, float jitter, bo
     float t = t0 + jitter * coarse;
     bool inside = false;
     uint empty = 0, lit_samples = 0;
-    float od = 0;
+    float thin = 0;
     float found = 0;
     float clear = t0;  // the last sample in clear air, which the RDR2 style refines its entry from
     bool was_clear = true;
@@ -305,12 +319,14 @@ void march_layer(float3 origin, float3 dir, float t0, float t1, float jitter, bo
         // The light toward the sun changes slowly along a ray inside a cloud: every other small sample takes the last one's,
         // which halves the light samples, the march's largest cost.
         if (lit_samples++ % 2 == 0)
-            od = depth_toward_light(p, l, t > kNearLight);
-        float lit = volume_scattered(c, od);
+            thin = depth_toward_light(p, l, t > kNearLight);
+        float lit = volume_scattered(c, thickened(thin), thin);
         float3 light = (physical ? physical_sunlight(origin, p) : sun) * lit * under.x + sky * sky_reaching(p, h) * under.y;
         // The RDR2 style's clouds stand bright but short of white, so their gray shading shows: at full light they burned
-        // to flat white over the sky (.work/rdr-clouds/v6-mix1.png).
-        light *= kRdrBrightness;
+        // to flat white over the sky (.work/rdr-clouds/v6-mix1.png). Under a low sun they stand up to twice as bright: a
+        // sunrise's sky glow, far brighter than they, made them dim brown shapes and the exposure had to come down for it,
+        // where a photo's lit clouds are as bright as the sky behind them (.work/rain-tune/ref-sunrise.png).
+        light *= kRdrBrightness * (1 + 1.2 * low_sun());
         float through = exp(-sigma * step);
         float fade = physical ? 1 - smoothstep(0.3, 1, t / reach) : exp(-t / cloud_fade);
         float taken = m.transmittance * (1 - through);
