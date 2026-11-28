@@ -20,6 +20,22 @@ void use_layer(uint i)
     layer_type = i == 0 ? cloud_type : cloud_mid_type;
 }
 
+// The share of the sun's light (x) and the sky's (y) that reaches the current layer through the other one when that one
+// lies over it: a near-whole deck passes a twentieth of the sun and a third of the sky, so scud shows dark under it; a broken
+// one, all. The march lights a layer as if nothing stood over it, so scud under a rain deck took the full sun and glowed
+// white toward it (.work/rdr-clouds/storm-fix.png).
+float2 light_under_other_layer()
+{
+    if (cloud_layers < 1.5)
+        return 1;
+    uint other = 1 - layer_index;
+    float other_base = other == 0 ? cloud_base : cloud_mid_base;
+    if (other_base < layer_base + layer_thickness)
+        return 1;
+    float o = smoothstep(0.6, 1, other == 0 ? cloud_coverage : cloud_mid_coverage);
+    return float2(1 - 0.95 * o, 1 - 0.7 * o);
+}
+
 Texture3D<float> lattice : register(t6);    // noise_lattice() in core/plan.h, as the light shafts read it
 Texture2D<float4> pattern_texture : register(t11);  // the pattern's Azurite Weathers II texture: painted gray, alpha the cover
 SamplerState linear_wrap : register(s3);
@@ -87,63 +103,76 @@ float2 pattern_at(float2 c)
     return float2(cover, dot(p.rgb, float3(0.2126, 0.7152, 0.0722)));
 }
 
-// The towers' weather (towering cumulus and cumulonimbus): towers scattered one to a cell of six cloud sizes, standing in as many cells as
-// Coverage asks, each a cluster of four domes around its middle, as a tower stacks turrets: a central one 0.55 to 1 high
-// and three broad shoulders beside it, 0.3 to 0.7 of its height, every rim warped by broad noise. The domes fall off as 1 - d^2 toward their
-// rims, so the shape noise forms billows over the sides. One dome a tower stood as the same bell everywhere, and a flat
-// one (1 - d^4) as a capsule; the broad patches of cloud_weather rise to a plateau, which left smooth blobs or an overcast.
-float cloud_towers(float2 c)
+static const float kRdrFirst = 5;   // ENHANCEMENTS_CLOUD_TYPE_RDR_CUMULUS, the first of the RDR2 style's five
+
+// One type of the RDR2 style (Bauer, SIGGRAPH 2019, "Creating the Atmospheric World of Red Dead Redemption 2"): its
+// weather, and the height profile a cloud stands by over it, as his cloud map and height LUT shape them.
+struct RdrLook
 {
-    float cell = layer_size * 6;
-    float2 warp = float2(cloud_fbm(float3(c / cell * 1.7, 3.1), 2), cloud_fbm(float3(c / cell * 1.7 + 4.3, 6.7), 2)) - 0.5;
-    float2 p = c / cell + warp * 0.35;
-    int2 home = int2(floor(p));
-    float w = 0;
-    for (int y = -1; y <= 1; y++)
-        for (int x = -1; x <= 1; x++)
-        {
-            int2 at = home + int2(x, y);
-            uint2 a = cloud_hash(at), b = cloud_hash(at + int2(7919, 104729));
-            float4 r = float4(a & 0xffffu, b & 0xffffu) / 65535.0;
-            if (r.x >= layer_coverage)
-                continue;
-            float2 center = at + 0.3 + 0.4 * r.yz;
-            float radius = 0.2 + 0.2 * r.w;
-            float height = lerp(0.55, 1, frac(r.w * 7.31));
-            for (int k = 0; k < 4; k++)
-            {
-                float4 q = float4(cloud_hash(at * 4 + int2(k * 31 + 5, k * 17 + 11)) & 0xffffu, cloud_hash(at * 4 + int2(k * 13 + 3, k * 29 + 7)) & 0xffffu) / 65535.0;
-                // The first is the central turret; the others are broad shoulders to its sides, up to its radius out.
-                float2 dome = center + (k == 0 ? 0 : (q.xy - 0.5) * 2.2 * radius);
-                float size = radius * (k == 0 ? 0.7 : lerp(0.55, 0.85, q.z));
-                float tall = height * (k == 0 ? 1 : lerp(0.3, 0.7, q.w));
-                float d = length(p - dome) / size;
-                w = max(w, tall * saturate(1 - d * d));
-            }
-            // A cumulonimbus's anvil: a thin, wide footprint around the tower, which the type's spread fills only near
-            // the top of the layer.
-            if (layer_type == 3)
-            {
-                float d = length(p - center) / (radius * 2.5);
-                w = max(w, 0.08 * saturate(1 - d * d));
-            }
-        }
-    return w;
+    float mass;         // the masses' noise cell, in cloud sizes
+    float stretch;      // how much longer than wide the masses are along the wind
+    float ramp;         // the weather's rise past the coverage threshold: a small ramp stands crisp heaps, a large one soft
+    float speckle;      // how far up the scattered small clouds' weather reaches, 0 none
+    float cover;        // added to Coverage: an overcast closes, a storm cell stands alone
+    float3 rise;        // the threshold over the layer's height h: x + y h + z h^2
+    float shelf;        // a storm's shelf: how far the threshold falls near the base, spreading it wide
+    float anvil;        // and near the top, spreading it into an anvil
+    float carve;        // how deep the detail eats into the body
+    float2 width;       // the carve's softness at the base and at the top
+    float light;        // how much thicker than the layer's density the light lookup sees the cloud
+    float cells;        // how far the small noise breaks the masses into cells: a layer's lumpy rolls; 0 for the heaps,
+                        // whose height it would raise into spires (.work/deck-screens/headings.png)
+    float skirt;        // a storm's broad low weather around each cell, which only the shelf's low threshold clears: the
+                        // weather falling off as fast as the cell left the shelf barely wider than the tower
+    float lean;         // how far the tops lean downwind, as a share of the layer's thickness
+    float view;         // its density over the layer's, as the eye sees it: thin puffs see-through at their rims, as soft as
+                        // the talk's; at the heaps' density they stood as hard-edged stickers (.work/rdr-clouds/compare-rolls.png)
+};
+
+// Cumulus, stratocumulus, stratus, cumulonimbus, altocumulus. A threshold rising with the square of the height stands a
+// dome over each rounded peak of the weather; a linear rise tapers it; a rise mostly linear and steep flattens a roll.
+static const RdrLook kRdrLooks[5] =
+{
+    { 7, 1.4, 0.22, 0.12, 0, float3(0.08, 0.25, 0.65), 0, 0, 2.4, float2(0.14, 0.45), 20, 0, 0, 0.12, 4 },
+    { 4, 2.2, 0.3, 0.15, 0.15, float3(0.06, 0.6, 0.3), 0, 0, 2.0, float2(0.14, 0.4), 15, 0.55, 0, 0.2, 4 },
+    { 9, 2.0, 0.3, 0, 0.7, float3(0.05, 0.3, 0.2), 0, 0, 2.0, float2(0.12, 0.45), 80, 0.3, 0, 0.1, 6 },
+    { 10, 1.0, 0.25, 0, 0.1, float3(0.35, 0.1, 0.45), 0.92, 0.5, 2.0, float2(0.1, 0.4), 25, 0, 0.3, 0.06, 6 },
+    { 2.5, 1.6, 0.35, 0.45, -0.1, float3(0.1, 0.5, 0.35), 0, 0, 2.2, float2(0.25, 0.5), 10, 0.3, 0, 0.15, 1.5 },
+};
+
+RdrLook rdr_look() { return kRdrLooks[clamp((int)layer_type - (int)kRdrFirst, 0, 4)]; }
+
+// The RDR2 style's weather: broad masses, warped so they wander, and scattered small clouds, whose noise changes in place
+// as the wind carries them, so clouds form, grow and dissolve on their own instead of sliding by as fixed shapes. The
+// masses turn over in about forty cloud sizes of travel, the small clouds, two across, in ten, drifting a little across
+// the wind. The masses rise straight from the noise, falling off from each peak as a dome needs: through a smoothstep
+// they stood flat-topped and the threshold cut columns from them (.work/deck-screens/headings2.png); the small noise makes
+// only low clouds of its own, as riding on the masses its narrow peaks rose as spires (headings.png).
+float rdr_weather(float2 c)
+{
+    RdrLook k = rdr_look();
+    float2 wind = float2(cos(radians(cloud_pad)), sin(radians(cloud_pad)));
+    float2 p = float2(dot(c, wind) / (layer_size * layer_stretch * k.stretch), dot(c, float2(-wind.y, wind.x)) / layer_size);
+    float t = cloud_evolve / max(layer_size, 1);
+    float2 q = p / k.mass;
+    q += (float2(cloud_fbm(float3(q * 0.5, 0.5 + t / 90), 2), cloud_fbm(float3(q * 0.5 + float2(5.2, 7.1), 1.8 + t / 90), 2)) - 0.5) * 0.8;
+    float big = cloud_fbm(float3(q, t / 40), 4);
+    float small = cloud_fbm(float3(p / 2.2 + float2(0, t * 0.02), t / 10 + 11.3), 3);
+    float coverage = saturate(layer_coverage + k.cover);
+    float low = 0.68 - coverage * 0.3;
+    float masses = saturate((big - low) / k.ramp) * (1 - k.cells * (1 - smoothstep(0.35, 0.65, small)));
+    // A whole layer, as rain and storms ask for, has no gap: at full coverage the masses still left clear patches kilometers
+    // wide where the noise ran low, and the rain deck stood open over the camera (.work/rain-tune/deck-test.png). Its
+    // thickness still follows the masses.
+    masses = max(masses, smoothstep(0.9, 1, layer_coverage) * (0.45 + 0.4 * saturate(big)));
+    float scattered = saturate((small - (0.7 - coverage * 0.25)) / 0.12) * k.speckle;
+    float skirt = k.skirt * smoothstep(low - 0.16, low - 0.04, big);
+    return max(max(masses, scattered), skirt);
 }
 
 // The weather map's value at a point of cloud space (world x and z plus the drift): 0 clear sky to 1 where the clouds
-// stand thickest and tallest, as Coverage spreads or thins them. Broad warped patches some six cells across, drawn out
-// along the wind; the shape noise gives the clouds inside them their bodies.
+// stand thickest and tallest, the RDR2 style's.
 float cloud_weather(float2 c)
 {
-    if (layer_type >= 3)    // ENHANCEMENTS_CLOUD_TYPE_CUMULONIMBUS and _TOWERING
-        return cloud_towers(c);
-    float2 wind = float2(cos(radians(cloud_pad)), sin(radians(cloud_pad)));
-    float2 p = float2(dot(c, wind) / (layer_size * layer_stretch), dot(c, float2(-wind.y, wind.x)) / layer_size) / 6;
-    float wx = cloud_fbm(float3(p * 0.5, 0.5), 2) - 0.5;
-    float wz = cloud_fbm(float3(p * 0.5 + float2(5.2, 7.1), 1.8), 2) - 0.5;
-    p += float2(wx, wz) * 1.5;
-    float f = cloud_fbm(float3(p, 2.5), 5);
-    float low = 0.5 + (0.5 - layer_coverage) * 0.45 - 0.12;
-    return smoothstep(low, low + 0.35, f);
+    return rdr_weather(c);
 }

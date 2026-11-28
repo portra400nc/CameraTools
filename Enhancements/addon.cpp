@@ -406,6 +406,8 @@ namespace enhancements
         float dof_focus = 0;
         // Meters the clouds drifted along world x and z, wrapped well inside float precision.
         float cloud_wind[2] = { 0, 0 };
+        // Meters the wind has carried the clouds in all, wrapped at a thousand kilometers: the RDR2 style's weather evolves by it.
+        float cloud_travel = 0;
         // The auto exposure's stops ReShade.log last named, and when; it names them again once they move half a stop, at
         // most every 5 seconds.
         std::optional<float> logged_exposure;
@@ -1098,6 +1100,8 @@ namespace enhancements
                 if (trace_gpu.sky_version() != 0 && trace_gpu.light() && trace_gpu.set_sky(trace_gpu.light()->sky, 0))
                     log(reshade::log::level::info, "the traced scene's sky is its own again.");
                 live_sky.reset();
+                gpu.set_physical_sky({}, 0);
+                trace_gpu.set_cloud_sky(nullptr);
                 return;
             }
             // The sky's sun from the bodies, or from the camera's sky sun before any came.
@@ -1144,6 +1148,9 @@ namespace enhancements
             draw.overcast = overcast();
             game_lights_box.take(game_lights, game_lights_seen);
             sky_draw = draw;
+            // The traced shot's rays meet the clouds over the physical sky.
+            gpu.set_physical_sky(live_sky->map.texels, live_sky->version);
+            trace_gpu.set_cloud_sky(gpu.traced_cloud_sky());
             if (live_sky->version != trace_gpu.sky_version() && trace_gpu.set_sky(live_sky->map, live_sky->version))
             {
                 const Vec3f &h = live_sky->horizon;
@@ -1401,6 +1408,8 @@ namespace enhancements
                         const float radians = settings.clouds.wind_direction * 0.01745329f, step = settings.clouds.wind_speed * frame_seconds;
                         cloud_wind[0] = std::fmod(cloud_wind[0] + std::cos(radians) * step, 1.0e5f);
                         cloud_wind[1] = std::fmod(cloud_wind[1] + std::sin(radians) * step, 1.0e5f);
+                        cloud_travel = std::fmod(cloud_travel + step, 1.0e6f);
+                        gpu.set_cloud_travel(cloud_travel);
                         // A screenshot's frames, summed for its supersampling, march the clouds at the full size.
                         CloudSettings lit = settings.clouds;
                         lit.sun *= overcast_sky();

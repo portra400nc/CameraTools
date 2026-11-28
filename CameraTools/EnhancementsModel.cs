@@ -196,18 +196,19 @@ namespace CameraTools
         public const float ChromaticRed = 0.0005f, ChromaticBlue = 0.0012f;
         // Light shafts' Quality: Low, Medium and High as samples along each ray.
         private static readonly uint[] ShaftSteps = { 24, 48, 96 };
-        // Clouds' Types, by index (Last type's value). The volume types draw the add-on's clouds, Disney's cloud or our
-        // noise; High patches and Cirrus stay Azurite's paintings. Layered rolls its layers (LayeredSky) and sets no rows.
+        // Clouds' Types, by index (Last type's value). The volume types draw the add-on's RDR2-style clouds (since
+        // 2026-11-28, in place of our noise and Disney's cloud), wide and flat as Bauer's but for the storm; High patches
+        // and Cirrus stay Azurite's paintings. Layered rolls its layers (LayeredSky) and sets no rows.
         public static readonly CloudKind[] CloudKinds =
         {
-            new("Altocumulus", 75f, 3000f, 700f, 500f, 0.1f, 0.8f, 1f, EnhancementsCloudType.Stratocumulus, EnhancementsCloudPatternKind.Noise, EnhancementsCloudPatternKind.Puffs),
-            new("Stratocumulus", 75f, 2200f, 700f, 500f, 0.1f, 0.8f, 1f, EnhancementsCloudType.Stratocumulus, EnhancementsCloudPatternKind.Noise, EnhancementsCloudPatternKind.Broken),
-            new("Stratus", 88f, 1300f, 400f, 1000f, 0.1f, 0.5f, 1.3f, EnhancementsCloudType.Stratus, EnhancementsCloudPatternKind.Noise, EnhancementsCloudPatternKind.Overcast),
-            new("Cumulus", 50f, 2000f, 1500f, 400f, 0.1f, 0.8f, 1f, EnhancementsCloudType.Cumulus, EnhancementsCloudPatternKind.Noise, EnhancementsCloudPatternKind.Heaps),
-            new("High patches", 45f, 4500f, 400f, 200f, 0.03f, 0.9f, 2.5f, EnhancementsCloudType.Stratocumulus, EnhancementsCloudPatternKind.Patches, EnhancementsCloudPatternKind.Patches),
-            new("Cirrus", 55f, 8000f, 300f, 800f, 0.002f, 1f, 3f, EnhancementsCloudType.Stratus, EnhancementsCloudPatternKind.Streaks, EnhancementsCloudPatternKind.Streaks),
-            new("Layered", 50f, 2000f, 1500f, 400f, 0.1f, 0.8f, 1f, EnhancementsCloudType.Cumulus, EnhancementsCloudPatternKind.Noise, EnhancementsCloudPatternKind.Heaps),
-            new("Towering cumulus", 40f, 2000f, 9000f, 3000f, 0.1f, 0.8f, 1f, EnhancementsCloudType.Towering, EnhancementsCloudPatternKind.Noise, EnhancementsCloudPatternKind.Heaps),
+            new("Altocumulus", 50f, 3600f, 500f, 260f, 0.1f, 1f, 1f, EnhancementsCloudType.RdrAltocumulus, EnhancementsCloudPatternKind.Noise, EnhancementsCloudPatternKind.Puffs),
+            new("Stratocumulus", 50f, 1200f, 700f, 600f, 0.1f, 1f, 1f, EnhancementsCloudType.RdrStratocumulus, EnhancementsCloudPatternKind.Noise, EnhancementsCloudPatternKind.Broken),
+            new("Stratus", 55f, 1100f, 900f, 800f, 0.1f, 1f, 1f, EnhancementsCloudType.RdrStratus, EnhancementsCloudPatternKind.Noise, EnhancementsCloudPatternKind.Overcast),
+            new("Cumulus", 45f, 1400f, 1300f, 500f, 0.1f, 1f, 1f, EnhancementsCloudType.RdrCumulus, EnhancementsCloudPatternKind.Noise, EnhancementsCloudPatternKind.Heaps),
+            new("High patches", 45f, 4500f, 400f, 200f, 0.03f, 0.9f, 2.5f, EnhancementsCloudType.RdrAltocumulus, EnhancementsCloudPatternKind.Patches, EnhancementsCloudPatternKind.Patches),
+            new("Cirrus", 55f, 8000f, 300f, 800f, 0.002f, 1f, 3f, EnhancementsCloudType.RdrStratus, EnhancementsCloudPatternKind.Streaks, EnhancementsCloudPatternKind.Streaks),
+            new("Layered", 45f, 1400f, 1300f, 500f, 0.1f, 1f, 1f, EnhancementsCloudType.RdrCumulus, EnhancementsCloudPatternKind.Noise, EnhancementsCloudPatternKind.Heaps),
+            new("Storm cell", 35f, 1300f, 7000f, 1100f, 0.1f, 1f, 1f, EnhancementsCloudType.RdrCumulonimbus, EnhancementsCloudPatternKind.Noise, EnhancementsCloudPatternKind.Heaps),
         };
         // Type's values: a kind's index, but Custom, the user's own shape, keeps value 6 where presets saved it, and the kinds
         // from Layered on follow it.
@@ -457,9 +458,15 @@ namespace CameraTools
             {
                 settings.Clouds = Clouds(values, lens.GameSpeed);
                 LayeredSky.Apply(ref settings, LayeredSky.Current);
+                // A weather's clouds keep its light: rain's and a storm's decks drew as bright as a fair day's.
+                if (weather != null && WeatherRuns(values))
+                {
+                    settings.Clouds.Sun = weather.CloudSun;
+                    settings.Clouds.Ambient = weather.CloudSky;
+                }
             }
-            if (ProbeCloud > 0)
-                ApplyProbeCloud(ref settings, ProbeCloudKinds[ProbeCloud - 1]);
+            if (ProbeRdrMix > 0)
+                ApplyRdrMix(ref settings, RdrMixes[ProbeRdrMix - 1]);
             if (settings.Enabled == 0 && (settings.DepthOfField.Enabled != 0 || settings.LensSoftness.Radius > 0f))
             {
                 settings.Enabled = 1;
@@ -553,51 +560,56 @@ namespace CameraTools
         // For the probe only: Azurite's painted patterns in place of the volume clouds, the fallback the user keeps.
         public static bool ProbePaintedClouds { get; set; }
 
-        // For the probe only while the volume clouds' types are tuned: one type's clouds at its own heights, size, density and
-        // coverage, whatever Type and Weather chose.
-        public readonly record struct ProbeCloudKind(string Name, EnhancementsCloudType Type, float Base, float Thickness, float Size, float Density,
-            float Coverage);
-
-        public static readonly ProbeCloudKind[] ProbeCloudKinds =
-        {
-            new("towering cumulus", EnhancementsCloudType.Towering, 2000f, 9000f, 3000f, 0.3f, 0.4f),
-            new("cumulus", EnhancementsCloudType.Cumulus, 2000f, 1500f, 400f, 0.04f, 0.5f),
-            new("altocumulus", EnhancementsCloudType.Stratocumulus, 3000f, 700f, 500f, 0.04f, 0.75f),
-            new("stratus", EnhancementsCloudType.Stratus, 1300f, 400f, 1000f, 0.08f, 0.88f),
-            new("layered: cumulus under altocumulus and cirrus", EnhancementsCloudType.Cumulus, 2000f, 1500f, 400f, 0.1f, 0.4f),
-        };
-
-        // The kind's index plus one; 0 leaves the clouds as Type and Weather chose them.
-        public static int ProbeCloud { get; set; }
-
-        // The coverage in place of the kind's own, or null.
+        // For the probe only: the coverage in place of the RDR2 sky's own, or null.
         public static float? ProbeCoverage { get; set; }
 
-        // The probe's sunlight, sky light and density for its clouds, by ProbeTowersLook.
-        public static readonly (float Sun, float SkyLight, float Density)[] ProbeTowersLooks =
-            { (1f, 1f, 0.1f), (2f, 1f, 0.1f), (2f, 1.5f, 0.1f), (2f, 1f, 0.04f), (3f, 1.5f, 0.1f) };
-        public static int ProbeTowersLook { get; set; }
+        // For the probe only until the style picker: the RDR2 style's skies (Bauer, SIGGRAPH 2019), each a low layer, a middle
+        // layer over it or none, and the painted cirrus, as his cloud map holds two layers under a cirrus. Wide and flat but
+        // for the storm: his clouds stand several kilometers across and about one tall.
+        public readonly record struct RdrLayer(EnhancementsCloudType Type, float Base, float Thickness, float Size, float Coverage);
+        public readonly record struct RdrMix(string Name, RdrLayer Low, RdrLayer? Middle, float Cirrus);
 
-        private static void ApplyProbeCloud(ref EnhancementsSettings settings, ProbeCloudKind kind)
+        public static readonly RdrMix[] RdrMixes =
         {
-            settings.Clouds.Type = kind.Type;
-            settings.Clouds.Base = kind.Base;
-            settings.Clouds.Thickness = kind.Thickness;
-            settings.Clouds.Size = kind.Size;
-            settings.Clouds.Density = kind.Density;
-            settings.Clouds.Coverage = ProbeCoverage ?? kind.Coverage;
+            new("fair cumulus under altocumulus", new(EnhancementsCloudType.RdrCumulus, 1400f, 1300f, 500f, 0.45f),
+                new(EnhancementsCloudType.RdrAltocumulus, 4300f, 500f, 260f, 0.4f), 0.4f),
+            new("stratocumulus rolls", new(EnhancementsCloudType.RdrStratocumulus, 1200f, 700f, 600f, 0.5f),
+                new(EnhancementsCloudType.RdrAltocumulus, 4000f, 450f, 300f, 0.3f), 0.3f),
+            new("storm cell", new(EnhancementsCloudType.RdrCumulonimbus, 1300f, 7000f, 1100f, 0.35f), null, 0.5f),
+            new("overcast with gaps", new(EnhancementsCloudType.RdrStratus, 1100f, 900f, 800f, 0.55f),
+                new(EnhancementsCloudType.RdrStratocumulus, 3200f, 600f, 500f, 0.35f), 0f),
+            new("high puffs", new(EnhancementsCloudType.RdrAltocumulus, 3600f, 500f, 260f, 0.5f), null, 0.6f),
+        };
+
+        // The mix's index plus one; 0 leaves the clouds as the rest chose them.
+        public static int ProbeRdrMix { get; set; }
+
+        // The Types' Density: the add-on sees it thinner and shades it thicker, per type (kRdrDensity, kRdrLooks).
+        private const float RdrDensity = 0.1f;
+
+        private static EnhancementsCloudLayer RdrLayerOf(RdrLayer layer) => new()
+        {
+            Coverage = ProbeCoverage ?? layer.Coverage, Base = layer.Base, Thickness = layer.Thickness, Size = layer.Size, Stretch = 1f,
+            Density = RdrDensity, Detail = 1f, Type = layer.Type,
+        };
+
+        private static void ApplyRdrMix(ref EnhancementsSettings settings, RdrMix mix)
+        {
+            var low = RdrLayerOf(mix.Low);
+            settings.Clouds.Type = low.Type;
+            settings.Clouds.Base = low.Base;
+            settings.Clouds.Thickness = low.Thickness;
+            settings.Clouds.Size = low.Size;
+            settings.Clouds.Coverage = low.Coverage;
             settings.Clouds.Stretch = 1f;
+            settings.Clouds.Density = RdrDensity;
             settings.CloudPattern.Pattern = EnhancementsCloudPatternKind.Noise;
-            settings.CloudLayers = default;
-            if (kind.Name.StartsWith("layered"))
-                settings.CloudLayers = new EnhancementsCloudLayers
-                {
-                    Middle = 1, Cirrus = 0.5f,
-                    MiddleLayer = new EnhancementsCloudLayer { Coverage = 0.6f, Base = 3500f, Thickness = 700f, Size = 500f, Stretch = 1f, Density = 0.04f, Detail = 0.8f, Type = EnhancementsCloudType.Stratocumulus },
-                };
-            settings.Clouds.Sun *= ProbeTowersLooks[ProbeTowersLook].Sun;
-            settings.Clouds.Ambient *= ProbeTowersLooks[ProbeTowersLook].SkyLight;
-            settings.Clouds.Density = ProbeTowersLooks[ProbeTowersLook].Density;
+            settings.CloudLayers = new EnhancementsCloudLayers { Cirrus = mix.Cirrus };
+            if (mix.Middle is { } middle)
+            {
+                settings.CloudLayers.Middle = 1;
+                settings.CloudLayers.MiddleLayer = RdrLayerOf(middle);
+            }
         }
 
         // The add-on's pattern for a cloud type: its own, or its Azurite painting while the probe asks for the fallback.

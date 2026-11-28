@@ -215,34 +215,34 @@ Check("the table holds 118 fields, each at its own id's place, with the master s
     var cloudLens = new LensView(false, 1.6f, 1, ShotStage.None);
     var cloudFresh = EnhancementValues.Defaults;
     var cloudOff = EnhancementsModel.Settings(cloudFresh, cloudLens).Clouds;
-    Check("the clouds are off by default, Layered, with Altocumulus's rows, sunlight 1, sky light 1, wind 8 m/s toward 30 degrees and 48 steps",
-        cloudOff is { Enabled: 0, Coverage: 0.75f, Base: 3000f, Thickness: 700f, Size: 500f, Stretch: 1f, Density: 0.1f, Detail: 0.8f, Sun: 1f, Ambient: 1f,
-            WindSpeed: 8f, WindDirection: 30f, Steps: 48, Type: EnhancementsCloudType.Stratocumulus }
+    Check("the clouds are off by default, Layered, with Altocumulus's rows, the RDR2 style's, sunlight 1, sky light 1, wind 8 m/s toward 30 degrees and 48 steps",
+        cloudOff is { Enabled: 0, Coverage: 0.5f, Base: 3600f, Thickness: 500f, Size: 260f, Stretch: 1f, Density: 0.1f, Detail: 1f, Sun: 1f, Ambient: 1f,
+            WindSpeed: 8f, WindDirection: 30f, Steps: 48, Type: EnhancementsCloudType.RdrAltocumulus }
         && (int)cloudFresh[Enhancement.CloudType] == EnhancementsModel.LayeredClouds && EnhancementsModel.Detail(EnhancementsModel.Field(Enhancement.CloudType), cloudFresh) == null);
     var cloudOn = EnhancementsModel.Edit(EnhancementsModel.Edit(cloudFresh, Enhancement.Enabled, 1f), Enhancement.Clouds, 1f);
     var cloudCirrus = EnhancementsModel.Edit(cloudOn, Enhancement.CloudType, 5f);
     var cloudStreaks = EnhancementsModel.Settings(cloudCirrus, cloudLens).Clouds;
     Check("Cirrus sets the shape rows and runs Azurite's painted streaks 8000 m up, stretched 3 times along the wind",
-        EnhancementsModel.Settings(cloudCirrus, cloudLens).CloudPattern.Pattern == EnhancementsCloudPatternKind.Streaks && cloudStreaks is { Enabled: 1, Coverage: 0.55f, Base: 8000f, Thickness: 300f, Size: 800f, Density: 0.002f, Detail: 1f, Stretch: 3f, Type: EnhancementsCloudType.Stratus }
+        EnhancementsModel.Settings(cloudCirrus, cloudLens).CloudPattern.Pattern == EnhancementsCloudPatternKind.Streaks && cloudStreaks is { Enabled: 1, Coverage: 0.55f, Base: 8000f, Thickness: 300f, Size: 800f, Density: 0.002f, Detail: 1f, Stretch: 3f, Type: EnhancementsCloudType.RdrStratus }
         && EnhancementsModel.CloudsRun(cloudCirrus) && !EnhancementsModel.CloudsRun(EnhancementsModel.Edit(cloudCirrus, Enhancement.Enabled, 0f)));
     var cloudCustom = EnhancementsModel.Edit(cloudCirrus, Enhancement.CloudHeight, 9000f);
     Check("moving a shape row makes Type Custom and keeps the last type's streaks",
-        (int)cloudCustom[Enhancement.CloudType] == EnhancementsModel.CustomClouds && EnhancementsModel.Settings(cloudCustom, cloudLens).Clouds is { Base: 9000f, Stretch: 3f, Type: EnhancementsCloudType.Stratus });
+        (int)cloudCustom[Enhancement.CloudType] == EnhancementsModel.CustomClouds && EnhancementsModel.Settings(cloudCustom, cloudLens).Clouds is { Base: 9000f, Stretch: 3f, Type: EnhancementsCloudType.RdrStratus });
     var cloudStratus = EnhancementsModel.Edit(cloudCustom, Enhancement.CloudType, 2f);
     Check("Stratus after Custom sets its own rows and draws volume stratus",
         EnhancementsModel.Settings(cloudStratus, cloudLens).CloudPattern.Pattern == EnhancementsCloudPatternKind.Noise
-        && EnhancementsModel.Settings(cloudStratus, cloudLens).Clouds is { Coverage: 0.88f, Base: 1300f, Size: 1000f, Detail: 0.5f, Type: EnhancementsCloudType.Stratus }
+        && EnhancementsModel.Settings(cloudStratus, cloudLens).Clouds is { Coverage: 0.55f, Base: 1100f, Size: 800f, Detail: 1f, Type: EnhancementsCloudType.RdrStratus }
         && (int)cloudStratus[Enhancement.CloudType] == 2);
     EnhancementsModel.ProbePaintedClouds = true;
     Check("the probe's painted fallback brings Stratus's Azurite overcast back, and Cirrus stays painted either way",
-        EnhancementsModel.Settings(cloudStratus, cloudLens) is { CloudPattern.Pattern: EnhancementsCloudPatternKind.Overcast, Clouds.Type: EnhancementsCloudType.Stratus }
+        EnhancementsModel.Settings(cloudStratus, cloudLens) is { CloudPattern.Pattern: EnhancementsCloudPatternKind.Overcast, Clouds.Type: EnhancementsCloudType.RdrStratus }
         && EnhancementsModel.Settings(cloudCirrus, cloudLens).CloudPattern.Pattern == EnhancementsCloudPatternKind.Streaks);
     EnhancementsModel.ProbePaintedClouds = false;
-    EnhancementsModel.ProbeCloud = 1;
-    Check("the probe's towering cumulus stands 2000 to 11000 m high as round volume clouds at its own coverage",
+    EnhancementsModel.ProbeRdrMix = 3;
+    Check("the probe's RDR2 storm cell stands 1300 to 8300 m high, alone, under the painted cirrus",
         EnhancementsModel.Settings(cloudStratus, cloudLens) is { CloudPattern.Pattern: EnhancementsCloudPatternKind.Noise,
-            Clouds: { Type: EnhancementsCloudType.Towering, Base: 2000f, Thickness: 9000f, Coverage: 0.4f, Stretch: 1f } });
-    EnhancementsModel.ProbeCloud = 0;
+            Clouds: { Type: EnhancementsCloudType.RdrCumulonimbus, Base: 1300f, Thickness: 7000f, Coverage: 0.35f }, CloudLayers: { Middle: 0, Cirrus: 0.5f } });
+    EnhancementsModel.ProbeRdrMix = 0;
     EnhancementsModel.ProbeCoverage = null;
     Check("moving Sunlight or Wind leaves Type as it is",
         (int)EnhancementsModel.Edit(cloudStratus, Enhancement.CloudSunlight, 3f)[Enhancement.CloudType] == 2 && (int)EnhancementsModel.Edit(cloudStratus, Enhancement.CloudWind, 20f)[Enhancement.CloudType] == 2);
@@ -254,11 +254,11 @@ Check("the table holds 118 fields, each at its own id's place, with the master s
         EnhancementsModel.Shown(EnhancementsModel.Field(Enhancement.CloudCoverage), cloudCirrus, false, false) && !EnhancementsModel.Shown(EnhancementsModel.Field(Enhancement.CloudCoverage), cloudFresh, false, false)
         && !EnhancementsModel.Shown(EnhancementsModel.Field(Enhancement.CloudCoverage), cloudOn, false, false) && EnhancementsModel.Shown(EnhancementsModel.Field(Enhancement.CloudSunlight), cloudOn, false, false)
         && !EnhancementsModel.Shown(EnhancementsModel.Field(Enhancement.CloudKind), cloudOn, false, false));
-    Check("Type keeps Custom at 6, as presets saved it, puts Layered and Towering cumulus after it, and shows Layered first and Custom last",
+    Check("Type keeps Custom at 6, as presets saved it, puts Layered and Storm cell after it, and shows Layered first and Custom last",
         EnhancementsModel.Field(Enhancement.CloudType).Options[6] == "Custom" && EnhancementsModel.Field(Enhancement.CloudType).Options[7] == "Layered"
         && EnhancementsModel.Field(Enhancement.CloudType).Options.Length == 9 && EnhancementsModel.CloudTypeOrder[0] == 7 && EnhancementsModel.CloudTypeOrder[^1] == 6
         && EnhancementsModel.CloudTypeOrder.OrderBy(value => value).SequenceEqual(Enumerable.Range(0, 9))
-        && EnhancementsModel.Settings(EnhancementsModel.Edit(cloudOn, Enhancement.CloudType, 8f), cloudLens).Clouds is { Type: EnhancementsCloudType.Towering, Thickness: 9000f });
+        && EnhancementsModel.Settings(EnhancementsModel.Edit(cloudOn, Enhancement.CloudType, 8f), cloudLens).Clouds is { Type: EnhancementsCloudType.RdrCumulonimbus, Thickness: 7000f });
     var mixed = EnhancementsSettings.Defaults;
     mixed.Clouds.Enabled = 1;
     LayeredSky.Apply(ref mixed, LayeredSky.Of(LayeredSky.Mixes.First(mix => mix.Name == "Altocumulus over cumulus"), SkyScales.One));
@@ -269,7 +269,7 @@ Check("the table holds 118 fields, each at its own id's place, with the master s
     cirrusOnly.Clouds.Enabled = 1;
     LayeredSky.Apply(ref cirrusOnly, LayeredSky.Of(LayeredSky.Mixes.First(mix => mix.Name == "Cirrus"), SkyScales.One));
     Check("a layered mix sends its low layer as the main one and its middle layer above, a clear sky no clouds, and cirrus alone as painted streaks",
-        mixed.Clouds is { Enabled: 1, Type: EnhancementsCloudType.Cumulus, Base: 2000f } && mixed.CloudLayers is { Middle: 1, MiddleLayer: { Base: 3500f, Type: EnhancementsCloudType.Stratocumulus } }
+        mixed.Clouds is { Enabled: 1, Type: EnhancementsCloudType.RdrCumulus, Base: 1400f } && mixed.CloudLayers is { Middle: 1, MiddleLayer: { Base: 4300f, Type: EnhancementsCloudType.RdrAltocumulus } }
         && clearSky.Clouds.Enabled == 0 && cirrusOnly.CloudPattern.Pattern == EnhancementsCloudPatternKind.Streaks && cirrusOnly.Clouds.Coverage == 0.6f && cirrusOnly.CloudLayers.Middle == 0);
     var rainy = Enumerable.Range(0, 200).Select(day => LayeredSky.Mixes[LayeredSky.Pick(day, 0, WeatherKind.Rain)].Name).Distinct().OrderBy(name => name).ToArray();
     var anyDay = Enumerable.Range(0, 400).Select(day => LayeredSky.Pick(day, 0, null)).ToArray();
@@ -321,6 +321,16 @@ Check("the table holds 118 fields, each at its own id's place, with the master s
         LayeredSky.Update(change + 1.001, null, 1f);
     Check("a new day's mix blends in over minutes from the sky shown, and is shown whole after",
         firstSecond != dawnTarget && firstSecond != lastNight && LayeredSky.Current == dawnTarget);
+    int sunnyDay = Enumerable.Range(10, 200).First(d => LayeredSky.Mixes[LayeredSky.Pick(d, 20, WeatherKind.Sunny)].Name != "Nimbostratus");
+    LayeredSky.Update(sunnyDay + 0.5, WeatherKind.Sunny, 1f);
+    for (int second = 0; second < 200; second++)
+        LayeredSky.Update(sunnyDay + 0.5, WeatherKind.Sunny, 1f);
+    var deck = LayeredSky.Of(LayeredSky.Mixes.First(mix => mix.Name == "Nimbostratus"), LayeredSky.Scales(sunnyDay + 0.5, sunnyDay, 20));
+    LayeredSky.Update(sunnyDay + 0.5, WeatherKind.Rain, 1f);
+    var rainSecond = LayeredSky.Current;
+    for (int second = 0; second < 3; second++)
+        LayeredSky.Update(sunnyDay + 0.5, WeatherKind.Rain, 1f);
+    Check("rain's deck blends in over the weather's three seconds, not a day's minutes", rainSecond != deck && LayeredSky.Current == deck);
     var overcast = LayeredSky.Mixes.First(mix => mix.Name == "Overcast stratus");
     Check("the overcast keeps its whole coverage whatever the day's scale", LayeredSky.Of(overcast, new SkyScales(0.5f, 0.5f, 0.5f)).Low?.Coverage == 0.95f);
     var keptDays = Enumerable.Range(1, 300).Count(day => LayeredSky.Pick(day, 0, null) == LayeredSky.Pick(day - 1, 0, null));
@@ -417,13 +427,23 @@ Check("Ambient light's Color is the game's at 1 and gray at 0, and the tone map'
         var weathered = EnhancementsModel.Settings(user, weatherLens, rain);
         var halfMist = EnhancementsModel.Settings(user.With(Enhancement.WeatherMist, 50), weatherLens, rain);
         Check("with Weather on, Rain's look goes to the add-on: stratus at its height, its haziness, its mist as the Haze effect, which Mist scales, +1.5 EV, and its deck and mist 2.3 stops brighter",
-            weathered.Clouds is { Enabled: 1, Base: 900f, Type: EnhancementsCloudType.Stratus } && weathered.CloudPattern.Pattern == EnhancementsCloudPatternKind.Noise
+            weathered.Clouds is { Enabled: 1, Base: 900f, Type: EnhancementsCloudType.RdrStratus } && weathered.CloudPattern.Pattern == EnhancementsCloudPatternKind.Noise
             && weathered.Sky.Haze == 0.3f && weathered.Atmosphere.Enabled == 1 && weathered.Atmosphere.Density > 0f && weathered.Rain.Amount == 0.5f
-            && EnhancementsModel.Settings(user, weatherLens, WeatherLooks.Look(WeatherKind.Thunderstorm, user)).Rain.Amount == 1f && EnhancementsModel.Settings(user, weatherLens, WeatherLooks.Look(WeatherKind.Thunderstorm, user)).Rain.Lightning == 1f && weathered.Rain.Lightning == 0f && weathered.Mist.Patchiness == 0.1f && weathered.SceneLight.ExposureEv == 1.5f && weathered.OvercastLight.SkyEv == 2.3f && EnhancementsModel.Settings(user, weatherLens, sunny).OvercastLight.SkyEv == 0f && EnhancementsModel.Settings(user, weatherLens, WeatherLooks.Look(WeatherKind.Snow, user)).SceneLight.ExposureEv == 1.5f && weathered.Mist.Size == 80f && EnhancementsModel.Settings(user, weatherLens, sunny).Mist.Patchiness == 0f && EnhancementsModel.Settings(user, weatherLens, sunny).Rain.Amount == 0f
+            && EnhancementsModel.Settings(user, weatherLens, WeatherLooks.Look(WeatherKind.Thunderstorm, user)).Rain.Amount == 1f && EnhancementsModel.Settings(user, weatherLens, WeatherLooks.Look(WeatherKind.Thunderstorm, user)).Rain.Lightning == 1f && weathered.Rain.Lightning == 0f && weathered.Mist.Patchiness == 0.1f && weathered.SceneLight.ExposureEv == -0.7f && weathered.OvercastLight.SkyEv == 0f && EnhancementsModel.Settings(user, weatherLens, sunny).OvercastLight.SkyEv == 0f && EnhancementsModel.Settings(user, weatherLens, WeatherLooks.Look(WeatherKind.Snow, user)).SceneLight.ExposureEv == 1.5f && weathered.Mist.Size == 80f && EnhancementsModel.Settings(user, weatherLens, sunny).Mist.Patchiness == 0f && EnhancementsModel.Settings(user, weatherLens, sunny).Rain.Amount == 0f
             && Math.Abs(halfMist.Atmosphere.Density - weathered.Atmosphere.Density / 2f) < 1e-9f);
         Check("with Weather off, or the physical sky off, the user's own clouds go",
             EnhancementsModel.Settings(user.With(Enhancement.Weather, 0), weatherLens, rain).Clouds.Base == user[Enhancement.CloudHeight]
             && EnhancementsModel.Settings(user.With(Enhancement.PhysicalSky, 0), weatherLens, rain).Clouds.Base == user[Enhancement.CloudHeight]);
+        var storm = WeatherLooks.Look(WeatherKind.Thunderstorm, user);
+        var layered = user.With(Enhancement.CloudType, EnhancementsModel.LayeredClouds);
+        var stormDay = Enumerable.Range(10, 200).First(d => LayeredSky.Mixes[LayeredSky.Pick(d, 0, WeatherKind.Thunderstorm)].Name == "Storm deck");
+        LayeredSky.Update(stormDay + 0.5, WeatherKind.Thunderstorm, 10f);
+        var layeredStorm = EnhancementsModel.Settings(layered, weatherLens, storm);
+        Check("rain's and a storm's decks have scud under them, and the Layered sky keeps the storm's darker light",
+            weathered.CloudLayers.Middle == 1 && weathered.CloudLayers.MiddleLayer.Base < weathered.Clouds.Base
+            && layeredStorm.Clouds.Sun == 0.4f && layeredStorm.Clouds.Ambient == 0.6f && layeredStorm.Clouds.Thickness == 2500f
+            && layeredStorm.CloudLayers.Middle == 1 && layeredStorm.CloudLayers.MiddleLayer.Base < layeredStorm.Clouds.Base
+            && EnhancementsModel.Settings(user, weatherLens, sunny).CloudLayers.Middle == 0);
         Check("Weather's rows need the physical sky", !EnhancementsModel.Usable(Field(Enhancement.Weather), user.With(Enhancement.PhysicalSky, 0))
             && EnhancementsModel.Usable(Field(Enhancement.WeatherMist), user) && EnhancementsModel.Experimental(Field(Enhancement.WeatherMist)));
     }
