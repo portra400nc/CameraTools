@@ -8,7 +8,7 @@ namespace CameraTools
 {
     // The first free camera stalled the Deck for about 9 s of one-time work: registering the camera callbacks, the first
     // calls into the interop wrappers its first frames use, and the character light's first read from inside the camera
-    // callback. This does that work one step a frame while the game loads, from its first frame or, for steps that read
+    // callback. This does that work one step a frame while the game loads, from the login page (StartupGate) or, for steps that read
     // the world, from the frame the world appears, under the loading screen that stays up after it.
     internal static class Warmup
     {
@@ -39,7 +39,7 @@ namespace CameraTools
 
         public static void Update()
         {
-            if (next >= Steps.Length || Steps[next].NeedsWorld && !Graphics.WorldLoaded)
+            if (next >= Steps.Length || !StartupGate.Open || Steps[next].NeedsWorld && !Graphics.WorldLoaded)
                 return;
             var (name, _, run) = Steps[next++];
             try

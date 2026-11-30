@@ -190,7 +190,7 @@ namespace CameraTools
         {
             if (live != null)
                 return live.Root && live.Font ? true : throw new InvalidOperationException("The CameraTools canvas or its font was destroyed.");
-            if (Time.unscaledTime < nextBuild)
+            if (Time.unscaledTime < nextBuild || !StartupGate.Open && !CameraTools.freecamActive)
                 return false;
             var font = Assets.Font(CameraTools.freecamActive);
             if (!font)

@@ -61,6 +61,7 @@ namespace CameraTools
         // the camera after it. OnLateUpdate comes from a real LateUpdate, which Unity calls every frame.
         public override void OnLateUpdate()
         {
+            StartupGate.Update();
             Warmup.Update();
             Gamepad.Poll();
             Controls.Update();
