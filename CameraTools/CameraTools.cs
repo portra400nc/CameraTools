@@ -21,8 +21,6 @@ namespace CameraTools
         public static Camera cam;
         public static Freecam freecam;
         public static bool freecamActive;
-        private static readonly Action<Camera> preCull = OnPreCull;
-        private static readonly Action willRenderCanvases = OnWillRenderCanvases;
         private static bool callbacksRegistered;
         private static bool preCullSeen;
         private static readonly HashSet<string> logged = new();
@@ -63,6 +61,7 @@ namespace CameraTools
         // the camera after it. OnLateUpdate comes from a real LateUpdate, which Unity calls every frame.
         public override void OnLateUpdate()
         {
+            Warmup.Update();
             Gamepad.Poll();
             Controls.Update();
             // Recording gives you the game, and the toggle that takes it back stops the recording.
@@ -290,6 +289,25 @@ namespace CameraTools
                 Melon<CameraTools>.Logger.Msg(message);
         }
 
+        // Both callbacks do nothing until the free camera is injected. Warmup registers them while the game loads, because
+        // the first registration took the Deck 5 s.
+        internal static void RegisterCallbacks()
+        {
+            if (callbacksRegistered)
+                return;
+            callbacksRegistered = true;
+            Camera.CameraCallback preCull = new Action<Camera>(OnPreCull);
+            Camera.onPreCull = Camera.onPreCull == null ? preCull : Camera.onPreCull + preCull;
+            try
+            {
+                Canvas.add_willRenderCanvases(new Action(OnWillRenderCanvases));
+            }
+            catch (Exception e)
+            {
+                Melon<CameraTools>.Logger.Warning($"Canvas.willRenderCanvases could not be registered: {e.Message}");
+            }
+        }
+
         private void InjectFreecam()
         {
             camera = Find("/EntityRoot/MainCamera(Clone)");
@@ -305,20 +323,7 @@ namespace CameraTools
                 LoggerInstance.Warning("The main camera has no CinemachineBrain; the game may keep moving the camera.");
             freecam = new Freecam(camera.transform);
             freecamActive = false;
-            if (!callbacksRegistered)
-            {
-                Camera.CameraCallback callback = preCull;
-                Camera.onPreCull = Camera.onPreCull == null ? callback : Camera.onPreCull + callback;
-                callbacksRegistered = true;
-                try
-                {
-                    Canvas.add_willRenderCanvases(willRenderCanvases);
-                }
-                catch (Exception e)
-                {
-                    LoggerInstance.Warning($"Canvas.willRenderCanvases could not be registered: {e.Message}");
-                }
-            }
+            RegisterCallbacks();
             LoggerInstance.Msg("Free camera injected.");
         }
 
