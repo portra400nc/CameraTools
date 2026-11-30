@@ -48,6 +48,10 @@ namespace CameraTools
             tint = color;
         }
 
+        // Its first read from inside the camera callback stalled the Deck for 1.5 s; read from Warmup it is instant.
+        private static int? lightDirectionId;
+        public static int LightDirectionId => lightDirectionId ??= CharacterLight.lightDirShaderId;
+
         // Camera.onPreCull of the main camera: the game writes the globals every frame, so they are written again just before drawing.
         public static void PreCull()
         {
@@ -55,7 +59,7 @@ namespace CameraTools
                 return;
             try
             {
-                int id = CharacterLight.lightDirShaderId;
+                int id = LightDirectionId;
                 float w = Shader.GetGlobalVector(id).w;
                 Shader.SetGlobalVector(id, new Vector4(direction.x, direction.y, direction.z, w));
                 if (tint is { } color)

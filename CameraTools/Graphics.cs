@@ -133,6 +133,7 @@ namespace CameraTools
         private static float nextLayerLook;
         private static float nextWorldLook;
         private static bool worldLogged;
+        public static bool WorldLoaded => worldLogged;
         private static (float At, string When)? pendingLog;
         private static (float At, ScreenSize Wanted, bool Refreshed, bool Quiet)? pendingSize;
         private static MelonPreferences_Entry<string> windowToRestore;
