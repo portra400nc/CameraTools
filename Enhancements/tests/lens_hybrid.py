@@ -5,7 +5,7 @@
 
 A small scene of fronto-parallel layers: bright lamps on a background blurred by 40 pixels, leaves with gaps blurred by
 14, and a pole in focus. It renders the scene through a round thin lens from aperture points on CameraTools' rings
-(CameraTools/LensSampler.cs) or on a Vogel spiral, each sample's layers optionally blurred first by a disc of a share k of
+(CameraTools/Camera/LensSampler.cs) or on a Vogel spiral, each sample's layers optionally blurred first by a disc of a share k of
 their own CoC, as each sample's depth of field would, and compares each with 4096 points as the exact picture: the
 error in 8-bit levels through the game's tone curve, and how much the lamps' discs ripple with the copies the points
 leave. Writes the pictures as PNGs.
