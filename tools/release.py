@@ -4,9 +4,9 @@
 Zips CameraTools' built files into "Camera Tools X.Y.Z/", tags the version from
 AssemblyInfo.cs, and creates the GitHub release with the zip and notes from git-cliff.
 
-    python3 release.py                 # show the notes, ask, then publish
-    python3 release.py --zip-only      # only write release/Camera-Tools-X.Y.Z.zip
-    python3 release.py --from <folder> # take the files from anywhere under <folder>
+    python3 tools/release.py                 # show the notes, ask, then publish
+    python3 tools/release.py --zip-only      # only write release/Camera-Tools-X.Y.Z.zip
+    python3 tools/release.py --from <folder> # take the files from anywhere under <folder>
 
 Without --from, the files come from the build outputs in this repository.
 Needs git-cliff and gh.
@@ -18,7 +18,7 @@ import sys
 import zipfile
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parent
+REPO = Path(__file__).resolve().parents[1]
 BUILT = [
     REPO / "CameraTools/bin/Release/CameraTools.dll",
     REPO / "CameraTools/bin/Release/CameraTools.pdb",
