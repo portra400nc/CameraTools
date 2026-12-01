@@ -32,6 +32,11 @@ static const uint kGatherLightSalt = 0xA54FF53Au;
 static const uint kGatherBounceSalt = 0x510E527Fu;
 // The sky map's side: an octahedral map of kSkySide x kSkySide texels (core/light.h).
 static const uint kSkySide = 128u;
+// The bounce's methods, gather_counts.z (core/plan.h's GatherMethod): the hybrid's hits take their light from the faces'
+// pictures, the physical method's from their albedo and the lights.
+static const uint kGatherHybrid = 0u, kGatherPhysical = 1u;
+// How many times brighter than the most its albedo could reflect a surface must show in a picture to count as a light source.
+static const float kSourceAbove = 3.0f;
 // The gather kernel's counters, after the trace kernel's in the same buffer (core/trace.h's GatherCounter order): rays,
 // guard stops, stack overflows, hits by where their light came from (core/light.h's AlbedoSource, then kFaceSource for a
 // face's picture), and the sums of each sample's distance from its pixel's mean so far and of that mean, in luminance.
@@ -154,9 +159,10 @@ float source_gain_of(float seen, float2 source)
 // holds it (gather_ambient[0].w of the hit's ambient). Every hit reflects surface times what it would, up to an albedo of
 // 0.9 or its own if brighter: the game stores its albedos dark and lights them brightly, so its surfaces would bounce little light. Paths whose
 // light has faded end at random, and the survivors count for those that ended, so that 15 bounces cost little more than the
-// few that matter.
+// few that matter. Without pictures (the physical method, gather_counts.z), every hit takes that second way: its albedo
+// times the sun, the lamps and what the next ray brings, a path tracer's, and surface is 1.
 GatherData gather_ray_of(GatherData r, float3 o, float3 d, float3 eye, uint seed, uint index, float2 source, uint bounces, float surface, uint classes,
-    uint lane)
+    uint lane, bool pictures)
 {
     float t_max = kSunReach;
     bool any_hit = false;
@@ -230,7 +236,7 @@ GatherData gather_ray_of(GatherData r, float3 o, float3 d, float3 eye, uint seed
                 + XYZ(gather_ambient[2]) * hn.y
                 + XYZ(gather_ambient[3]) * hn.z);
             float4 shown = face_light_of(q);
-            if (shown.w > 0.5f)
+            if (pictures && shown.w > 0.5f)
             {
                 float3 seen = XYZ(shown);
                 float bright = max(source_gain_of(luminance_of(seen), source), 1.0f);
@@ -255,11 +261,26 @@ GatherData gather_ray_of(GatherData r, float3 o, float3 d, float3 eye, uint seed
             }
             else
             {
+                float3 ambient_here = here;
                 if (!last)
                     here = float3(0.0f, 0.0f, 0.0f);
                 // The game's own lights, baked on the triangle's front (core/trace.h): 16 is kBakedLightRange.
-                if (front || card)
-                    here = here + albedo_of(r2.w) * (16.0f * gain);
+                float3 lamps = front || card ? albedo_of(r2.w) * (16.0f * gain) : float3(0.0f, 0.0f, 0.0f);
+                here = here + lamps;
+                // The physical method's light sources: what a face's picture shows of the surface beyond three times the most
+                // its albedo could reflect, the sun unshadowed, the game's ambient the picture holds and the lamps, its color
+                // kept. A window, a sign or a screen glows past that; a lit wall does not. At once that most, the pictures'
+                // highlights and texels brighter than their triangle's albedo passed as sources over every surface of a sunlit
+                // street, 9% more bounce (2026-12-01, scene-20261201-075606).
+                if (!pictures && shown.w > 0.5f)
+                {
+                    float3 seen = XYZ(shown);
+                    seen = float3(min(seen.x, kBrightestSource), min(seen.y, kBrightestSource), min(seen.z, kBrightestSource));
+                    float facing = card ? 0.5f : max(dot(hn, XYZ(gather_shade)), 0.0f);
+                    float lit = kSourceAbove * luminance_of(albedo * XYZ(gather_sun) * facing + ambient_here * gather_ambient[0].w + lamps);
+                    float total = luminance_of(seen);
+                    here = here + seen * (total > 0.0f ? max(1.0f - lit / total, 0.0f) : 0.0f);
+                }
                 light = light + through * here;
                 through = through * carries;
                 // Vegetation and foliage take the sun on either side at the middle of the game's wrapped cosine, from the side
@@ -360,8 +381,9 @@ GatherData gather_pixel_of(int2 pixel, uint index, uint lane)
     float below = dot(d, ng);
     if (below < 0.0f)
         d = d - ng * (2.0f * below);
-    return gather_ray_of(r, o, d, eye, seed, index, float2(1.0f, 0.0f), max(gather_counts.y, 1u), max(gather_ambient[1].w, 1.0f), classes,
-        lane);
+    bool pictures = gather_counts.z == kGatherHybrid;
+    float surface = pictures ? max(gather_ambient[1].w, 1.0f) : 1.0f;
+    return gather_ray_of(r, o, d, eye, seed, index, float2(1.0f, 0.0f), max(gather_counts.y, 1u), surface, classes, lane, pictures);
 }
 
 // A pixel's sample in a dispatch: none once it has gather_counts.x of them, else the next of its sequence.

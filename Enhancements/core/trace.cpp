@@ -165,9 +165,12 @@ namespace enhancements
                 g.ambient[r][k] = ambient.rows[r][k] * settings.hit_ambient;
         if (settings.hit_ambient > 0)
             g.ambient[0][3] = faces_ambient / settings.hit_ambient;
-        g.ambient[1][3] = std::max(settings.strength, 1.0f);
+        const bool physical = settings.method == GatherMethod::physical;
+        // The physical method's surfaces reflect their own albedo; its strength scales the bounce in the apply draw.
+        g.ambient[1][3] = physical ? 1.0f : std::max(settings.strength, 1.0f);
         g.counts[0] = settings.samples;
         g.counts[1] = settings.bounces;
+        g.counts[2] = static_cast<uint32_t>(settings.method);
         return g;
     }
 
@@ -374,7 +377,7 @@ namespace enhancements
         uint32_t step)
     {
         GatherApplyConstants c {};
-        c.apply[0] = std::min(settings.strength, 1.0f);
+        c.apply[0] = settings.method == GatherMethod::physical ? settings.strength : std::min(settings.strength, 1.0f);
         c.apply[1] = static_cast<float>(step);
         c.modes[0] = static_cast<uint32_t>(settings.sky);
         c.modes[1] = static_cast<uint32_t>(view);

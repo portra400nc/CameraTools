@@ -59,6 +59,7 @@ namespace CameraTools
 
         private static MelonPreferences_Entry<bool> enabled;
         private static MelonPreferences_Entry<bool> saveScene;
+        private static MelonPreferences_Entry<string> bounceMethod;
         private static MelonPreferences_Entry<bool> tracedReflections;
         private static MelonPreferences_Entry<float> surfaceGloss, reflectedLight;
         private const float GameLightReach = 100f;
@@ -147,6 +148,11 @@ namespace CameraTools
             }
         }
 
+        // The bounce's method until the UI picks it: Physical, a path tracer's from the albedos and the lights, or Hybrid, the
+        // bounce from the game's own pictures of the surfaces (the add-on's before 2026-12-01).
+        public static EnhancementsBounceMethod BounceMethod
+            => Enum.TryParse(bounceMethod.Value, true, out EnhancementsBounceMethod method) && Enum.IsDefined(method) ? method : EnhancementsBounceMethod.Physical;
+
         public static float BounceStrength
         {
             get => Math.Clamp(float.IsFinite(bounceStrength.Value) ? bounceStrength.Value : TracedShot.DefaultBounceStrength, 0f, TracedShot.MaxBounceStrength);
@@ -210,7 +216,7 @@ namespace CameraTools
         private static void SendShot(bool anchor)
             => Enhancements.SetShot(true, 0, anchor ? LensSampleBudgetMs : TracedShot.BudgetMs, BounceStrength,
                 TracedSunShadows ? EnhancementsTraceOutputs.Ao | EnhancementsTraceOutputs.Sun : EnhancementsTraceOutputs.Ao,
-                TracedReflections, SurfaceGloss, ReflectedLight, (uint)Bounces, live: anchor, anchor: anchor);
+                TracedReflections, SurfaceGloss, ReflectedLight, (uint)Bounces, live: anchor, anchor: anchor, method: BounceMethod);
 
         // The game runs again under a shot that paused it.
         public static bool Unpaused => run != null && Time.timeScale != 0f;
@@ -275,6 +281,9 @@ namespace CameraTools
                 description: "How much smoother surfaces are than the game stores them in a traced shot, from 0 to 1.");
             reflectedLight = MelonPreferences.CreateCategory("CameraToolsEnhancements").CreateEntry("TracedShotReflectedLight", TracedShot.DefaultReflectedLight,
                 description: $"How much brighter windows, lanterns and other light sources appear in reflections, from 1 to {TracedShot.MaxReflectedLight:0}.");
+            bounceMethod = MelonPreferences.CreateCategory("CameraToolsEnhancements").CreateEntry("TracedShotBounceMethod", nameof(EnhancementsBounceMethod.Physical),
+                description: "How a traced shot's bounce lights the surfaces it meets: Physical, from their albedo, the sun, the sky and the lamps, "
+                    + "as a path tracer does; or Hybrid, from the game's own lit pictures of them.");
             saveScene = MelonPreferences.CreateCategory("CameraToolsEnhancements").CreateEntry("TracedShotSaveScene", false,
                 description: "For tests on the Mac: each traced shot captures the scene anew, writes every face's lit HDR picture, depth and albedo "
                     + "beside it, and saves the converged trace.");

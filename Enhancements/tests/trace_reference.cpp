@@ -2,7 +2,7 @@
 // (shaders/trace.hlsli and shaders/gather.hlsli compiled as C++ in core/kernel.cpp) and writes reference.f32 beside
 // history.f32, with each pixel's samples squared and summed in reference-squares.f32, for check_trace.py to compare.
 //
-//   trace_reference <trace folder> [scene folder] [--leaf-cards <ps.dxbc>] [--drop-class <class>] [--drop-near <meters>] [--gather]
+//   trace_reference <trace folder> [scene folder] [--leaf-cards <ps.dxbc>] [--drop-class <class>] [--drop-near <meters>] [--gather] [--method <hybrid|physical>] [--every <n>]
 //
 // A save that gathered is traced as the add-on traced it: the trace kernel for the sun alone, and the gather kernel for
 // the occlusion and the gathered light, with the gather's constants it saved and the light of the scene folder's
@@ -34,8 +34,9 @@
 // were cut short by a cap. Then it renders the view's depth from the scene, a ray from the eye to every pixel with depth
 // but grass, with the alpha tests and with whole cards, and reports how much of it agrees with the depth buffer, as
 // check_scene.py's check 2 judges a face's meshes, and how many of those rays a cap cut short, which says the scene
-// holds something no scene should: a ray cut short stops wherever its work ran out. Prints PASS, FAIL and INFO lines
-// like the tests.
+// holds something no scene should: a ray cut short stops wherever its work ran out. --method gathers with that bounce
+// method in place of the save's (core/plan.h's GatherMethod), so one save compares both; --every traces only every nth
+// pixel of every nth row, for a quick look at a whole frame. Prints PASS, FAIL and INFO lines like the tests.
 #include "../enhancements.h"
 #include "../core/alpha_bake.h"
 #include "../core/trace_files.h"
@@ -72,7 +73,7 @@ namespace
 int main(int argc, char **argv)
 {
     std::vector<std::string> args(argv + 1, argv + argc);
-    std::string leaf_cards, drop, drop_near;
+    std::string leaf_cards, drop, drop_near, method, every_text;
     bool want_gather = false;
     for (size_t i = 0; i < args.size();)
         if (args[i] == "--gather")
@@ -80,17 +81,24 @@ int main(int argc, char **argv)
             want_gather = true;
             args.erase(args.begin() + static_cast<std::ptrdiff_t>(i));
         }
-        else if (i + 1 < args.size() && (args[i] == "--leaf-cards" || args[i] == "--drop-class" || args[i] == "--drop-near"))
+        else if (i + 1 < args.size() && (args[i] == "--leaf-cards" || args[i] == "--drop-class" || args[i] == "--drop-near" || args[i] == "--method"
+                     || args[i] == "--every"))
         {
-            (args[i] == "--leaf-cards" ? leaf_cards : args[i] == "--drop-class" ? drop : drop_near) = args[i + 1];
+            (args[i] == "--leaf-cards" ? leaf_cards : args[i] == "--drop-class" ? drop : args[i] == "--drop-near" ? drop_near : args[i] == "--method" ? method
+                : every_text) = args[i + 1];
             args.erase(args.begin() + static_cast<std::ptrdiff_t>(i), args.begin() + static_cast<std::ptrdiff_t>(i) + 2);
         }
         else
             i++;
     const float radius = drop_near.empty() ? 0.0f : std::strtof(drop_near.c_str(), nullptr);
-    if (args.empty() || args[0].rfind("--", 0) == 0 || (!drop_near.empty() && !(radius > 0)))
+    const uint32_t every = every_text.empty() ? 1 : uint32_t(std::strtoul(every_text.c_str(), nullptr, 10));
+    std::optional<GatherMethod> chosen;
+    for (size_t m = 0; m < kGatherMethodNames.size(); m++)
+        if (method == kGatherMethodNames[m])
+            chosen = static_cast<GatherMethod>(m);
+    if (args.empty() || args[0].rfind("--", 0) == 0 || (!drop_near.empty() && !(radius > 0)) || every == 0 || (!method.empty() && !chosen))
     {
-        std::fprintf(stderr, "usage: trace_reference <trace folder> [scene folder] [--leaf-cards <ps.dxbc>] [--drop-class <class>] [--drop-near <meters>] [--gather]\n");
+        std::fprintf(stderr, "usage: trace_reference <trace folder> [scene folder] [--leaf-cards <ps.dxbc>] [--drop-class <class>] [--drop-near <meters>] [--gather] [--method <hybrid|physical>] [--every <n>]\n");
         return 2;
     }
     const fs::path folder = args[0];
@@ -232,6 +240,14 @@ int main(int argc, char **argv)
     // for a scene captured without light, whose stand-ins go into a copy of it.
     const bool gathering = save->gathering || want_gather;
     GatherConstants gather = save->gather_constants;
+    if (chosen)
+    {
+        // The method's constants as core/trace.cpp's gather_constants sets them: the physical method's surfaces reflect their own
+        // albedo.
+        gather.counts[2] = static_cast<uint32_t>(*chosen);
+        gather.ambient[1][3] = *chosen == GatherMethod::physical ? 1.0f : std::max(save->gather.strength, 1.0f);
+        std::printf("INFO the gather traces with the %s bounce\n", kGatherMethodNames[static_cast<size_t>(*chosen)]);
+    }
     std::vector<float> sky;
     std::vector<FaceLight> faces;
     std::array<uint64_t, 5> hits_by_source {};
@@ -340,6 +356,8 @@ int main(int argc, char **argv)
             for (uint32_t y; (y = next_row++) < height;)
                 for (uint32_t x = 0; x < width; x++)
                 {
+                    if (x % every != 0 || y % every != 0)
+                        continue;
                     const size_t at = (size_t(y) * width + x) * 4;
                     // The Deck's counts become this pixel's caps, so it gets exactly their samples; no consistency ray. While it
                     // gathers, the gather takes the occlusion samples and the trace kernel the sun's alone.

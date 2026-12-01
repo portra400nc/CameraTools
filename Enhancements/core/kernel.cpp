@@ -84,6 +84,7 @@ namespace enhancements::shader
 #include "../shaders/trace.hlsli"
 #define XYZ(v) float3((v).x, (v).y, (v).z)
 #include "../shaders/gather.hlsli"
+static_assert(kGatherHybrid == uint(enhancements::GatherMethod::hybrid) && kGatherPhysical == uint(enhancements::GatherMethod::physical));
 #include "../shaders/reflect.hlsli"
 #undef XYZ
 #undef STACK_LOAD
