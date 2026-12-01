@@ -1,0 +1,100 @@
+"""Checks that the compiled trace kernels stay the size the Deck traced fast with.
+
+Build 203's kernel, without alpha tests, traced 38 to 50 million rays a second on the Deck with 41 temporaries, 1,237
+instructions and 6,212 bytes of group-shared memory, as this counts them. Build 206's, which interpreted the game's
+alpha programs at each hit, had 69 temporaries, 2,782 instructions and 20,548 bytes, and traced about 300 times
+slower. This compiles shaders/trace_cs.hlsl and shaders/gather_cs.hlsl with vkd3d-compiler to DXBC, disassembles them and
+fails when one declares more than its temporaries (48 for the trace kernel, 44 for the gather kernel, whose prototype
+had 40), any indexable temporary (scratch memory on RADV), more group-shared memory than the traversal stacks and the
+counters, or more than 1,700 instructions (1,820 for the gather kernel).
+
+    python3 check_kernel_size.py <vkd3d-compiler> [shaders folder]
+
+Prints the numbers and PASS or FAIL lines like the tests, and exits non-zero on a FAIL.
+"""
+import pathlib
+import re
+import subprocess
+import sys
+import tempfile
+
+# The traversal stacks (64 lanes x 24 uints) and the group's counters (17 or 10 uints), with a little room for more counters.
+MAX_GROUP_SHARED = 64 * 24 * 4 + 32 * 4
+# Each kernel: its source, its most temporaries and its most instructions.
+# The gather kernel's 1,700: T5a's face lookup, a loop that runs once a hit, took it from 1,556 to 1,676 at 42
+# temporaries; the Deck's rays a second decide whether that holds.
+# T6's traced lights, one light's geometry at a hit a face does not show, took it to 1,788 at 43 temporaries: 1,800.
+# The game's lights, baked on the triangles and read at such a hit, took it to 1,808: 1,820.
+# The trace kernel's 1,700: T6's shadow rays to the traced lights, with the sun's samples only, took it from 1,476 to 1,643
+# at 47 temporaries.
+# Light bounces, a loop over up to 15 hits a sample, took the gather kernel from 45 temporaries and 1,850 instructions to 52
+# and 2,049, and the reflection kernel, which shares it, from 44 and 1,764 to 51 and 1,971. Build 382 converged a 4K shot
+# of one bounce on the Deck in 173.5 s against build 381's 161.8 s at the same street: 7% slower. Bounce strength's gain on the
+# hit surfaces took them to 2,060 and 1,981 instructions. An anchored move's list of unseen pixels, which each kernel reads
+# its pixel from (work_pixel.hlsli), took them to 2,063 and 2,020. Leaves and grass left out of that gain took the gather
+# kernel to 2,071. The gain carried from the first hit only and the ambient taken off by brightness, which ended a crease's
+# magenta, took them to 2,085 and 2,032. The physical bounce, a switch and the light sources' test at hits without a
+# picture, took the gather kernel to 2,125.
+KERNELS = (("trace_cs", 48, 1700), ("gather_cs", 52, 2130), ("reflect_cs", 51, 2040))
+
+
+def measure(asm):
+    """dcl_temps, indexable temporaries, group-shared bytes and instructions of a d3d-asm disassembly."""
+    temps = 0
+    indexable = 0
+    shared = 0
+    instructions = 0
+    for line in asm.splitlines():
+        line = line.strip()
+        if not line or line.startswith("//") or re.match(r"^[a-z]s_\d_\d$", line):
+            continue
+        m = re.match(r"dcl_temps (\d+)", line)
+        if m:
+            temps = int(m.group(1))
+        elif line.startswith("dcl_indexableTemp"):
+            indexable += 1
+        elif line.startswith("dcl_tgsm_structured"):
+            _, stride, count = [p.strip() for p in line.split(",")]
+            shared += int(stride) * int(count)
+        elif line.startswith("dcl_tgsm_raw"):
+            shared += int(line.split(",")[-1])
+        elif not line.startswith("dcl_"):
+            instructions += 1
+    return temps, indexable, shared, instructions
+
+
+def disassemble(vkd3d, shaders, kernel):
+    with tempfile.TemporaryDirectory() as out:
+        dxbc = pathlib.Path(out) / f"{kernel}.dxbc"
+        subprocess.run([str(vkd3d), "-x", "hlsl", "-b", "dxbc-tpf", "--profile", "cs_5_0", f"{kernel}.hlsl", "-o", str(dxbc)],
+                       cwd=shaders, check=True)
+        return subprocess.run([str(vkd3d), "-x", "dxbc-tpf", "-b", "d3d-asm", str(dxbc)], check=True, capture_output=True,
+                              text=True).stdout, dxbc.stat().st_size
+
+
+def main():
+    vkd3d = pathlib.Path(sys.argv[1]).resolve()
+    shaders = pathlib.Path(sys.argv[2] if len(sys.argv) > 2 else pathlib.Path(__file__).parent.parent / "shaders").resolve()
+    failed = False
+    for kernel, max_temps, max_instructions in KERNELS:
+        asm, size = disassemble(vkd3d, shaders, kernel)
+        temps, indexable, shared, instructions = measure(asm)
+        print(f"{kernel}.dxbc: {size} bytes, dcl_temps {temps}, indexable temporaries {indexable}, group-shared {shared} bytes, "
+              f"{instructions} instructions")
+        for ok, what in ((temps <= max_temps, f"at most {max_temps} temporaries"),
+                         (indexable == 0, "no indexable temporaries"),
+                         (shared <= MAX_GROUP_SHARED, f"at most {MAX_GROUP_SHARED} bytes of group-shared memory"),
+                         (instructions <= max_instructions, f"at most {max_instructions} instructions")):
+            print(("PASS" if ok else "FAIL") + f" {kernel} has " + what)
+            failed |= not ok
+    # The counting itself: a disassembly of 2 temporaries, an indexable array, 1,536 + 68 bytes and 3 instructions.
+    sample = ("cs_5_0\ndcl_globalFlags refactoringAllowed\ndcl_temps 2\ndcl_indexableTemp x0[4], 4\n"
+              "dcl_tgsm_structured g0, 4, 384\ndcl_tgsm_raw g1, 68\nmov r0.x, l(0)\n// comment\nadd r1.x, r0.x, l(1)\nret\n")
+    ok = measure(sample) == (2, 1, 1604, 3)
+    print(("PASS" if ok else "FAIL") + " check_kernel_size.py counts a sample disassembly's temporaries, arrays, memory and instructions")
+    failed |= not ok
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -366,8 +366,8 @@ FodyWeavers.xsd
 .idea/
 .DS_Store
 
-# The ReShade headers ReShadeBridge/build.py downloads
+# The ReShade headers addons/ReShadeBridge/build.py downloads
 .deps/
 
 # The Enhancements add-on's working notes stay local.
-Enhancements/README.md
+addons/Enhancements/README.md

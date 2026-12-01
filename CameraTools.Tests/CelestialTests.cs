@@ -1,4 +1,4 @@
-// The celestial model (CameraTools/Celestial.cs) against the game's sun path as the Deck recorded it on 2026-11-15
+// The celestial model (CameraTools/World/Celestial.cs) against the game's sun path as the Deck recorded it on 2026-11-15
 // (.work/nightsky/sunpath-1.tsv) and against known eclipses and star positions.
 using CameraTools;
 using Vec3 = System.Numerics.Vector3;
