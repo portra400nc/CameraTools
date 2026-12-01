@@ -543,6 +543,11 @@ namespace enhancements
         // turns; else the pushed camera does (sky_dome_ps.hlsl). false, and nothing drawn, before the sky pass has made
         // the tables.
         bool draw_sky_dome(const GameDraw &draw, const FrameMap &map, const SkyDraw &sky, const Camera &camera, bool flip, bool game_direction);
+        // One of the game's cloud draws after the dome, its sprites' (game_clouds_ps.hlsl) or, with layer, its painted
+        // layer's (game_cloud_layer_ps.hlsl), drawn with our pixel shader in place of its own: the game's shape and cover in
+        // the physical sky's light. camera's sky color is the sky's light from above. false, and nothing drawn, before the
+        // sky pass has made the tables.
+        bool draw_game_clouds(const GameDraw &draw, const FrameMap &map, const SkyDraw &sky, const Camera &camera, bool flip, bool layer);
         // The frame now starting: the sky camera (sky_camera_cs.hlsl) counts as known only in the frame it was found.
         void start_frame(uint64_t frame) { frame_ = frame; }
         // Copies the grade a tone map shader's layout names from the game's bound pixel shader constants at b0 into
@@ -684,7 +689,7 @@ namespace enhancements
         bool sync_sky_tables(const std::shared_ptr<const Atmosphere> &atmosphere);
         ComPtr<ID3D11ComputeShader> dof_scatter_cs_, cloud_shape_cs_, cloud_sky_cs_;
         ComPtr<ID3D11PixelShader> ao_ps_, ambient_ps_, ambient_specular_ps_, contact_ps_, contact_shadows_ps_, sun_ps_, sun_shadows_ps_, atmosphere_ps_, cloud_map_ps_, clouds_ps_, cloud_sky_ps_, cloud_shadows_ps_, clouds_apply_ps_, clouds_resolve_ps_, clouds_painted_ps_,
-            tonemap_ps_, view_ps_, accumulate_ps_, present_ps_, lift_ps_, wetness_ps_, shafts_ps_, light_shafts_ps_, traced_lights_ps_, character_light_ps_, character_shadow_ps_, character_sun_ps_, grass_capture_ps_, grass_ps_, grass_apply_ps_, character_balance_ps_, character_balance_adapt_ps_, sky_dome_view_ps_, sky_direction_ps_, apply_trace_ps_, gather_average_ps_, gather_filter_ps_,
+            tonemap_ps_, view_ps_, accumulate_ps_, present_ps_, lift_ps_, wetness_ps_, shafts_ps_, light_shafts_ps_, traced_lights_ps_, character_light_ps_, character_shadow_ps_, character_sun_ps_, grass_capture_ps_, grass_ps_, grass_apply_ps_, character_balance_ps_, character_balance_adapt_ps_, sky_dome_view_ps_, game_clouds_ps_, game_cloud_layer_ps_, sky_direction_ps_, apply_trace_ps_, gather_average_ps_, gather_filter_ps_,
             apply_gather_ps_, reflect_apply_ps_, dof_focus_ps_, dof_prefilter_ps_, dof_tiles_ps_, dof_dilate_ps_, dof_gather_ps_, dof_post_ps_, dof_composite_ps_, dof_soften_ps_, dof_behind_ps_,
             dof_sprite_ps_, dof_lift_ps_, dof_display_in_ps_, dof_display_out_ps_, dof_near_ps_, dof_near_mask_ps_, dof_near_fill_ps_, flare_visibility_ps_, flare_ps_,
             dng_ps_, dng_flare_ps_, exposure_meter_ps_, exposure_adapt_ps_;
