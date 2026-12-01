@@ -38,21 +38,21 @@ https://github.com/user-attachments/assets/e898ae54-dfb5-4270-bfce-81479329b2ad
 <table>
 <tr>
 <td width="50%" valign="top">
-  <img src="media/mod-1.jpg" alt="Free camera with the 5:7 frame guide, focal length and aperture readout, and controller hints" width="100%">
+  <img src="docs/media/mod-1.jpg" alt="Free camera with the 5:7 frame guide, focal length and aperture readout, and controller hints" width="100%">
   <p align="center"><sub>Free camera with a frame guide</sub></p>
 </td>
 <td width="50%" valign="top">
-  <img src="media/mod-2.jpg" alt="Pose tab turning a character's head joint" width="100%">
+  <img src="docs/media/mod-2.jpg" alt="Pose tab turning a character's head joint" width="100%">
   <p align="center"><sub>Posing a character's joints</sub></p>
 </td>
 </tr>
 <tr>
 <td width="50%" valign="top">
-  <img src="media/mod-3.jpg" alt="Paths tab with node editing and playback settings" width="100%">
+  <img src="docs/media/mod-3.jpg" alt="Paths tab with node editing and playback settings" width="100%">
   <p align="center"><sub>Building a camera path</sub></p>
 </td>
 <td width="50%" valign="top">
-  <img src="media/mod-4.jpg" alt="Camera path playing back with its progress bar" width="100%">
+  <img src="docs/media/mod-4.jpg" alt="Camera path playing back with its progress bar" width="100%">
   <p align="center"><sub>Playing the path back</sub></p>
 </td>
 </tr>
@@ -63,14 +63,14 @@ https://github.com/user-attachments/assets/e898ae54-dfb5-4270-bfce-81479329b2ad
 <table>
 <tr>
 <td width="50%" valign="top">
-  <img src="media/shot-1.jpg" alt="Screenshot taken with CameraTools" width="100%">
-  <img src="media/shot-6.jpg" alt="Screenshot taken with CameraTools" width="100%">
-  <img src="media/shot-4.jpg" alt="Screenshot taken with CameraTools" width="100%">
+  <img src="docs/media/shot-1.jpg" alt="Screenshot taken with CameraTools" width="100%">
+  <img src="docs/media/shot-6.jpg" alt="Screenshot taken with CameraTools" width="100%">
+  <img src="docs/media/shot-4.jpg" alt="Screenshot taken with CameraTools" width="100%">
 </td>
 <td width="50%" valign="top">
-  <img src="media/shot-7.jpg" alt="Screenshot taken with CameraTools" width="100%">
-  <img src="media/shot-2.jpg" alt="Screenshot taken with CameraTools" width="100%">
-  <img src="media/shot-5.jpg" alt="Screenshot taken with CameraTools" width="100%">
+  <img src="docs/media/shot-7.jpg" alt="Screenshot taken with CameraTools" width="100%">
+  <img src="docs/media/shot-2.jpg" alt="Screenshot taken with CameraTools" width="100%">
+  <img src="docs/media/shot-5.jpg" alt="Screenshot taken with CameraTools" width="100%">
 </td>
 </tr>
 </table>
@@ -100,10 +100,10 @@ While the free camera is on, the game ignores the keyboard, mouse and controller
 
 | Guide | What it covers |
 |--|--|
-| [Camera paths](CAMERA-PATHS.md) | Record camera positions as nodes and fly the free camera through them |
-| [Lights](LIGHTS.md) | Add point, spot and sphere lights, place them by looking through them, attach them to the camera or the character, and shade characters from a light as from the sun |
-| [Pose](POSE.md) | Move the character, turn joints, shape hands, set expression and gaze, save poses |
-| [ReShade](RESHADE.md) | Depth of field, one-button screenshots, long exposure shots, DNG raw files |
+| [Camera paths](docs/camera-paths.md) | Record camera positions as nodes and fly the free camera through them |
+| [Lights](docs/lights.md) | Add point, spot and sphere lights, place them by looking through them, attach them to the camera or the character, and shade characters from a light as from the sun |
+| [Pose](docs/pose.md) | Move the character, turn joints, shape hands, set expression and gaze, save poses |
+| [ReShade](docs/reshade.md) | Depth of field, one-button screenshots, long exposure shots, DNG raw files |
 
 ## Hotkeys
 
