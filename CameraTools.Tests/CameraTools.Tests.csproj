@@ -39,7 +39,7 @@
     <Compile Include="../CameraTools/Core/WindowFocusModel.cs" Link="WindowFocusModel.cs" />
     <Compile Include="../CameraTools/World/Celestial.cs" Link="Celestial.cs" />
     <Compile Include="../CameraTools/Camera/LensSampler.cs" Link="LensSampler.cs" />
-    <Compile Include="../Enhancements/csharp/Enhancements.cs" Link="Enhancements.cs" />
+    <Compile Include="../addons/Enhancements/csharp/Enhancements.cs" Link="Enhancements.cs" />
   </ItemGroup>
   <ItemGroup>
     <Reference Include="$(MelonLoaderNet6)\MelonLoader.dll" Private="false" />

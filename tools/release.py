@@ -22,8 +22,8 @@ REPO = Path(__file__).resolve().parents[1]
 BUILT = [
     REPO / "CameraTools/bin/Release/CameraTools.dll",
     REPO / "CameraTools/bin/Release/CameraTools.pdb",
-    REPO / "ReShadeBridge/bin/CameraToolsReShadeBridge.addon64",
-    REPO / "Enhancements/bin/CameraToolsEnhancements.addon64",
+    REPO / "addons/ReShadeBridge/bin/CameraToolsReShadeBridge.addon64",
+    REPO / "addons/Enhancements/bin/CameraToolsEnhancements.addon64",
 ]
 
 
