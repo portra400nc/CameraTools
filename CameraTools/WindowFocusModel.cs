@@ -18,7 +18,7 @@ namespace CameraTools
 
     // The repair's rules, apart from Win32 and Unity, so tests run them. It watches for a few seconds after CameraTools
     // resized the window or turned the free camera off, as Wine applies a resize frames later, activates the game's window
-    // whenever it is not whole, at most every Interval, and reports at the end. It stops at once while another program
+    // whenever it is not whole, at most every Interval, and warns when it fails. It stops at once while another program
     // holds the foreground, so a game the user sent to the background stays there.
     internal static class RefocusRules
     {
