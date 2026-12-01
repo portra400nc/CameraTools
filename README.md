@@ -320,42 +320,42 @@ dotnet build CameraTools -c Release -p:GameDir=<game folder>
 
 ### The ReShade add-on
 
-The source is in `ReShadeBridge/`. You need Python 3 and LLVM's `clang-cl` and `lld-link`. The script downloads ReShade's API headers at the version the add-on targets.
+The source is in `addons/ReShadeBridge/`. You need Python 3 and LLVM's `clang-cl` and `lld-link`. The script downloads ReShade's API headers at the version the add-on targets.
 
 **macOS or Linux**
 
 ```sh
 brew install llvm lld                              # macOS
 xwin --accept-license splat --output <sdk folder>  # Windows SDK and C runtime
-python3 ReShadeBridge/build.py --sdk <sdk folder>
+python3 addons/ReShadeBridge/build.py --sdk <sdk folder>
 ```
 
 [xwin](https://github.com/Jake-Shadle/xwin) downloads the Windows SDK and C runtime; `--accept-license` accepts Microsoft's license for them.
 
-**Windows**: install LLVM, open a Visual Studio developer prompt, and run `python ReShadeBridge/build.py`.
+**Windows**: install LLVM, open a Visual Studio developer prompt, and run `python addons/ReShadeBridge/build.py`.
 
-The add-on lands in `ReShadeBridge/bin/`. Copy it to the ReShade folder, or the folder `AddonPath` in `ReShade.ini` names. `build.py --help` lists the other options.
+The add-on lands in `addons/ReShadeBridge/bin/`. Copy it to the ReShade folder, or the folder `AddonPath` in `ReShade.ini` names. `build.py --help` lists the other options.
 
 The tests play the add-on's request tables against a fake ReShade and need only a C++17 compiler:
 
 ```sh
-ReShadeBridge/tests/run.sh
+addons/ReShadeBridge/tests/run.sh
 ```
 
 ### The Enhancements add-on
 
-The source is in `Enhancements/`. It builds like the ReShade add-on, with the same LLVM and Windows SDK, and also needs `vkd3d-compiler` from [vkd3d](https://gitlab.winehq.org/wine/vkd3d), Wine's HLSL compiler, to compile its shaders.
+The source is in `addons/Enhancements/`. It builds like the ReShade add-on, with the same LLVM and Windows SDK, and also needs `vkd3d-compiler` from [vkd3d](https://gitlab.winehq.org/wine/vkd3d), Wine's HLSL compiler, to compile its shaders.
 
 ```sh
-python3 Enhancements/build.py --sdk <sdk folder> --vkd3d-compiler <path to vkd3d-compiler>
+python3 addons/Enhancements/build.py --sdk <sdk folder> --vkd3d-compiler <path to vkd3d-compiler>
 ```
 
 Instead of `--vkd3d-compiler`, you can set `ENHANCEMENTS_VKD3D_COMPILER`. On Windows, leave out `--sdk` and run from a Visual Studio developer prompt.
 
-The add-on lands in `Enhancements/bin/`. Copy it next to the ReShade add-on. The tests need a C++17 compiler and Python 3 with numpy:
+The add-on lands in `addons/Enhancements/bin/`. Copy it next to the ReShade add-on. The tests need a C++17 compiler and Python 3 with numpy:
 
 ```sh
-Enhancements/tests/run.sh
+addons/Enhancements/tests/run.sh
 ```
 
 ## Credits
