@@ -902,6 +902,8 @@ namespace enhancements
             && SUCCEEDED(device->CreatePixelShader(kCharacterBalancePs, sizeof kCharacterBalancePs, nullptr, &made.character_balance_ps_))
             && SUCCEEDED(device->CreatePixelShader(kCharacterBalanceAdaptPs, sizeof kCharacterBalanceAdaptPs, nullptr, &made.character_balance_adapt_ps_))
             && SUCCEEDED(device->CreatePixelShader(kSkyDomeViewPs, sizeof kSkyDomeViewPs, nullptr, &made.sky_dome_view_ps_))
+            && SUCCEEDED(device->CreatePixelShader(kGameCloudsPs, sizeof kGameCloudsPs, nullptr, &made.game_clouds_ps_))
+            && SUCCEEDED(device->CreatePixelShader(kGameCloudLayerPs, sizeof kGameCloudLayerPs, nullptr, &made.game_cloud_layer_ps_))
             && SUCCEEDED(device->CreatePixelShader(kSkyDirectionPs, sizeof kSkyDirectionPs, nullptr, &made.sky_direction_ps_))
             && SUCCEEDED(device->CreatePixelShader(kGatherAveragePs, sizeof kGatherAveragePs, nullptr, &made.gather_average_ps_))
             && SUCCEEDED(device->CreatePixelShader(kGatherFilterPs, sizeof kGatherFilterPs, nullptr, &made.gather_filter_ps_))
@@ -3445,6 +3447,47 @@ namespace enhancements
         draw_in_place(w, game_direction ? sky_dome_view_ps_.Get() : sky_dome_ps_.Get(), ours, nullptr);
         if (game_direction)
             find_sky_camera(w, map);
+        return true;
+    }
+
+    bool Gpu::draw_game_clouds(const GameDraw &w, const FrameMap &map, const SkyDraw &sky, const Camera &camera, bool flip, bool layer)
+    {
+        Constants k;
+        if (!sky.atmosphere || !sky_view_[4].srv() || !sync_sky_tables(sky.atmosphere) || !pass_constants(camera, map.render, flip, k))
+            return false;
+        put_sky(sky, k);
+        put3(k.cloud_toward_sun, sky.cloud_light.toward);
+        k.sky_cloud_illuminance = sky.cloud_light.illuminance;
+        k.sky_cloud_physical = 1;
+        k.cloud_sun = 1;
+        k.cloud_ambient = 1;
+        upload(k);
+        // The game's textures, t0 to t4, go to t11 to t15.
+        ID3D11ShaderResourceView *game[5] = {};
+        context_->PSGetShaderResources(0, 5, game);
+        ID3D11Buffer *game_cb = nullptr, *game_b9 = nullptr;
+        UINT first = 0, count = 0, b9_first = 0, b9_count = 0;
+        context_->PSGetConstantBuffers1(0, 1, &game_cb, &first, &count);
+        context_->PSGetConstantBuffers1(9, 1, &game_b9, &b9_first, &b9_count);
+        ID3D11ShaderResourceView *ours[kGameSlots] = {};
+        ours[1] = sky_view_[0].srv();
+        ours[3] = sky_view_[1].srv();
+        ours[4] = sky_view_[2].srv();
+        ours[5] = sky_view_[3].srv();
+        ours[6] = sky_view_[4].srv();
+        ours[9] = sky_transmittance_srv_.Get();
+        ours[10] = sky_multiple_srv_.Get();
+        for (int k = 0; k < 5; k++)
+            ours[11 + k] = game[k];
+        context_->PSSetConstantBuffers1(9, 1, &game_cb, &first, &count);
+        draw_in_place(w, layer ? game_cloud_layer_ps_.Get() : game_clouds_ps_.Get(), ours, nullptr);
+        context_->PSSetConstantBuffers1(9, 1, &game_b9, &b9_first, &b9_count);
+        for (ID3D11ShaderResourceView *v : game)
+            if (v)
+                v->Release();
+        for (ID3D11Buffer *b : { game_cb, game_b9 })
+            if (b)
+                b->Release();
         return true;
     }
 

@@ -4,7 +4,8 @@ using UnityEngine;
 namespace CameraTools
 {
     // The game's own clouds, the renderers under EnviroSystem whose names hold "Cloud" (the painted layer and the three
-    // emitters' sprites), hidden while the Enhancements add-on draws CameraTools' clouds or the physical sky, and back once that stops.
+    // emitters' sprites), hidden while the Enhancements add-on draws CameraTools' clouds, and back once that stops: under the
+    // physical sky alone they draw.
     // So are the clouds the world places as effects, low cloud planes and puffs such as Eff_Stages_Cloud_Soft_02 and
     // Eff_Stages_Dq_Lidao_Cloud_04's CloudBall: lit by the game's sky colors, they stood as pink smoke under the physical
     // sky. The far cloud impostors stay. So is the wind's drifting dust, EffectPool's Eff_Wind_Dust, which stood as a patch
@@ -80,11 +81,11 @@ namespace CameraTools
             worldAt = 0f;
         }
 
-        // Once a frame: whether CameraTools' clouds or the physical sky run, and whether the world's cloud effects and the
-        // wind's dust go with the game's clouds (Hide game mist).
-        public static void Update(bool ours, bool mist)
+        // Once a frame: whether CameraTools' clouds run, whether the physical sky does, and whether the world's cloud effects
+        // and the wind's dust go under either (Hide game mist).
+        public static void Update(bool ours, bool physical, bool mist)
         {
-            if (ours && mist)
+            if ((ours || physical) && mist)
                 HideWorldClouds();
             else if (world.Count > 0 || seenEffects.Count > 0)
                 ShowWorldClouds();
@@ -113,7 +114,7 @@ namespace CameraTools
                     held.Add(renderer);
                     renderer.enabled = false;
                 }
-            Melon<CameraTools>.Logger.Msg($"Enhancements: hid {held.Count} of the game's cloud renderers while CameraTools' clouds or the physical sky run.");
+            Melon<CameraTools>.Logger.Msg($"Enhancements: hid {held.Count} of the game's cloud renderers while CameraTools' clouds run.");
         }
     }
 }

@@ -271,6 +271,7 @@ namespace enhancements
         bool logged_lift = false;           // whether the log last said the scene's light ran
         bool water_scene_stale = false;     // whether the game drew since physical water's copy of the scene
         bool after_dome = false;
+        std::set<std::pair<uint64_t, uint32_t>> after_dome_logged;   // the draws after the dome the log named, by shader and count
         std::string leaves_why;         // why the last leaf capture failed, empty when it did not
         bool leaves_none_said = false;  // the log said the leaf pass found no leaves        // the dome drew the physical sky and no targets were bound since
         bool ambient_physical_said = false;     // the log said the ambient pass took the physical sky's color
@@ -1821,7 +1822,13 @@ namespace enhancements
         // physical water, which draws the depth itself, it lit the shallows up to where the seabed ends, at a hard line
         // against the deep sea (2026-11-25, Inazuma's coast).
         static constexpr uint64_t kWaterOverlays[] = { 0x306f4fc9af6030d4ull, 0x94780db220b8eb05ull };
-        enum class GameShader : uint8_t { other, water, dome, water_overlay };
+        // The game's clouds, drawn after the dome: the emitters' sprites and the painted layer, a dome mesh whose overcast
+        // closes the sky in rain. CameraTools disables their renderers while its own clouds run; under the physical sky alone
+        // they draw in its light (game_clouds_ps.hlsl, game_cloud_layer_ps.hlsl; 2026-12-01, Inazuma, Cloudy to Thunderstorm).
+        // The log names every other draw left out after the dome.
+        static constexpr uint64_t kGameClouds[] = { 0x653aaf646d61ac97ull };
+        static constexpr uint64_t kGameCloudLayers[] = { 0x43b9644b3bce821bull };
+        enum class GameShader : uint8_t { other, water, dome, water_overlay, cloud, cloud_layer };
         uint64_t shader_checked = 0;    // the pixel shader object last looked up, its code's hash, and what it draws
         uint64_t shader_hash = 0;
         GameShader shader_kind = GameShader::other;
@@ -1840,6 +1847,8 @@ namespace enhancements
                 shader_kind = std::find(std::begin(kWaterShaders), std::end(kWaterShaders), hash) != std::end(kWaterShaders) ? GameShader::water
                     : std::find(std::begin(kSkyDomes), std::end(kSkyDomes), hash) != std::end(kSkyDomes) ? GameShader::dome
                     : std::find(std::begin(kWaterOverlays), std::end(kWaterOverlays), hash) != std::end(kWaterOverlays) ? GameShader::water_overlay
+                    : std::find(std::begin(kGameClouds), std::end(kGameClouds), hash) != std::end(kGameClouds) ? GameShader::cloud
+                    : std::find(std::begin(kGameCloudLayers), std::end(kGameCloudLayers), hash) != std::end(kGameCloudLayers) ? GameShader::cloud_layer
                     : GameShader::other;
             }
             if (shader_kind != GameShader::other)
@@ -1875,8 +1884,8 @@ namespace enhancements
         }
 
         // A draw of the game's sky or water, past the combine step with the physical sky on: its dome drawn with the
-        // physical sky, its sun, moon and stars left out after that, and with physical water on, its water drawn with ours. true
-        // when the game's draw is to be skipped.
+        // physical sky, its sun, moon and stars left out after that but its clouds kept, and with physical water on, its water
+        // drawn with ours. true when the game's draw is to be skipped.
         bool draw_physical(command_list *cmd_list, bool indexed, uint32_t count, uint32_t instances, uint32_t first, int32_t vertex_offset,
             uint32_t first_instance)
         {
@@ -1884,7 +1893,20 @@ namespace enhancements
                 || !tracker.matched().has(Step::combine) || !gpu.ready() || !sky_draw)
                 return false;
             if (after_dome)
+            {
+                const GameShader kind = bound_shader();
+                if (kind == GameShader::cloud || kind == GameShader::cloud_layer)
+                    return gpu.draw_game_clouds({ indexed, count, instances, first, vertex_offset, first_instance }, tracker.map(), *sky_draw,
+                        cloud_camera(), settings.flip, kind == GameShader::cloud_layer);
+                if (after_dome_logged.size() < 64 && after_dome_logged.insert({ shader_hash, count }).second)
+                {
+                    char hash[17];
+                    std::snprintf(hash, sizeof hash, "%016llx", static_cast<unsigned long long>(shader_hash));
+                    log(reshade::log::level::info, std::string("after the dome, a draw left out: pixel shader ") + hash + ", " + std::to_string(count)
+                        + (indexed ? " indices" : " vertices") + ", " + std::to_string(instances) + " instances.");
+                }
                 return true;
+            }
             if (!debug_skip.empty())
             {
                 bound_shader();
@@ -2032,7 +2054,8 @@ namespace enhancements
             char text[160];
             std::snprintf(text, sizeof text, "a draw of %llu elements, pixel shader %016llx, vertex shader %016llx, read as %s",
                 static_cast<unsigned long long>(elements), static_cast<unsigned long long>(shader_hash), static_cast<unsigned long long>(vs ? vs->hash : 0),
-                kind == GameShader::water ? "water" : kind == GameShader::dome ? "the dome" : kind == GameShader::water_overlay ? "water's under layer" : "other");
+                kind == GameShader::water ? "water" : kind == GameShader::dome ? "the dome" : kind == GameShader::water_overlay ? "water's under layer"
+                    : kind == GameShader::cloud ? "the game's clouds" : kind == GameShader::cloud_layer ? "the game's cloud layer" : "other");
             note_record(text);
         }
 

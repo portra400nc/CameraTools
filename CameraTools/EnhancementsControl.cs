@@ -194,8 +194,9 @@ namespace CameraTools
             // The depth of field and the lens flare of a shot draw over the finished frame, toast and all: they leave the
             // toast as it was.
             Enhancements.SetKeepRect(CameraUi.ToastScreenRect);
-            // The game's clouds keep its painted lighting, which the physical sky's contradicts.
-            GameClouds.Update(Enhancements.Connected && (EnhancementsModel.CloudsRun(Running) || EnhancementsModel.SkyDrawn(Running)), Running.On(Enhancement.HideGameMist));
+            // The game's clouds go while CameraTools' own run; under the physical sky alone the add-on draws them in its light.
+            GameClouds.Update(Enhancements.Connected && EnhancementsModel.CloudsRun(Running), Enhancements.Connected && EnhancementsModel.SkyDrawn(Running),
+                Running.On(Enhancement.HideGameMist));
             WeatherFollow.Update(Enhancements.Connected && EnhancementsModel.WeatherRuns(Running), Running);
             if (EnhancementsModel.CloudsRun(Running) && (int)Running[Enhancement.CloudType] == EnhancementsModel.LayeredClouds)
                 // A traced shot holds the sky as its scene caught it: a blend going on changed the sun the clouds let through,
