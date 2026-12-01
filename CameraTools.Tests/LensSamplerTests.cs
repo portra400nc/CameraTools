@@ -1,4 +1,4 @@
-// The lens-sampled screenshot's aperture and camera arithmetic (CameraTools/LensSampler.cs): the points fill the shape the
+// The lens-sampled screenshot's aperture and camera arithmetic (CameraTools/Camera/LensSampler.cs): the points fill the shape the
 // Enhancements add-on's gather draws a disc in (shaders/dof.hlsli, dof_shape_distance) evenly, the edge softness thins the
 // rim, and the camera's move and the projection's shear keep the focus plane still.
 using CameraTools;
