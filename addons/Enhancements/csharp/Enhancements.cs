@@ -1,6 +1,6 @@
-// The C# binding of CameraToolsEnhancements.addon64 (Enhancements/enhancements.h). A MelonLoader mod adds this file as is.
+// The C# binding of CameraToolsEnhancements.addon64 (include/enhancements.h). A MelonLoader mod adds this file as is.
 // ReShade loads the add-on, some time after the mod starts or never, so the binding looks for the loaded module and never
-// loads a copy of its own, as CameraTools/ReShade.cs does for the bridge. Every call returns at once and takes effect at
+// loads a copy of its own, as CameraTools/ReShade/ReShade.cs does for the bridge. Every call returns at once and takes effect at
 // the add-on's next frame boundary, so callers watch Status or Describe().
 using System.Globalization;
 using System.Runtime.InteropServices;
