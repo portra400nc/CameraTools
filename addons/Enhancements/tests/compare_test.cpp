@@ -1,6 +1,6 @@
 // The comparison capture's decisions: parsing variants, the present schedule, pixels, flicker and the TSV files.
 #include "../core/compare.h"
-#include "../enhancements.h"
+#include "../include/enhancements.h"
 
 #include <cstdio>
 #include <cstring>

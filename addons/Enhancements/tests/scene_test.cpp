@@ -2,7 +2,7 @@
 // against the G-buffer vertex shaders' own matrix of captures 111824 and 214859, the face check, the depth check, the
 // verdict on a frame, and the schedule of presents.
 #include "../core/scene.h"
-#include "../enhancements.h"
+#include "../include/enhancements.h"
 
 #include <cmath>
 #include <cstdio>

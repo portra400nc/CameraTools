@@ -1,5 +1,5 @@
 #include "character_light.h"
-#include "../enhancements.h"
+#include "../include/enhancements.h"
 
 namespace enhancements
 {

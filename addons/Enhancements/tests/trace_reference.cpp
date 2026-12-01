@@ -37,7 +37,7 @@
 // holds something no scene should: a ray cut short stops wherever its work ran out. --method gathers with that bounce
 // method in place of the save's (core/plan.h's GatherMethod), so one save compares both; --every traces only every nth
 // pixel of every nth row, for a quick look at a whole frame. Prints PASS, FAIL and INFO lines like the tests.
-#include "../enhancements.h"
+#include "../include/enhancements.h"
 #include "../core/alpha_bake.h"
 #include "../core/trace_files.h"
 #include "scene_light.h"

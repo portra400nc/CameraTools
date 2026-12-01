@@ -6,7 +6,7 @@
 // output folder it also writes the synthetic traced frame run.sh hands to trace_reference and check_trace.py.
 #include "../core/alpha_bake.h"
 #include "../core/trace_files.h"
-#include "../enhancements.h"
+#include "../include/enhancements.h"
 
 #include <cmath>
 #include <cstdio>

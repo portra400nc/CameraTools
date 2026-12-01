@@ -22,7 +22,7 @@ cache=${ENHANCEMENTS_TEST_CACHE:-${TMPDIR:-/tmp}/enhancements-test-cache}
 mkdir -p "$cache/objects"
 # Each object is kept by a hash of its source, every header of ours, the shaders the core compiles as C++ and the flags,
 # and compiles again only when one of them changed: compiling the core and the tests anew took 21 s of every run.
-headers=$(cat ../*.h ../core/*.h ../shaders/*.hlsli | shasum | cut -c1-40)
+headers=$(cat ../include/*.h ../src/*.h ../core/*.h ../shaders/*.hlsli | shasum | cut -c1-40)
 mkdir "$out/core"
 ls ../core/*.cpp fixture.cpp *_test.cpp | xargs -P "$jobs" -I {} sh -c '
     key=$( { echo "$1 $4"; cat "$2"; } | shasum | cut -c1-40)

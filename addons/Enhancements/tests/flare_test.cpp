@@ -2,7 +2,7 @@
 // compiled as C++: no light without visibility or far off the picture, light around the source, and a screen blend that
 // never passes white.
 #include "../core/flare.h"
-#include "../enhancements.h"
+#include "../include/enhancements.h"
 
 #include <cmath>
 #include <cstdio>

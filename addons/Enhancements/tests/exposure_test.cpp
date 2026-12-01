@@ -1,7 +1,7 @@
 // Auto exposure: shaders/exposure.hlsli compiled as C++, and the settings block that turns it on.
 #include "../core/exposure.h"
 #include "../core/plan.h"
-#include "../enhancements.h"
+#include "../include/enhancements.h"
 
 #include <cmath>
 #include <cstddef>

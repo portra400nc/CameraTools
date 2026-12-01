@@ -22,8 +22,8 @@
 // the present that ends the frame.
 #pragma once
 
-#include "core/scene.h"
-#include "core/shaders.h"
+#include "../core/scene.h"
+#include "../core/shaders.h"
 #include "gpu.h"
 
 #include <functional>

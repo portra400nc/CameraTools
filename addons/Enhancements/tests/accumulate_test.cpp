@@ -1,7 +1,7 @@
 // The accumulator's decisions: parsing EnhancementsAccumulate and the camera's lens sample, which frames add, clear and
 // present, the cat's-eye weight, and the depth read's pixel and meters.
 #include "../core/accumulate.h"
-#include "../enhancements.h"
+#include "../include/enhancements.h"
 
 #include <cmath>
 #include <cstddef>

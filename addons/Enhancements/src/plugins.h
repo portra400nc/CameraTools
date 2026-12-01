@@ -3,7 +3,7 @@
 // reaches them from other threads under the lock.
 #pragma once
 
-#include "plugin.h"
+#include "../include/plugin.h"
 
 #include <windows.h>
 

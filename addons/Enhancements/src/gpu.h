@@ -5,17 +5,17 @@
 // through CopyResource between the game's resource and a Mirror with the same description.
 #pragma once
 
-#include "core/accumulate.h"
-#include "core/character_light.h"
-#include "core/compare.h"
-#include "core/dng.h"
-#include "core/dof.h"
-#include "core/flare.h"
-#include "core/grade.h"
-#include "core/light.h"
-#include "core/night_lamps.h"
-#include "core/plan.h"
-#include "core/sky.h"
+#include "../core/accumulate.h"
+#include "../core/character_light.h"
+#include "../core/compare.h"
+#include "../core/dng.h"
+#include "../core/dof.h"
+#include "../core/flare.h"
+#include "../core/grade.h"
+#include "../core/light.h"
+#include "../core/night_lamps.h"
+#include "../core/plan.h"
+#include "../core/sky.h"
 
 #include <unordered_map>
 #include <d3d11_1.h>

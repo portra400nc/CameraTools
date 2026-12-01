@@ -3,7 +3,7 @@
 #include "../core/night_lamps.h"
 #include "../core/plan.h"
 #include "../core/sky.h"
-#include "../enhancements.h"
+#include "../include/enhancements.h"
 
 #include <cstddef>
 #include <limits>

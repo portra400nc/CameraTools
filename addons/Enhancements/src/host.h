@@ -6,7 +6,7 @@
 // forwards, needs a new stub and so a game restart.
 #pragma once
 
-#include "core/shaders.h"
+#include "../core/shaders.h"
 
 #include <cstddef>
 #include <cstdint>
