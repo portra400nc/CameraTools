@@ -4,7 +4,7 @@ A camera path moves the free camera for you, so you can record smooth shots that
 
 In this tutorial we record three camera positions and fly the camera through them in one smooth shot. It takes about five minutes. The steps give the controller button first and the keyboard key in brackets.
 
-You need the free camera working. The [README](README.md) covers setup and the full list of controls.
+You need the free camera working. The [README](../README.md) covers setup and the full list of controls.
 
 ## Record the nodes
 
