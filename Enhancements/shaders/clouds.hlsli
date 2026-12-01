@@ -96,11 +96,17 @@ float2 pattern_at(float2 c)
     float2 turned = float2(0.990 * uv.x - 0.140 * uv.y, 0.140 * uv.x + 0.990 * uv.y) / 0.62 + float2(0.37, 0.71);
     float4 a = pattern_texture.Sample(anisotropic_wrap, uv);
     float4 b = pattern_texture.Sample(anisotropic_wrap, turned);
-    float4 p = lerp(a, b, smoothstep(0.4, 0.6, cloud_fbm(float3(uv / 1.3, 4.2), 2)));
+    float w = smoothstep(0.4, 0.6, cloud_fbm(float3(uv / 1.3, 4.2), 2));
+    float alpha = lerp(a.a, b.a, w);
+    // Each lookup's gray counts by its own cover: the textures' clear texels hold any gray, and skyrimcloudsupper01's
+    // differ by some 20 levels across its top and bottom edges, so where one lookup's clouds lay over the other's clear
+    // edge, a line ran through them (2026-12-01, Cirrus at dusk).
+    float wa = (1 - w) * a.a, wb = w * b.a;
+    float3 rgb = (a.rgb * wa + b.rgb * wb) / max(wa + wb, 1e-4);
     // Over 0.5 the cover thickens without spreading a veil over the painting's clear sky; under it the thin parts go.
     float k = 0.5 - layer_coverage;
-    float cover = k >= 0 ? saturate((p.a - k) / (1 - k)) : saturate(p.a / (1 + k));
-    return float2(cover, dot(p.rgb, float3(0.2126, 0.7152, 0.0722)));
+    float cover = k >= 0 ? saturate((alpha - k) / (1 - k)) : saturate(alpha / (1 + k));
+    return float2(cover, dot(rgb, float3(0.2126, 0.7152, 0.0722)));
 }
 
 static const float kRdrFirst = 5;   // ENHANCEMENTS_CLOUD_TYPE_RDR_CUMULUS, the first of the RDR2 style's five
