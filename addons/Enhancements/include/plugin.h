@@ -5,7 +5,7 @@
 // header, and the add-on loads only one built against its own version.
 #pragma once
 
-#include "core/shaders.h"
+#include "../core/shaders.h"
 
 #include <d3d11_1.h>
 #include <cstdint>

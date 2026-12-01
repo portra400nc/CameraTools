@@ -2,7 +2,7 @@
 // add-on proper, CameraToolsEnhancementsImpl.dll, beside it. It loads that again in the running game when asked, through
 // EnhancementsReload or a file named reload in the Enhancements folder, so a rebuilt add-on takes effect without a
 // restart. See host.h for what each side keeps.
-#include "enhancements.h"
+#include "../include/enhancements.h"
 #include "host.h"
 
 #include <reshade.hpp>

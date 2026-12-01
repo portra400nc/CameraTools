@@ -11,8 +11,8 @@
 // and the raster passes run as before.
 #pragma once
 
-#include "core/trace.h"
-#include "core/trace_files.h"
+#include "../core/trace.h"
+#include "../core/trace_files.h"
 #include "gpu.h"
 
 #include <chrono>

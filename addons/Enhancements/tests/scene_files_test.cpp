@@ -1,7 +1,7 @@
 // The scene capture's files: the OBJ and PLY bytes of two triangles that share an edge, the TSV rows, the half-size
 // picture, and a synthetic scene folder written by the add-on's own writer, which run.sh hands to check_scene.py.
 #include "../core/scene_files.h"
-#include "../enhancements.h"
+#include "../include/enhancements.h"
 
 #include <algorithm>
 #include <cmath>

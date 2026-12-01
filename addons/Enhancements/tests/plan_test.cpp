@@ -1,7 +1,7 @@
 // The plan and the report: which passes run at which moment, what the status line says, how settings are parsed.
 #include "fixture.h"
 #include "../core/plan.h"
-#include "../enhancements.h"
+#include "../include/enhancements.h"
 
 #include <algorithm>
 #include <array>

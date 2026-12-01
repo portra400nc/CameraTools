@@ -1,7 +1,7 @@
 // Studio lighting for characters: parsing EnhancementsCharacterLights, running alone under a master switch that is off,
 // and its constants in the camera's view space.
 #include "../core/character_light.h"
-#include "../enhancements.h"
+#include "../include/enhancements.h"
 
 #include <cmath>
 #include <cstddef>

@@ -8,7 +8,7 @@
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 bin=${RENDER_FLARE_BIN:-${TMPDIR:-/tmp}/render_flare}
-if [ ! -x "$bin" ] || [ -n "$(find "$here/render_flare.cpp" "$here/../core" "$here/../shaders" "$here/../enhancements.h" -newer "$bin" 2>/dev/null | head -1)" ]; then
+if [ ! -x "$bin" ] || [ -n "$(find "$here/render_flare.cpp" "$here/../core" "$here/../shaders" "$here/../include/enhancements.h" -newer "$bin" 2>/dev/null | head -1)" ]; then
     c++ -std=c++17 -O2 -pthread -Wall -Wextra -Werror -I "$here/.." "$here/render_flare.cpp" "$here"/../core/*.cpp -o "$bin"
 fi
 "$bin" "$@"

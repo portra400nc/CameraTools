@@ -1,5 +1,5 @@
 #include "night_lamps.h"
-#include "../enhancements.h"
+#include "../include/enhancements.h"
 
 #include <algorithm>
 #include <cmath>

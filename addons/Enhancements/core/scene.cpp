@@ -1,5 +1,5 @@
 #include "scene.h"
-#include "../enhancements.h"
+#include "../include/enhancements.h"
 
 #include <algorithm>
 #include <cmath>

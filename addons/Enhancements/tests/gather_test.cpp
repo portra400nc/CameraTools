@@ -3,7 +3,7 @@
 // courtyard, the gather's occlusion sample against the trace kernel's for the same pixel and index, its counters, the
 // gather's constants, and its R11G11B10_FLOAT decode against core/light.h's.
 #include "../core/trace.h"
-#include "../enhancements.h"
+#include "../include/enhancements.h"
 
 #include <cmath>
 #include <cstdio>

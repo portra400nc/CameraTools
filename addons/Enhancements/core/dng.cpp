@@ -1,6 +1,6 @@
 #include "dng.h"
 
-#include "../enhancements.h"
+#include "../include/enhancements.h"
 #include "jpeg.h"
 
 #include <algorithm>
