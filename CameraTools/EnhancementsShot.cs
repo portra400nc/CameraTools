@@ -567,14 +567,29 @@ namespace CameraTools
             return lights;
         }
 
-        // The game's own point and spot lights within GameLightReach of eye, nearest first, at most the add-on's count.
+        // The game's own point and spot lights within GameLightReach of eye, nearest first, at most the add-on's count, without
+        // the far lights.
         internal static EnhancementsShotLight[] GameLightsNear(Vector3 eye)
         {
             return UnityEngine.Object.FindObjectsOfType(Il2CppType.Of<Light>()).Select(o => o.Cast<Light>())
-                .Where(light => light.isActiveAndEnabled && !Lights.IsOurs(light) && !SkillLight.IsTwin(light) && light.intensity > 0 && light.type is LightType.Point or LightType.Spot)
+                .Where(light => light.isActiveAndEnabled && !Lights.IsOurs(light) && !SkillLight.IsTwin(light) && light.intensity > 0 && light.type is LightType.Point or LightType.Spot
+                    && !IsFarLight(light))
                 .Select(light => (light, distance: Vector3.Distance(light.transform.position, eye)))
                 .Where(l => l.distance <= GameLightReach).OrderBy(l => l.distance).Take(EnhancementsShotLight.MaxGame)
                 .Select(l => ToShotLight(l.light, l.light.shadows != LightShadows.None ? EnhancementsShotLight.Shadows : 0)).ToArray();
+        }
+
+        // A light of the world's far-light layers (FarLight and DynamicFarLight among the streamed layers' types), which the
+        // game streams in blocks named after the layer, such as DynamicFarLight_-13_2_-18_PCPS_Tb(Clone). They stand for a
+        // district's glow seen from afar, a few strong lights of 50 m range, and the game does not light the street near
+        // them with them: baked into the bounce, two lit a whole night street orange and a curb beside one saturated red
+        // (2026-12-01, scene-20261201-090454).
+        internal static bool IsFarLight(Light light)
+        {
+            for (var t = light.transform; t; t = t.parent)
+                if (t.name.Contains("FarLight", StringComparison.Ordinal))
+                    return true;
+            return false;
         }
 
         internal static EnhancementsShotLight ToShotLight(Light light, uint flags)
