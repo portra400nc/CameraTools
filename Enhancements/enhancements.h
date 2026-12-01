@@ -7,7 +7,7 @@
 
 #include <stdint.h>
 
-#define ENHANCEMENTS_VERSION 62
+#define ENHANCEMENTS_VERSION 63
 
 // The native tests compile this header on macOS, where there is nothing to export.
 #ifdef _WIN32
@@ -281,6 +281,15 @@ enum
     ENHANCEMENTS_GATHER_SKY_WEIGHTED,      // as VISIBILITY, with vis weighted by how bright the sky it met is against the sky map's mean
     ENHANCEMENTS_GATHER_SKY_MAP,           // level x K + strength x B: the sky map replaces the game's irradiance
     ENHANCEMENTS_GATHER_SKY_COUNT,
+};
+
+// How a traced shot's bounce lights the surfaces its rays meet, values of EnhancementsShot.method.
+enum
+{
+    ENHANCEMENTS_BOUNCE_HYBRID = 0,    // from the game's own pictures of them, where a face shows them, its ambient taken off
+    ENHANCEMENTS_BOUNCE_PHYSICAL,      // a path tracer's: their albedo times the sun, the sky, the game's lamps and the light the next
+                                       // ray brings; the pictures only for light sources, where they show more than that could
+    ENHANCEMENTS_BOUNCE_COUNT,
 };
 
 // What of the traced scene's light came from the game and not from a fallback, as bits of EnhancementsStatus.trace_light.
@@ -812,6 +821,8 @@ typedef struct EnhancementsShot
                                 // takes its samples from the anchor's view, not the last one, so a lens-sampled shot's views
                                 // reuse the lighting converged at the aperture's center without resampling it each move;
                                 // reflections and characters' shadows stay as they were and carry over too. Version 56 added it.
+    uint32_t method;            // ENHANCEMENTS_BOUNCE_*; unknown values, and a caller without it, HYBRID. The PHYSICAL bounce's
+                                // strength multiplies the bounce. Version 63 added it.
 } EnhancementsShot;
 
 // A light a traced shot traces: one of CameraTools' own, which the caller switches off in the game while the shot traces. The

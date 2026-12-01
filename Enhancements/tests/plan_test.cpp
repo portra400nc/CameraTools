@@ -1350,7 +1350,7 @@ int main()
         const Settings on = parse_settings(raw);
         raw.enabled = 0;
         const Settings off = parse_settings(raw);
-        EnhancementsShot shot = { sizeof shot, 1, 0, 0, NAN, 0, 0, 0, 0, 0, 0, 0 };
+        EnhancementsShot shot = { sizeof shot, 1, 0, 0, NAN, 0, 0, 0, 0, 0, 0, 0, 0 };
         const Settings same = with_shot(on, parse_shot(nullptr)), plain = with_shot(on, parse_shot(&shot));
         check("no shot leaves the applied settings as they are", !same.trace.enabled && !same.gather.enabled && same.view == View::normals && same.ambient.enabled);
         check("a shot switches the trace and the gather on over applied settings that are on, and keeps their passes, view, samples and budget",
@@ -1400,16 +1400,26 @@ int main()
         check("an 8-byte shot is active with the applied samples and budget", parse_shot(&shot).active && parse_shot(&shot).samples == 0);
         shot.size = 4;
         check("a shot too short for active, an inactive one and a null one are no shot", !parse_shot(&shot).active && !parse_shot(nullptr).active
-            && (shot = { sizeof shot, 0, 64, 100, 1, 0, 0, 0, 0, 0, 0, 0 }, !with_shot(on, parse_shot(&shot)).trace.enabled));
-        shot = { sizeof shot, 1, 0, 0, NAN, 0, 1, 5, 99, 0, 0, 0 };
+            && (shot = { sizeof shot, 0, 64, 100, 1, 0, 0, 0, 0, 0, 0, 0, 0 }, !with_shot(on, parse_shot(&shot)).trace.enabled));
+        shot = { sizeof shot, 1, 0, 0, NAN, 0, 1, 5, 99, 0, 0, 0, 0 };
         const ShotSettings reflecting = parse_shot(&shot);
         check("reflections: off unless asked for, and the gloss and the reflected light clamped", !parse_shot(nullptr).reflect.enabled && reflecting.reflect.enabled
             && reflecting.reflect.gloss == 1 && reflecting.reflect.reflected_light == 32 && with_shot(on, reflecting).reflect.enabled);
         shot.size = offsetof(EnhancementsShot, reflections);
         check("a caller from before them keeps the game's", !parse_shot(&shot).reflect.enabled);
-        shot = { sizeof shot, 1, 0, 0, NAN, 0, 0, 0, 1, 99, 0, 0 };
+        shot = { sizeof shot, 1, 0, 0, NAN, 0, 0, 0, 1, 99, 0, 0, 0 };
         check("bounces clamp to 15 and reach the gather", with_shot(on, parse_shot(&shot)).gather.bounces == 15);
-        shot = { sizeof shot, 1, 0, 0, NAN, 0, 1, 0.5f, 16, 4, 1, 0 };
+        shot.method = ENHANCEMENTS_BOUNCE_PHYSICAL;
+        const GatherMethod chosen = with_shot(on, parse_shot(&shot)).gather.method;
+        shot.method = 99;
+        const GatherMethod unknown = with_shot(on, parse_shot(&shot)).gather.method;
+        shot.method = ENHANCEMENTS_BOUNCE_PHYSICAL;
+        shot.size = offsetof(EnhancementsShot, method);
+        const GatherMethod older = with_shot(on, parse_shot(&shot)).gather.method;
+        shot.size = sizeof shot;
+        check("a shot's bounce method reaches the gather; an unknown one and a version 62 caller's shot keep the hybrid",
+            chosen == GatherMethod::physical && unknown == GatherMethod::hybrid && older == GatherMethod::hybrid);
+        shot = { sizeof shot, 1, 0, 0, NAN, 0, 1, 0.5f, 16, 4, 1, 0, 0 };
         const Settings live = with_shot(on, parse_shot(&shot));
         shot.size = offsetof(EnhancementsShot, live);
         check("a live shot carries its samples over a move and traces no reflections; a version 44 caller's shot is not live",
@@ -1439,10 +1449,10 @@ int main()
             sizeof(EnhancementsStatus) == 176 && offsetof(EnhancementsStatus, trace_lens_index) == 168 && offsetof(EnhancementsStatus, dng_id) == 156 && offsetof(EnhancementsStatus, dng_state) == 160
             && offsetof(EnhancementsStatus, dng_failure) == 164 && offsetof(EnhancementsStatus, flare_visibility) == 152 && offsetof(EnhancementsStatus, trace_light) == 128 && offsetof(EnhancementsStatus, trace_restarts) == 132
             && offsetof(EnhancementsStatus, trace_restart_reason) == 136 && offsetof(EnhancementsStatus, shot_active) == 140
-            && offsetof(EnhancementsStatus, frames_saved) == 144 && offsetof(EnhancementsStatus, dof_focus_meters) == 148 && sizeof(EnhancementsShot) == 48
+            && offsetof(EnhancementsStatus, frames_saved) == 144 && offsetof(EnhancementsStatus, dof_focus_meters) == 148 && sizeof(EnhancementsShot) == 52
             && offsetof(EnhancementsShot, strength) == 16 && offsetof(EnhancementsShot, outputs) == 20
             && sizeof(EnhancementsDngInfo) == 44 && offsetof(EnhancementsDngInfo, date_time) == 16 && offsetof(EnhancementsDngInfo, exposure_time_s) == 36
-            && offsetof(EnhancementsDngInfo, iso) == 40 && ENHANCEMENTS_VERSION == 62);
+            && offsetof(EnhancementsDngInfo, iso) == 40 && ENHANCEMENTS_VERSION == 63);
     }
     {
         // Unity's GL.GetGPUProjectionMatrix for a 60 degree, 16:10 camera with near 0.1 and far 1000, reversed Z.

@@ -110,7 +110,8 @@ namespace enhancements
             && sizeof(EnhancementsCharacterLights) == 336);
         static_assert(offsetof(EnhancementsShot, active) == 4 && offsetof(EnhancementsShot, budget_ms) == 12 && offsetof(EnhancementsShot, strength) == 16
             && offsetof(EnhancementsShot, outputs) == 20 && offsetof(EnhancementsShot, live) == 40 && offsetof(EnhancementsShot, anchor) == 44
-            && sizeof(EnhancementsShot) == 48);
+            && sizeof(EnhancementsShot) == 52 && ENHANCEMENTS_BOUNCE_PHYSICAL == static_cast<int>(GatherMethod::physical)
+            && ENHANCEMENTS_BOUNCE_COUNT == static_cast<int>(GatherMethod::count));
 
     namespace hlsl
     {
@@ -218,6 +219,7 @@ namespace enhancements
     } };
 
     const std::array<const char *, static_cast<size_t>(GatherSky::count)> kGatherSkyNames = { "occlusion", "visibility", "weighted", "map" };
+    const std::array<const char *, static_cast<size_t>(GatherMethod::count)> kGatherMethodNames = { "hybrid", "physical" };
 
     const std::array<const char *, static_cast<size_t>(TraceState::count)> kTraceStateNames = { "none", "building", "uploading", "ready", "stale",
         "failed" };
@@ -802,6 +804,8 @@ namespace enhancements
             shot.live = raw->live != 0;
         if (knows(offsetof(EnhancementsShot, anchor), sizeof raw->anchor))
             shot.anchor = shot.live && raw->anchor != 0;
+        if (knows(offsetof(EnhancementsShot, method), sizeof raw->method) && raw->method < static_cast<uint32_t>(GatherMethod::count))
+            shot.method = static_cast<GatherMethod>(raw->method);
         // A live shot's view moves, and reflections depend on it. An anchored one keeps them, carried from the anchor's
         // view: turning them off would start the samples again, and its moves are a lens's, a few centimeters.
         if (shot.live && !shot.anchor)
@@ -836,6 +840,7 @@ namespace enhancements
         }
         s.reflect = shot.reflect;
         s.gather.bounces = shot.bounces;
+        s.gather.method = shot.method;
         s.trace.reproject = shot.live;
         s.trace.anchor = shot.anchor;
         // Characters move once a live shot's game runs again, and the scene holds them where its capture saw them. An

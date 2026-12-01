@@ -618,6 +618,14 @@ int main()
         check("Bounce strength 2 has the walls reflect 1.8 times their light, to an albedo of 0.9, and applies the bounce at 1",
             near(brighter, 0.2f * 1.8f, 0.004f) && gather_apply_constants(stronger, {}, GatherView::none, 64, 1).apply[0] == 1
             && gather_apply_constants(GatherSettings {}, {}, GatherView::none, 64, 1).apply[0] == 1);
+        // The physical method: the walls reflect their own albedo, and the strength multiplies the bounce in the apply draw.
+        GatherSettings physical = stronger;
+        physical.method = GatherMethod::physical;
+        const GatherConstants gp = gather_constants(physical, SunLight {}, AmbientFit {});
+        const float own = gather_pixel(closed, inside.image, view, gp, even_sky(0), 8, 8, {}, {}, {}).light[0];
+        check("the physical bounce at strength 2: the walls reflect their own 0.2, and the apply draw doubles the bounce",
+            near(own, 0.2f, 0.002f) && gp.counts[2] == static_cast<uint32_t>(GatherMethod::physical) && gp.ambient[1][3] == 1
+            && gather_apply_constants(physical, {}, GatherView::none, 64, 1).apply[0] == 2);
     }
     {
         // Reflections: a wall's pixel with stored smoothness 0.5 under an even sky, and a card in its mirror direction.

@@ -138,6 +138,10 @@ namespace CameraToolsEnhancements
     // ENHANCEMENTS_GATHER_SKY_* in enhancements.h, in order: how the gathered light meets the game's sky light.
     internal enum EnhancementsGatherSky : uint { Occlusion, Visibility, Weighted, Map }
 
+    // ENHANCEMENTS_BOUNCE_* in enhancements.h: a traced shot's bounce from the game's pictures, or a path tracer's from the
+    // albedos and the lights.
+    internal enum EnhancementsBounceMethod : uint { Hybrid, Physical }
+
     // ENHANCEMENTS_TRACE_LIGHT_* in enhancements.h: what of the traced scene's light came from the game.
     [Flags]
     internal enum EnhancementsTraceLight : uint { None = 0, Albedo = 1 << 0, Sky = 1 << 1, Sun = 1 << 2, Ambient = 1 << 3, Faces = 1 << 4 }
@@ -551,6 +555,7 @@ namespace CameraToolsEnhancements
         public uint Bounces;
         public uint Live;           // 1: the camera may move, and the samples follow it
         public uint Anchor;         // 1 with Live: every move takes the samples the shot had when it rose
+        public EnhancementsBounceMethod Method;
     }
 
     // EnhancementsShotLight in enhancements.h, field for field.
@@ -739,7 +744,7 @@ namespace CameraToolsEnhancements
     internal static class Enhancements
     {
         private const string ModuleName = "CameraToolsEnhancements.addon64";
-        private const uint Version = 62;
+        private const uint Version = 63;
         private const float LookInterval = 1f;
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -997,7 +1002,7 @@ namespace CameraToolsEnhancements
         // all its samples.
         public static void SetShot(bool active, uint samples = 0, float budgetMs = 0, float strength = float.NaN,
             EnhancementsTraceOutputs outputs = EnhancementsTraceOutputs.None, bool reflections = false, float gloss = 0.5f, float reflectedLight = 16f, uint bounces = 1,
-            bool live = false, bool anchor = false)
+            bool live = false, bool anchor = false, EnhancementsBounceMethod method = EnhancementsBounceMethod.Hybrid)
         {
             if (addOn == null)
                 return;
@@ -1005,7 +1010,7 @@ namespace CameraToolsEnhancements
             {
                 Size = (uint)Marshal.SizeOf<EnhancementsShot>(), Active = active ? 1u : 0u, Samples = samples, BudgetMs = budgetMs, Strength = strength, Outputs = outputs,
                 Reflections = reflections ? 1u : 0u, Gloss = gloss, ReflectedLight = reflectedLight, Bounces = bounces, Live = live ? 1u : 0u,
-                Anchor = anchor ? 1u : 0u,
+                Anchor = anchor ? 1u : 0u, Method = method,
             };
             addOn.SetShot(ref shot);
         }

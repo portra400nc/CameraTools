@@ -33,8 +33,9 @@ MAX_GROUP_SHARED = 64 * 24 * 4 + 32 * 4
 # hit surfaces took them to 2,060 and 1,981 instructions. An anchored move's list of unseen pixels, which each kernel reads
 # its pixel from (work_pixel.hlsli), took them to 2,063 and 2,020. Leaves and grass left out of that gain took the gather
 # kernel to 2,071. The gain carried from the first hit only and the ambient taken off by brightness, which ended a crease's
-# magenta, took them to 2,085 and 2,032.
-KERNELS = (("trace_cs", 48, 1700), ("gather_cs", 52, 2090), ("reflect_cs", 51, 2040))
+# magenta, took them to 2,085 and 2,032. The physical bounce, a switch and the light sources' test at hits without a
+# picture, took the gather kernel to 2,125.
+KERNELS = (("trace_cs", 48, 1700), ("gather_cs", 52, 2130), ("reflect_cs", 51, 2040))
 
 
 def measure(asm):

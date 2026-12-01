@@ -193,6 +193,8 @@ namespace enhancements
     };
 
     enum class GatherSky : uint8_t { occlusion, visibility, weighted, map, count };   // ENHANCEMENTS_GATHER_SKY_*
+    enum class GatherMethod : uint8_t { hybrid, physical, count };                     // ENHANCEMENTS_BOUNCE_*
+    extern const std::array<const char *, static_cast<size_t>(GatherMethod::count)> kGatherMethodNames;
     extern const std::array<const char *, static_cast<size_t>(GatherSky::count)> kGatherSkyNames;
 
     // A traced shot's reflections.
@@ -212,9 +214,11 @@ namespace enhancements
         uint32_t samples = 64;
         GatherSky sky = GatherSky::visibility;
         uint32_t filter = 2;
-        float strength = 1.0f;     // up to 1 scales the bounce; above, the hit surfaces reflect that many times more
+        float strength = 1.0f;     // up to 1 scales the bounce; above, the hybrid's hit surfaces reflect that many times more, and
+                                   // the physical method's bounce is that many times brighter
         float hit_ambient = 0.5f;
         uint32_t bounces = 1;
+        GatherMethod method = GatherMethod::hybrid;
     };
 
     enum class DofPlace : uint8_t { scene, display, count };   // ENHANCEMENTS_DOF_PLACE_*
@@ -442,6 +446,7 @@ namespace enhancements
         uint32_t bounces = 1;
         bool live = false;          // EnhancementsShot.live
         bool anchor = false;        // EnhancementsShot.anchor, only with live
+        GatherMethod method = GatherMethod::hybrid; // EnhancementsShot.method
     };
 
     // Honors size like parse_settings. A null pointer is no shot. samples clamps to 4096, budget_ms to 2..2000 and strength

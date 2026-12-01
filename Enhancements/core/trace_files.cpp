@@ -119,6 +119,7 @@ namespace enhancements
         row("gather.strength", number(g.strength));
         row("gather.hit_ambient", number(g.hit_ambient));
         row("gather.bounces", std::to_string(g.bounces));
+        row("gather.method", kGatherMethodNames[static_cast<size_t>(g.method)]);
         row("gathering", s.gathering ? "1" : "0");
         row("trace_target", std::to_string(s.target));
         row("error", number(s.error));
@@ -270,6 +271,9 @@ namespace enhancements
         for (size_t i = 0; i < kGatherSkyNames.size(); i++)
             if (get("gather.sky") == kGatherSkyNames[i])
                 s.gather.sky = static_cast<GatherSky>(i);
+        for (size_t i = 0; i < kGatherMethodNames.size(); i++)
+            if (get("gather.method") == kGatherMethodNames[i])
+                s.gather.method = static_cast<GatherMethod>(i);
         const auto number_of = [&get](const char *key, double fallback) {
             const std::string text = get(key);
             return text.empty() || text == "-" ? fallback : std::strtod(text.c_str(), nullptr);
