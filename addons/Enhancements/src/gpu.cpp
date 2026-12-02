@@ -894,6 +894,8 @@ namespace enhancements
             && SUCCEEDED(device->CreatePixelShader(kLeafCapturePs, sizeof kLeafCapturePs, nullptr, &made.leaf_capture_ps_))
             && SUCCEEDED(device->CreatePixelShader(kTransmissionPs, sizeof kTransmissionPs, nullptr, &made.transmission_ps_))
             && SUCCEEDED(device->CreatePixelShader(kCharacterLightPs, sizeof kCharacterLightPs, nullptr, &made.character_light_ps_))
+            && SUCCEEDED(device->CreatePixelShader(kCharacterPoolPs, sizeof kCharacterPoolPs, nullptr, &made.character_pool_ps_))
+            && SUCCEEDED(device->CreatePixelShader(kCharacterPoolCoarsePs, sizeof kCharacterPoolCoarsePs, nullptr, &made.character_pool_coarse_ps_))
             && SUCCEEDED(device->CreatePixelShader(kCharacterShadowPs, sizeof kCharacterShadowPs, nullptr, &made.character_shadow_ps_))
             && SUCCEEDED(device->CreatePixelShader(kCharacterSunPs, sizeof kCharacterSunPs, nullptr, &made.character_sun_ps_))
             && SUCCEEDED(device->CreatePixelShader(kGrassCapturePs, sizeof kGrassCapturePs, nullptr, &made.grass_capture_ps_))
@@ -2784,7 +2786,11 @@ namespace enhancements
         else
             upload(constants);
         light.world_sun[3] = shade ? 1.0f : 0.0f;
-        const bool traced = light.params[3] > 0 && trace && trace->history_srv();
+        const CharacterPool pool = character_pool(map.render);
+        bool traced = light.params[3] > 0 && trace && trace->history_srv();
+        for (int k = 0; k < 3 && traced; k++)
+            traced = character_pool_[k].sync(d, pool.fine, DXGI_FORMAT_R16G16B16A16_FLOAT)
+                && character_pool_coarse_[k].sync(d, pool.coarse, DXGI_FORMAT_R16G16B16A16_FLOAT);
         const bool gathered = traced && gathering && trace->gather_hit_srv() && trace->gather_sky_srv();
         light.traced[0] = traced ? 1.0f : 0.0f;
         light.traced[1] = gathered ? 1.0f : 0.0f;
@@ -2807,13 +2813,23 @@ namespace enhancements
         ID3D11Buffer *const own[] = { character_light_constants_.Get() };
         c->PSSetConstantBuffers(1, 1, own);
         scene_in_.copy_from(c, native(scene));
-        // The second draw's target change unbinds character_shadow_ as a target before it is bound at t7.
+        // Each draw's target change unbinds the last one's targets before it reads them.
         ID3D11ShaderResourceView *const srvs[] = { scene_in_.srv(), character_normals_.srv(), depth_.srv(), depth_.stencil_srv(), nullptr, character_albedo_.srv(),
-            character_material_.srv(), character_shadow_.srv(), shade ? character_sun_.srv() : nullptr, traced ? trace->history_srv() : nullptr,
-            gathered ? trace->gather_hit_srv() : nullptr, gathered ? trace->gather_sky_srv() : nullptr,
-            balanced ? character_balance_[character_balance_at_ ^ 1].srv() : nullptr };
+            character_material_.srv(), character_shadow_.srv(), shade ? character_sun_.srv() : nullptr, traced ? character_pool_[0].srv() : nullptr,
+            traced ? character_pool_coarse_[0].srv() : nullptr, traced ? character_pool_coarse_[1].srv() : nullptr,
+            balanced ? character_balance_[character_balance_at_ ^ 1].srv() : nullptr, traced ? character_pool_coarse_[2].srv() : nullptr };
+        if (traced)
+        {
+            ID3D11ShaderResourceView *const sums[] = { nullptr, character_normals_.srv(), depth_.srv(), depth_.stencil_srv(), nullptr, nullptr, nullptr, nullptr,
+                nullptr, trace->history_srv(), gathered ? trace->gather_hit_srv() : nullptr, gathered ? trace->gather_sky_srv() : nullptr };
+            ID3D11RenderTargetView *const fine[] = { character_pool_[0].rtv(), character_pool_[1].rtv(), character_pool_[2].rtv() };
+            draw_fullscreen(character_pool_ps_.Get(), sums, 12, fine, 3, pool.fine);
+            ID3D11ShaderResourceView *const cells[] = { character_pool_[0].srv(), character_pool_[1].srv(), character_pool_[2].srv() };
+            ID3D11RenderTargetView *const coarse[] = { character_pool_coarse_[0].rtv(), character_pool_coarse_[1].rtv(), character_pool_coarse_[2].rtv() };
+            draw_fullscreen(character_pool_coarse_ps_.Get(), cells, 3, coarse, 3, pool.coarse);
+        }
         draw_fullscreen(character_shadow_ps_.Get(), srvs, 7, character_shadow_.rtv(), map.render);
-        draw_fullscreen(character_light_ps_.Get(), srvs, 13, scene_out_.rtv(), map.render);
+        draw_fullscreen(character_light_ps_.Get(), srvs, 14, scene_out_.rtv(), map.render);
         if (balanced)
         {
             // How brightly the result lights the characters against the world around them, then the next frame's stops.
