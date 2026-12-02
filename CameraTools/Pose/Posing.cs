@@ -6,8 +6,9 @@ namespace CameraTools
     // The Pose tab's runtime. Posing is either off or a session on the active character, which Start and End alone begin
     // and finish. A session freezes the character and writes the pose over the frozen game pose every frame. It needs the
     // free camera, so leaving the free camera ends it, and so does switching character. Ending keeps the pose for Bring
-    // back last pose. Inside a session, Pose joints closes the panel while the sticks turn one joint at a time, and Move
-    // character closes it while they move and turn the whole character.
+    // back last pose. Inside a session, Pose joints closes the panel while the sticks turn one joint at a time, Move
+    // character closes it while they move and turn the whole character, and Place arms and legs closes it while they move
+    // a hand or foot and the arm or leg follows.
     internal static class Posing
     {
         // Degrees a second at full stick, on unscaled time so a paused game still poses.
@@ -16,6 +17,14 @@ namespace CameraTools
         private const float MoveSpeed = 0.5f;
         private const float RiseSpeed = 0.3f;
         private const float SpinSpeed = 60f;
+        // Place arms and legs' meters a second at full stick or trigger, and degrees a second of swing on a held bumper.
+        private const float ReachSpeed = 0.3f;
+        private const float SwingSpeed = 90f;
+        // Screen heights a second the right stick moves the crosshair at full tilt.
+        private const float CrosshairSpeed = 0.6f;
+        // How far Place at the crosshair looks, and how near a pin counts as reached.
+        private const float CrosshairReach = 50f;
+        private const float Reached = 0.005f;
         // A click this far from a marker, as a share of the screen's height, picks its joint: 24 units of the 800 tall canvas.
         private const float PickRadius = 0.03f;
         // How often, and how many times a session, the log says how many frames had a canvases callback.
@@ -28,6 +37,8 @@ namespace CameraTools
         private static readonly PadBinding PadY = new(PadButtons.Y, PadAxis.None);
         private static readonly PadBinding PadLB = new(PadButtons.LB, PadAxis.None);
         private static readonly PadBinding PadRB = new(PadButtons.RB, PadAxis.None);
+        private static readonly PadBinding PadL3 = new(PadButtons.L3, PadAxis.None);
+        private static readonly PadBinding PadR3 = new(PadButtons.R3, PadAxis.None);
         private static readonly PadBinding DpadUp = new(PadButtons.DpadUp, PadAxis.None);
         private static readonly PadBinding DpadDown = new(PadButtons.DpadDown, PadAxis.None);
         private static readonly PadBinding DpadLeft = new(PadButtons.DpadLeft, PadAxis.None);
@@ -44,6 +55,22 @@ namespace CameraTools
         public static bool Editing => session?.Edit?.Mode == EditMode.Joints;
 
         public static bool Moving => session?.Edit?.Mode == EditMode.Place;
+
+        public static bool Reaching => session?.Edit?.Mode == EditMode.Limbs;
+
+        // The limb Place arms and legs moves, a position in Limbs.All.
+        public static int Limb { get; private set; }
+
+        public static LimbInfo SelectedLimb => Limbs.All[Limb];
+
+        // While true, Place arms and legs' left stick and bumpers turn the picked hand or foot instead of moving it.
+        public static bool LimbTurning { get; private set; }
+
+        // Where Place at the crosshair aims, in viewport coordinates; it starts at the screen's center.
+        public static Vector2 Crosshair { get; private set; } = Center;
+
+        private static readonly Vector2 Center = new(0.5f, 0.5f);
+        private static Vector3 lastMouse;
 
         // The pose has changes since it was last saved, loaded or reset.
         public static bool Changed { get; private set; }
@@ -99,7 +126,57 @@ namespace CameraTools
         public static bool CanMove => On && session.Rig.CanMove;
 
         // The head waits while it turns toward the camera.
-        public static bool CanTurnJoint => On && Has(Selected.Target) && !(Selected.Target == PoseJoint.Head && Current.Gaze.HeadAtCamera);
+        public static bool CanTurnJoint => On && Has(Selected.Target) && !(Selected.Target == PoseJoint.Head && Current.Gaze.HeadAtCamera)
+            && PinnedBy(Selected) == null;
+
+        // The pinned limb that sets this joint's turn, if any.
+        public static LimbInfo PinnedBy(JointInfo info)
+            => info.Target.Joint is { } joint && Limbs.Moving(joint) is { } limb && Current.Pins.ContainsKey(limb.Limb) ? limb : null;
+
+        public static bool HasLimb(PoseLimb limb) => session?.Rig.HasLimb(limb) ?? true;
+
+        public static bool Pinned(PoseLimb limb) => Current.Pins.ContainsKey(limb);
+
+        public static string PinNote(PoseLimb limb)
+        {
+            var info = Limbs.Of(limb);
+            if (!HasLimb(limb))
+                return "Not on this character";
+            if (!Current.Pins.TryGetValue(limb, out var pin))
+                return $"Follows the {info.Name.Split(' ')[1]}";
+            return $"Stays at its spot while the body moves · {info.Bend} swing {Whole(pin.Swing)}°{ShortNote(limb)}";
+        }
+
+        private static string ShortNote(PoseLimb limb)
+        {
+            float shortBy = session?.Rig.ShortBy(limb) ?? 0f;
+            return shortBy > Reached ? $" · {shortBy:0.00} m out of reach" : "";
+        }
+
+        // Pinning holds the hand or foot where it is now; letting go gives the limb back to its joints, with the numbers
+        // that keep it where the pin held it.
+        public static void SetPinned(PoseLimb limb, bool on)
+        {
+            if (session == null || on == Pinned(limb))
+                return;
+            var info = Limbs.Of(limb);
+            if (on)
+            {
+                if (session.Rig.PinNow(limb, session.Pose) is not { } pin)
+                    return;
+                Edit(pose => pose.Pins[limb] = pin);
+                CameraUi.Toast($"{info.Name} pinned");
+                return;
+            }
+            var turns = session.Rig.Unpinned(limb, session.Pose.Axes);
+            Edit(pose =>
+            {
+                foreach (var (joint, turn) in turns)
+                    pose.SetTurn(joint, turn);
+                pose.Pins.Remove(limb);
+            });
+            CameraUi.Toast($"{info.Name} let go: its joints keep the pose");
+        }
 
         // Every change to the pose goes through here, so it counts as unsaved.
         public static void Edit(Action<PoseSetup> change)
@@ -215,6 +292,47 @@ namespace CameraTools
             CameraUi.Toast($"Posing the {Selected.Name.ToLowerInvariant()}");
         }
 
+        public static void StartReaching()
+        {
+            if (session == null)
+                return;
+            session.Edit = new PoseEdit(EditMode.Limbs, session.Pose.Clone(), Changed, Time.frameCount);
+            LimbTurning = false;
+            Crosshair = Center;
+            lastMouse = Input.mousePosition;
+            CameraUi.ClosePanel();
+            // The mouse picks hands and feet and moves the crosshair, so the cursor stays free.
+            Freecam.Focused = false;
+            CameraUi.Toast($"Placing the {SelectedLimb.End.ToLowerInvariant()}");
+        }
+
+        public static ScreenPoint? LimbPoint(int limb, Camera camera) => session?.Rig.LimbPoint(Limbs.All[limb].Limb, camera);
+
+        // Where the pin of an arm or leg that falls short of it is, for its ring; null for one that reaches.
+        public static ScreenPoint? ShortPinPoint(int limb, Camera camera)
+        {
+            var info = Limbs.All[limb];
+            if (session == null || !Current.Pins.TryGetValue(info.Limb, out var pin) || session.Rig.ShortBy(info.Limb) <= Reached)
+                return null;
+            return ScreenPoint.Of(camera, session.Rig.WorldPoint(pin.At)) is { OnScreen: true } point ? point : null;
+        }
+
+        public static (string Name, string Detail) LimbReadout
+        {
+            get
+            {
+                var info = SelectedLimb;
+                if (LimbTurning)
+                {
+                    var turn = Current.Turn(info.EndJoint);
+                    return ($"Turning the {info.End.ToLowerInvariant()}", $"Bend {Whole(turn.Bend)}° · Turn {Whole(turn.Turn)}° · Twist {Whole(turn.Twist)}°");
+                }
+                return (info.End, Current.Pins.TryGetValue(info.Limb, out var pin)
+                    ? $"Pinned · {info.Bend} swing {Whole(pin.Swing)}°{ShortNote(info.Limb)}"
+                    : $"Follows the {info.Name.Split(' ')[1]} · move it to pin it");
+            }
+        }
+
         public static void StartMoving()
         {
             if (!CanMove)
@@ -302,6 +420,8 @@ namespace CameraTools
                 EditJoints(current);
             else if (Moving)
                 MoveCharacter(current);
+            else if (Reaching)
+                ReachLimbs(current);
             var camera = Lights.Camera();
             var view = camera ? camera.transform : null;
             var pose = current.Pose;
@@ -472,6 +592,161 @@ namespace CameraTools
             });
         }
 
+        // The left stick moves the hand or foot across the screen as the camera sees it, the triggers push it away from the
+        // camera and bring it closer, and the bumpers swing the elbow or knee. Moving a limb pins it. L3 (T) switches the
+        // stick and bumpers to bending, turning and twisting the hand or foot, as its joint rows do. The right stick and the
+        // mouse pointer move the crosshair, R3 centers it, and a right click places the hand or foot under the pointer. The
+        // keyboard uses the free camera's movement keys, Ctrl and Space for away and closer, and the roll keys to swing.
+        private static void ReachLimbs(Session current)
+        {
+            if (Time.frameCount == current.Edit.Frame)
+                return;
+            var now = Gamepad.Current;
+            var before = Gamepad.Previous;
+            bool pad = Controls.Owner == InputOwner.CameraTools;
+            bool Pressed(PadBinding binding, KeyCode key) => pad && binding.Pressed(now, before) || Input.GetKeyDown(key);
+            if (Pressed(PadA, KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter))
+            {
+                FinishEditing(current, true);
+                return;
+            }
+            if (Pressed(PadB, KeyCode.Escape))
+            {
+                FinishEditing(current, false);
+                return;
+            }
+            int count = Limbs.All.Length;
+            if (Pressed(DpadUp, KeyCode.UpArrow))
+                Limb = (Limb + count - 1) % count;
+            else if (Pressed(DpadDown, KeyCode.DownArrow))
+                Limb = (Limb + 1) % count;
+            else if (Pressed(DpadLeft, KeyCode.LeftArrow) || Pressed(DpadRight, KeyCode.RightArrow))
+                Limb = (int)SelectedLimb.Mirror;
+            var info = SelectedLimb;
+            if (Input.GetMouseButtonDown(0))
+                PickLimb(current);
+            if (!current.Rig.HasLimb(info.Limb))
+                return;
+            if (Pressed(PadY, KeyCode.Backspace))
+                SetPinned(info.Limb, false);
+            MoveCrosshair(pad, now, before);
+            if (Pressed(PadX, KeyCode.F))
+                PlaceAtCrosshair(current, info);
+            if (Input.GetMouseButtonDown(1))
+                PlaceAtCrosshair(current, info);
+            if (Pressed(PadL3, KeyCode.T))
+            {
+                LimbTurning = !LimbTurning;
+                CameraUi.Toast($"{(LimbTurning ? "Turning" : "Moving")} the {info.End.ToLowerInvariant()}");
+            }
+            if (LimbTurning)
+            {
+                TurnLimbEnd(info, pad, now);
+                return;
+            }
+            float across = (pad ? now.LeftX : 0f) + Key(CamAction.Right) - Key(CamAction.Left);
+            float up = (pad ? now.LeftY : 0f) + Key(CamAction.Forward) - Key(CamAction.Back);
+            float closer = (pad ? now.Axis(PadAxis.RT) - now.Axis(PadAxis.LT) : 0f) + Key(CamAction.Up) - Key(CamAction.Down);
+            float swing = (pad && PadRB.Held(now) ? 1f : 0f) - (pad && PadLB.Held(now) ? 1f : 0f) + Key(CamAction.RollRight) - Key(CamAction.RollLeft);
+            var camera = Lights.Camera();
+            if (across == 0f && up == 0f && closer == 0f && swing == 0f || !camera)
+                return;
+            if (!Pinned(info.Limb))
+                SetPinned(info.Limb, true);
+            var view = camera.transform;
+            float dt = Time.unscaledDeltaTime;
+            var move = current.Rig.ToCharacter((view.right * across + view.up * up - view.forward * closer) * (ReachSpeed * dt));
+            Edit(pose =>
+            {
+                if (pose.Pins.TryGetValue(info.Limb, out var pin))
+                    pose.Pins[info.Limb] = (pin with { At = pin.At + move, Swing = pin.Swing + swing * SwingSpeed * dt }).Clamped();
+            });
+        }
+
+        // Like Pose joints on the hand's or foot's own joint: the stick bends and turns it and the bumpers twist it.
+        private static void TurnLimbEnd(LimbInfo info, bool pad, PadState now)
+        {
+            float bend = (pad ? now.LeftY : 0f) + Key(CamAction.Forward) - Key(CamAction.Back);
+            float turn = (pad ? now.LeftX : 0f) + Key(CamAction.Right) - Key(CamAction.Left);
+            float twist = (pad && PadRB.Held(now) ? 1f : 0f) - (pad && PadLB.Held(now) ? 1f : 0f) + Key(CamAction.RollRight) - Key(CamAction.RollLeft);
+            if (bend == 0f && turn == 0f && twist == 0f)
+                return;
+            float step = TurnSpeed * Time.unscaledDeltaTime;
+            Edit(pose =>
+            {
+                var was = pose.Turn(info.EndJoint);
+                pose.SetTurn(info.EndJoint, new JointTurn(was.Bend + bend * step, was.Turn + turn * step, was.Twist + twist * step));
+            });
+        }
+
+        // The mouse pointer takes the crosshair wherever it moves, and the right stick moves it at an even speed across the
+        // screen's width and height.
+        private static void MoveCrosshair(bool pad, PadState now, PadState before)
+        {
+            var mouse = Input.mousePosition;
+            if ((mouse - lastMouse).sqrMagnitude > 0.25f && Screen.width > 0 && Screen.height > 0)
+                Crosshair = new Vector2(Math.Clamp(mouse.x / Screen.width, 0f, 1f), Math.Clamp(mouse.y / Screen.height, 0f, 1f));
+            lastMouse = mouse;
+            if (!pad)
+                return;
+            if (PadR3.Pressed(now, before))
+                Crosshair = Center;
+            if (now.RightX == 0f && now.RightY == 0f)
+                return;
+            float aspect = Screen.height > 0 ? (float)Screen.width / Screen.height : 16f / 10f;
+            float step = CrosshairSpeed * Time.unscaledDeltaTime;
+            Crosshair = new Vector2(Math.Clamp(Crosshair.x + now.RightX * step / aspect, 0f, 1f), Math.Clamp(Crosshair.y + now.RightY * step, 0f, 1f));
+        }
+
+        // The pin goes where a ray from the free camera through the crosshair meets the game's collision, lifted off
+        // the surface by the hand's or foot's own depth. The ray passes through the character's own capsules.
+        private static void PlaceAtCrosshair(Session current, LimbInfo info)
+        {
+            var camera = Lights.Camera();
+            if (!camera)
+                return;
+            var hits = Physics.RaycastAll(camera.ViewportPointToRay(new Vector3(Crosshair.x, Crosshair.y, 0f)), CrosshairReach, -1L, QueryTriggerInteraction.Ignore);
+            RaycastHit nearest = null;
+            for (int i = 0; i < hits.Length; i++)
+                if (hits[i].collider && !hits[i].collider.transform.IsChildOf(current.Rig.Avatar) && (nearest == null || hits[i].distance < nearest.distance))
+                    nearest = hits[i];
+            if (nearest == null)
+            {
+                CameraUi.Toast($"Nothing under the crosshair within {CrosshairReach:0} m");
+                return;
+            }
+            if (!Pinned(info.Limb))
+                SetPinned(info.Limb, true);
+            var at = current.Rig.CharacterPoint(nearest.point + nearest.normal * info.Lift);
+            Edit(pose =>
+            {
+                if (pose.Pins.TryGetValue(info.Limb, out var pin))
+                    pose.Pins[info.Limb] = pin with { At = at };
+            });
+            CameraUi.Toast($"{info.End} placed at the crosshair, {nearest.distance:0.00} m away");
+        }
+
+        private static void PickLimb(Session current)
+        {
+            var camera = Lights.Camera();
+            if (!camera)
+                return;
+            var mouse = Input.mousePosition;
+            float width = Screen.width, height = Screen.height;
+            float best = PickRadius * height;
+            for (int i = 0; i < Limbs.All.Length; i++)
+            {
+                if (current.Rig.LimbPoint(Limbs.All[i].Limb, camera) is not { } point)
+                    continue;
+                float dx = point.U * width - mouse.x, dy = (1f - point.V) * height - mouse.y;
+                float distance = MathF.Sqrt(dx * dx + dy * dy);
+                if (distance >= best)
+                    continue;
+                best = distance;
+                Limb = i;
+            }
+        }
+
         private static float Key(CamAction action) => Input.GetKey(Controls.Binding(action).Key) ? 1f : 0f;
 
         // Keeping leaves the pose as it is; cancelling puts back the pose from before Pose joints or Move character.
@@ -533,9 +808,10 @@ namespace CameraTools
         {
             Joints,
             Place,
+            Limbs,
         }
 
-        // Before is the pose Pose joints or Move character started from, which cancelling puts back with its unsaved state.
+        // Before is the pose Pose joints, Move character or Place arms and legs started from, which cancelling puts back with its unsaved state.
         // Frame is the frame it started on, whose A press must not also finish it.
         private sealed record PoseEdit(EditMode Mode, PoseSetup Before, bool Changed, int Frame);
     }

@@ -567,6 +567,8 @@ namespace CameraTools
         public Dictionary<PoseJoint, JointTurn> Joints { get; private init; } = new();
         // By the strand root bone's name.
         public Dictionary<string, JointTurn> Strands { get; private init; } = new();
+        // The pinned hands and feet; a limb without a pin follows its joints.
+        public Dictionary<PoseLimb, LimbPin> Pins { get; private init; } = new();
         public HandPose Left { get; set; } = HandPose.Game;
         public HandPose Right { get; set; } = HandPose.Game;
         public FacePose Face { get; set; } = FacePose.Default;
@@ -621,6 +623,7 @@ namespace CameraTools
             Place = Place,
             Joints = new Dictionary<PoseJoint, JointTurn>(Joints),
             Strands = new Dictionary<string, JointTurn>(Strands),
+            Pins = new Dictionary<PoseLimb, LimbPin>(Pins),
             Left = Left,
             Right = Right,
             Face = Face,

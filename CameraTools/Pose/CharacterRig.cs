@@ -44,6 +44,10 @@ namespace CameraTools
 
         // The inverse of the character's rotation at the freeze, which turns the scene's directions into the character's.
         private readonly NumericsQuaternion toCharacter;
+        // Where the character stood at the freeze, which pins are measured from.
+        private readonly NumericsVector3 origin;
+        // How far each limb's hand or foot fell short of its pin in the last write, in meters.
+        private readonly float[] shortBy = new float[Limbs.All.Length];
         // The biped's root with its frozen local position, and the hips from it in the character's frame; null without either.
         private readonly Root root;
         private readonly Dictionary<string, Transform> bones = new();
@@ -77,6 +81,7 @@ namespace CameraTools
         {
             Avatar = avatar;
             toCharacter = NumericsQuaternion.Inverse(avatar.rotation.ToNumerics());
+            origin = avatar.position.ToNumerics();
             Collect(avatar);
             for (int i = 0; i < joints.Length; i++)
                 joints[i] = BoneOf(Joints.All[i].Bone);
@@ -141,6 +146,45 @@ namespace CameraTools
 
         public bool HasHand(Side side) => hands[(int)side] != null;
 
+        public bool HasLimb(PoseLimb limb) => Bones(Limbs.Of(limb)) != null;
+
+        public float ShortBy(PoseLimb limb) => shortBy[(int)limb];
+
+        // A spot in the scene in the frame pins use, and back.
+        public NumericsVector3 CharacterPoint(Vector3 world) => NumericsVector3.Transform(world.ToNumerics() - origin, toCharacter);
+
+        public Vector3 WorldPoint(NumericsVector3 at) => (origin + NumericsVector3.Transform(at, NumericsQuaternion.Inverse(toCharacter))).ToUnity();
+
+        // A pin that holds the hand or foot where the last write put it, so pinning changes nothing on screen.
+        public LimbPin? PinNow(PoseLimb limb, PoseSetup pose)
+        {
+            var info = Limbs.Of(limb);
+            if (Bones(info) is not { } limbBones)
+                return null;
+            var end = limbBones.End.Transform;
+            var own = Rotation((int)info.EndJoint, pose.Turn(info.EndJoint), pose.Axes);
+            return new LimbPin(CharacterPoint(end.position),
+                NumericsQuaternion.Normalize(NumericsQuaternion.Inverse(own) * toCharacter * end.rotation.ToNumerics()), 0f);
+        }
+
+        // The turns that keep a pinned limb where its pin holds it once the pin goes: the upper and lower joints, then the
+        // hand or foot, each read from the last write in the pose's axes, to the nearest degree.
+        public (PoseJoint Joint, JointTurn Turn)[] Unpinned(PoseLimb limb, JointAxes axes)
+        {
+            var info = Limbs.Of(limb);
+            if (Bones(info) == null)
+                return Array.Empty<(PoseJoint, JointTurn)>();
+            return new[] { info.Upper, info.Lower, info.EndJoint }.Select(joint =>
+            {
+                var bone = joints[(int)joint];
+                var turn = bone.TurnFor(bone.Transform.rotation.ToNumerics());
+                return (joint, JointFrame.For(axes, frames[(int)joint]).Decompose(Targets[(int)joint], turn).Rounded());
+            }).ToArray();
+        }
+
+        public ScreenPoint? LimbPoint(PoseLimb limb, Camera camera)
+            => Bones(Limbs.Of(limb)) is { } limbBones && ScreenPoint.Of(camera, limbBones.End.Transform.position) is { OnScreen: true } point ? point : null;
+
         // The own axes of a position in Targets, as they were at the freeze.
         public JointFrame Frame(int target) => frames[target];
 
@@ -176,6 +220,7 @@ namespace CameraTools
             }
             foreach (var side in Sides.Both)
                 WriteHand(hands[(int)side], pose.Hand(side));
+            WriteLimbs(pose);
             WriteStrands(pose);
             collision.Apply(pose.Avoid);
         }
@@ -245,6 +290,13 @@ namespace CameraTools
                 if (Has(PoseTarget.OfStrand(bone)))
                     continue;
                 fit.Strands.Remove(bone);
+                dropped++;
+            }
+            foreach (var limb in fit.Pins.Keys.ToList())
+            {
+                if (HasLimb(limb))
+                    continue;
+                fit.Pins.Remove(limb);
                 dropped++;
             }
             foreach (var side in Sides.Both)
@@ -537,6 +589,33 @@ namespace CameraTools
             root.Bone.Write(turn);
         }
 
+        // Each pinned limb after its joints are written: the upper and lower bones turn so the hand or foot reaches the pin,
+        // in the plane the written pose bends them in. A hand rides on its forearm with its own joint's turn, as the arm
+        // carries it; a foot takes the pin's turn in the scene with its own joint's turn on top, so a planted foot stays flat.
+        // The default elbow and knee ways and the body's sides move with the Position rows.
+        private void WriteLimbs(PoseSetup pose)
+        {
+            var body = NumericsQuaternion.Inverse(toCharacter) * pose.Place.Rotation();
+            foreach (var info in Limbs.All)
+            {
+                shortBy[(int)info.Limb] = 0f;
+                if (!pose.Pins.TryGetValue(info.Limb, out var pin) || Bones(info) is not { } limbBones)
+                    continue;
+                var (upper, lower, end) = (limbBones.Upper.Transform, limbBones.Lower.Transform, limbBones.End.Transform);
+                var solution = TwoBoneIk.Solve(upper.position.ToNumerics(), lower.position.ToNumerics(), end.position.ToNumerics(),
+                    WorldPoint(pin.At).ToNumerics(), pin.Swing, NumericsVector3.Transform(info.Pole, body), NumericsVector3.Transform(info.Out, body));
+                upper.rotation = (solution.Upper * upper.rotation.ToNumerics()).ToUnity();
+                lower.rotation = (solution.Lower * lower.rotation.ToNumerics()).ToUnity();
+                if (!info.FollowsLimb)
+                    end.rotation = (NumericsQuaternion.Inverse(toCharacter) * Rotation((int)info.EndJoint, pose.Turn(info.EndJoint), pose.Axes) * pin.Turn).ToUnity();
+                shortBy[(int)info.Limb] = solution.Short;
+            }
+        }
+
+        private (Bone Upper, Bone Lower, Bone End)? Bones(LimbInfo info)
+            => joints[(int)info.Upper] is { } upper && joints[(int)info.Lower] is { } lower && joints[(int)info.EndJoint] is { } end
+                ? (upper, lower, end) : null;
+
         // Below 100, Hair follows head takes back part of the turn a hair strand's posed parents carry it by; at 0 the strand
         // keeps the rotation it froze with, as the whole character is placed. The strand's own turn comes first, so a strand
         // turned by hand keeps that turn from where it hangs.
@@ -701,6 +780,13 @@ namespace CameraTools
             // rides on whatever its parents do, so children follow their parent.
             public void Write(NumericsQuaternion turn)
                 => Transform.localRotation = NumericsQuaternion.Normalize(local * inverseRelative * turn * relative).ToUnity();
+
+            // The turn Write needs to give the bone this rotation in the scene under its parent as it is now.
+            public NumericsQuaternion TurnFor(NumericsQuaternion world)
+            {
+                var parent = Transform.parent ? Transform.parent.rotation.ToNumerics() : NumericsQuaternion.Identity;
+                return NumericsQuaternion.Normalize(relative * NumericsQuaternion.Inverse(local) * NumericsQuaternion.Inverse(parent) * world * inverseRelative);
+            }
         }
 
         private sealed record Strand(JointInfo Info, Bone Bone, bool Hair);

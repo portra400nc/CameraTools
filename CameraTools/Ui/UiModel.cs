@@ -128,7 +128,7 @@ namespace CameraTools
     // Hidden: the free camera is off. Hud: legends and the field of view bar. Playing: the play bar of a camera path, a
     // recording or a replay playing on its own. Panel: settings. Moving: the sticks move a light, and the legends say how.
     // Joints: the sticks turn the posed character's joints, with a marker on each. Editing: a replay held on the timeline.
-    public enum View { Hidden, Hud, Playing, Panel, Moving, Joints, Placing, Editing }
+    public enum View { Hidden, Hud, Playing, Panel, Moving, Joints, Placing, Reaching, Editing }
 
     internal static class UiModel
     {
@@ -417,10 +417,18 @@ namespace CameraTools
                 + (Posing.Changed ? " · the current pose has changes" : "");
         }
 
+        private static ToggleRow PinToggle(PoseLimb limb)
+            => new($"Pin {Limbs.Of(limb).Name.ToLowerInvariant()}", () => Posing.Pinned(limb), on => Posing.SetPinned(limb, on),
+                () => Posing.On && Posing.HasLimb(limb))
+            {
+                Detail = () => Posing.PinNote(limb),
+            };
+
         private static string JointNote()
         {
             var info = Posing.Selected;
             string state = !Posing.Has(info.Target) ? "not on this character"
+                : Posing.PinnedBy(info) is { } limb ? $"set by the pinned {limb.Name.ToLowerInvariant()}"
                 : Posing.Current.Turn(info.Target).IsZero ? "as the game posed it"
                 : "posed";
             return $"{info.Bone}{(info.Target.IsStrand ? " and the bones below it" : "")} · {state}";
@@ -583,6 +591,12 @@ namespace CameraTools
             PlaceSlider("Tilt sideways", PosePlace.MaxAngle, 1f, "0'°'", place => place.TiltSideways, (place, value) => place with { TiltSideways = MathF.Round(value) },
                 "Leans them to their left, or right below 0"),
             new ActionRow("Reset position", Posing.ResetPlace, "Reset", () => Posing.CanMove && Posing.Current.Place != default),
+            new Section("Arms and legs"),
+            new ActionRow("Place arms and legs", Posing.StartReaching, "Move", Posed) { Detail = () => "Place a hand or foot with the sticks, and the arm or leg follows" },
+            PinToggle(PoseLimb.LeftArm),
+            PinToggle(PoseLimb.RightArm),
+            PinToggle(PoseLimb.LeftLeg),
+            PinToggle(PoseLimb.RightLeg),
             new Section("Body"),
             new ActionRow("Pose joints", Posing.StartEditing, "Pose", Posed) { Detail = () => "Pick joints on the character and turn them with the sticks" },
             new StepperRow("Joint", () => Posing.Targets.Count, () => Posing.Joint, Posing.SelectJoint, JointNote, Posed)
