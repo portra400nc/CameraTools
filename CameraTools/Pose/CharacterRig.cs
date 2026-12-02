@@ -27,6 +27,8 @@ namespace CameraTools
         private const int BlinkReason = 31;
         private const int EyeKeyReason = 31;
         private const float Radians = MathF.PI / 180f;
+        // The share of the hand's twist a forearm without twist bones rolls by.
+        private const float SelfRoll = 0.5f;
 
         private static readonly string[] EyeBones = { "+EyeBone L A01", "+EyeBone R A01" };
         // The biped's root, which carries every other bone, and the bone the whole character turns about.
@@ -48,6 +50,11 @@ namespace CameraTools
         private readonly NumericsVector3 origin;
         // How far each limb's hand or foot fell short of its pin in the last write, in meters.
         private readonly float[] shortBy = new float[Limbs.All.Length];
+        // Each forearm's twist helper bones, left then right, with how far along the forearm each sits.
+        private readonly TwistBone[][] twists = new TwistBone[2][];
+        // Each forearm's rotation before WriteTwists rolled it, or null when it did not, so reading the pose back leaves the
+        // roll out.
+        private readonly NumericsQuaternion?[] unrolled = new NumericsQuaternion?[2];
         // The biped's root with its frozen local position, and the hips from it in the character's frame; null without either.
         private readonly Root root;
         private readonly Dictionary<string, Transform> bones = new();
@@ -90,6 +97,8 @@ namespace CameraTools
                     NumericsVector3.Transform(pivot.position.ToNumerics() - rootBone.Transform.position.ToNumerics(), toCharacter));
             foreach (var side in Sides.Both)
                 hands[(int)side] = BuildHand(side);
+            foreach (var side in Sides.Both)
+                twists[(int)side] = FindTwists(side);
             for (int i = 0; i < eyes.Length; i++)
                 eyes[i] = BoneOf(EyeBones[i]);
             FindShapes();
@@ -174,10 +183,12 @@ namespace CameraTools
             var info = Limbs.Of(limb);
             if (Bones(info) == null)
                 return Array.Empty<(PoseJoint, JointTurn)>();
+            var rolled = info.Lower is PoseJoint.LeftForearm or PoseJoint.RightForearm ? unrolled[info.Lower == PoseJoint.LeftForearm ? 0 : 1] : null;
             return new[] { info.Upper, info.Lower, info.EndJoint }.Select(joint =>
             {
                 var bone = joints[(int)joint];
-                var turn = bone.TurnFor(bone.Transform.rotation.ToNumerics());
+                var world = joint == info.Lower && rolled is { } before ? before : bone.Transform.rotation.ToNumerics();
+                var turn = bone.TurnFor(world, joint == info.EndJoint ? rolled : null);
                 return (joint, JointFrame.For(axes, frames[(int)joint]).Decompose(Targets[(int)joint], turn).Rounded());
             }).ToArray();
         }
@@ -221,6 +232,7 @@ namespace CameraTools
             foreach (var side in Sides.Both)
                 WriteHand(hands[(int)side], pose.Hand(side));
             WriteLimbs(pose);
+            WriteTwists(pose);
             WriteStrands(pose);
             collision.Apply(pose.Avoid);
         }
@@ -349,6 +361,12 @@ namespace CameraTools
         public void Restore()
         {
             Step("hair and cloth", collision.Restore);
+            Step("forearm twist", () =>
+            {
+                foreach (var bone in twists.Where(side => side != null).SelectMany(side => side))
+                    if (bone.Transform)
+                        bone.Transform.localRotation = bone.Frozen;
+            });
             Step("bones", () =>
             {
                 foreach (var bone in AllBones())
@@ -612,6 +630,78 @@ namespace CameraTools
             }
         }
 
+        // A hand twisted about its own length turns the forearm with it, as the radius rolls over the ulna: each twist bone
+        // turns by the hand's twist times how far along the forearm it sits, about the line from the elbow to the wrist, so
+        // the skin twists little at the elbow and nearly all the way at the wrist. A forearm without twist bones, as on
+        // Navia, whose only twist bones are on the upper arms, rolls itself by half the twist and gives the hand back the
+        // same half, so the hand ends as turned. Only the joint's own axes have a twist along the hand.
+        private void WriteTwists(PoseSetup pose)
+        {
+            foreach (var side in Sides.Both)
+            {
+                unrolled[(int)side] = null;
+                var forearm = joints[(int)(side == Side.Left ? PoseJoint.LeftForearm : PoseJoint.RightForearm)];
+                var hand = joints[(int)(side == Side.Left ? PoseJoint.LeftHand : PoseJoint.RightHand)];
+                if (forearm == null || hand == null)
+                    continue;
+                float twist = pose.Axes == JointAxes.Joint ? pose.Turn(side == Side.Left ? PoseJoint.LeftHand : PoseJoint.RightHand).Twist : 0f;
+                float sign = Joints.Of(side == Side.Left ? PoseJoint.LeftHand : PoseJoint.RightHand).SideSign;
+                var axis = hand.Transform.position.ToNumerics() - forearm.Transform.position.ToNumerics();
+                bool turned = twist != 0f && axis.LengthSquared() > 1e-8f;
+                if (twists[(int)side].Length == 0)
+                {
+                    if (!turned)
+                        continue;
+                    var roll = NumericsQuaternion.CreateFromAxisAngle(NumericsVector3.Normalize(axis), twist * sign * SelfRoll * Radians);
+                    var handWorld = hand.Transform.rotation.ToNumerics();
+                    unrolled[(int)side] = forearm.Transform.rotation.ToNumerics();
+                    forearm.Transform.rotation = (roll * forearm.Transform.rotation.ToNumerics()).ToUnity();
+                    hand.Transform.rotation = handWorld.ToUnity();
+                    continue;
+                }
+                foreach (var bone in twists[(int)side])
+                {
+                    bone.Transform.localRotation = bone.Frozen;
+                    if (turned)
+                        bone.Transform.rotation = (NumericsQuaternion.CreateFromAxisAngle(NumericsVector3.Normalize(axis), twist * sign * bone.Along * Radians)
+                            * bone.Transform.rotation.ToNumerics()).ToUnity();
+                }
+            }
+        }
+
+        // Bones under the forearm, but not under the hand, whose names say twist; Along is 0 at the elbow and 1 at the wrist.
+        private TwistBone[] FindTwists(Side side)
+        {
+            var forearm = joints[(int)(side == Side.Left ? PoseJoint.LeftForearm : PoseJoint.RightForearm)]?.Transform;
+            var hand = joints[(int)(side == Side.Left ? PoseJoint.LeftHand : PoseJoint.RightHand)]?.Transform;
+            if (!forearm || !hand)
+                return Array.Empty<TwistBone>();
+            var found = new List<TwistBone>();
+            var elbow = forearm.position.ToNumerics();
+            var length = hand.position.ToNumerics() - elbow;
+            void Walk(Transform node)
+            {
+                for (int i = 0; i < node.childCount; i++)
+                {
+                    var child = node.GetChild(i);
+                    if (child.Pointer == hand.Pointer)
+                        continue;
+                    // One the hand hangs from would twist the hand a second time.
+                    if (child.name.Contains("Twist", StringComparison.OrdinalIgnoreCase) && !hand.IsChildOf(child))
+                    {
+                        float along = length.LengthSquared() > 1e-8f
+                            ? Math.Clamp(NumericsVector3.Dot(child.position.ToNumerics() - elbow, length) / length.LengthSquared(), 0f, 1f) : 0.5f;
+                        found.Add(new TwistBone(child, child.localRotation, along));
+                    }
+                    Walk(child);
+                }
+            }
+            Walk(forearm);
+            return found.ToArray();
+        }
+
+        private sealed record TwistBone(Transform Transform, Quaternion Frozen, float Along);
+
         private (Bone Upper, Bone Lower, Bone End)? Bones(LimbInfo info)
             => joints[(int)info.Upper] is { } upper && joints[(int)info.Lower] is { } lower && joints[(int)info.EndJoint] is { } end
                 ? (upper, lower, end) : null;
@@ -782,9 +872,10 @@ namespace CameraTools
                 => Transform.localRotation = NumericsQuaternion.Normalize(local * inverseRelative * turn * relative).ToUnity();
 
             // The turn Write needs to give the bone this rotation in the scene under its parent as it is now.
-            public NumericsQuaternion TurnFor(NumericsQuaternion world)
+            // parentWorld stands in for the parent's rotation, as before a roll it was given.
+            public NumericsQuaternion TurnFor(NumericsQuaternion world, NumericsQuaternion? parentWorld = null)
             {
-                var parent = Transform.parent ? Transform.parent.rotation.ToNumerics() : NumericsQuaternion.Identity;
+                var parent = parentWorld ?? (Transform.parent ? Transform.parent.rotation.ToNumerics() : NumericsQuaternion.Identity);
                 return NumericsQuaternion.Normalize(relative * NumericsQuaternion.Inverse(local) * NumericsQuaternion.Inverse(parent) * world * inverseRelative);
             }
         }
