@@ -90,6 +90,7 @@ namespace CameraTools
             : Lights.Moving ? View.Moving
             : Posing.Editing ? View.Joints
             : Posing.Moving ? View.Placing
+            : Posing.Reaching ? View.Reaching
             : ReplayPlayer.Editing != null ? View.Editing
             : panelOpen ? View.Panel
             : PathPlayback.State is PlaybackState.Playing || ReplayPlayer.Solo != null ? View.Playing
@@ -235,6 +236,7 @@ namespace CameraTools
                 BuildMove(ui, built, root.transform);
                 BuildJoints(ui, built, root.transform);
                 BuildPlace(ui, built, root.transform);
+                BuildLimbs(ui, built, root.transform);
                 BuildPlayBar(ui, built, root.transform);
                 BuildTimeline(ui, built, root.transform);
                 BuildPanel(ui, built, root.transform, model);
@@ -473,6 +475,130 @@ namespace CameraTools
             ui.KeyHint(keysBottom, KeyCode.Escape, "Cancel");
             target.JointsPad = pad.gameObject;
             target.JointsKeys = keys.gameObject;
+        }
+
+        // Place arms and legs: a marker on each hand and foot, a ring on a pin the limb cannot reach, the crosshair Place at
+        // the crosshair aims with, the picked one's name and pin at the bottom left, and the legends.
+        private static void BuildLimbs(Builder ui, Live target, Transform root)
+        {
+            var layer = Node("Limbs", root);
+            Fill(layer);
+            target.LimbLayer = new Fader(layer, V(0f, 0f), Style.HudFade);
+            for (int index = 0; index < Limbs.All.Length; index++)
+            {
+                var pin = Node("Pin", layer);
+                Place(pin, V(0f, 0f), V(0f, 0f), V(0.5f, 0.5f), V(0f, 0f), V(Style.JointDot + Style.JointRing, Style.JointDot + Style.JointRing));
+                Fill(Picture(pin, "Ring", Shapes.Disc, Style.Cream).rectTransform);
+                Pin(Picture(pin, "Hole", Shapes.Disc, Style.MarkerRing).rectTransform, 0.5f, 0.5f, 0f, 0f, Style.JointDot - Style.JointRing, Style.JointDot - Style.JointRing);
+                pin.gameObject.SetActive(false);
+                target.LimbPins.Add(pin);
+            }
+            for (int index = 0; index < Limbs.All.Length; index++)
+            {
+                float size = Style.JointDot;
+                var marker = Node("Limb", layer);
+                Place(marker, V(0f, 0f), V(0f, 0f), V(0.5f, 0.5f), V(0f, 0f), V(size + Style.JointRing, size + Style.JointRing));
+                Fill(Picture(marker, "Ring", Shapes.Disc, Style.MarkerRing).rectTransform);
+                var dot = Picture(marker, "Dot", Shapes.Disc, Style.Handle);
+                Pin(dot.rectTransform, 0.5f, 0.5f, 0f, 0f, size, size);
+                marker.gameObject.SetActive(false);
+                target.LimbMarkers.Add(new JointMarker(marker, dot, size));
+            }
+            target.LimbCross = Node("Crosshair", layer);
+            Place(target.LimbCross, V(0.5f, 0.5f), V(0.5f, 0.5f), V(0.5f, 0.5f), V(0f, 0f), V(Style.CrossLength, Style.CrossLength));
+            foreach (var (width, height) in new[] { (Style.CrossLength, Style.CrossWidth), (Style.CrossWidth, Style.CrossLength) })
+            {
+                var bar = Picture(target.LimbCross, "Bar", Shapes.Bar, Style.Cream);
+                Place(bar.rectTransform, V(0.5f, 0.5f), V(0.5f, 0.5f), V(0.5f, 0.5f), V(0f, 0f), V(width, height));
+                bar.raycastTarget = false;
+            }
+
+            target.LimbName = Node("Name", layer);
+            Place(target.LimbName, V(0f, 0f), V(0f, 0f), V(0f, 0f), V(Style.PillX, Style.PillY), V(0f, Style.PillHeight));
+            Flow(target.LimbName.gameObject, 0f, TextAnchor.MiddleLeft);
+            var pill = Picture(target.LimbName, "Pill", Shapes.Pill, Style.White);
+            pill.rectTransform.sizeDelta = V(0f, Style.PillHeight);
+            var group = Flow(pill.gameObject, 0f, TextAnchor.MiddleCenter);
+            group.padding.left = Style.PillPadding;
+            group.padding.right = Style.PillPadding;
+            target.LimbNameText = ui.Label(pill.rectTransform, "Label", "", Style.PillTextSize, Style.Text, TextAnchor.MiddleCenter);
+            target.LimbNameText.rectTransform.sizeDelta = V(0f, Style.PillHeight);
+
+            var readout = Node("Readout", layer);
+            Pin(readout, 0f, 0f, Style.Margin, Style.Margin, LegendWidth, Style.HintHeight);
+            Flow(readout.gameObject, Style.ReadoutGap, TextAnchor.MiddleLeft);
+            target.LimbReadoutName = ui.Label(readout, "Limb", "", Style.HintSize, Style.Text, TextAnchor.MiddleLeft);
+            target.LimbReadoutDetail = ui.Label(readout, "Pin", "", Style.ValueSize, Style.Dim, TextAnchor.MiddleLeft);
+            foreach (var label in new[] { target.LimbReadoutName, target.LimbReadoutDetail })
+            {
+                label.rectTransform.sizeDelta = V(0f, Style.HintHeight);
+                DropShadow(label, Style.TextShadow);
+            }
+
+            // One legend set for moving and one for turning, each for the controller and the keyboard.
+            foreach (bool turning in new[] { false, true })
+            {
+                var pad = Node(turning ? "PadTurn" : "Pad", layer);
+                Fill(pad);
+                var (padTop, padBottom) = LegendRows(pad);
+                if (turning)
+                {
+                    ui.GlyphHint(padTop, PadButtons.L3, "Bend and turn");
+                    ui.GlyphHint(padTop, PadButtons.LB, "Twist left");
+                    ui.GlyphHint(padTop, PadButtons.RB, "Twist right");
+                    ui.GlyphHint(padTop, PadButtons.L3, "Click to move");
+                }
+                else
+                {
+                    ui.GlyphHint(padTop, PadButtons.L3, "Move");
+                    ui.GlyphHint(padTop, PadButtons.LT, "Away");
+                    ui.GlyphHint(padTop, PadButtons.RT, "Closer");
+                    ui.GlyphHint(padTop, PadButtons.LB, "Swing in");
+                    ui.GlyphHint(padTop, PadButtons.RB, "Swing out");
+                    ui.GlyphHint(padTop, PadButtons.L3, "Click to turn");
+                }
+                ui.GlyphHint(padTop, PadButtons.R3, "Crosshair, click to center");
+                ui.GlyphHint(padTop, PadButtons.DpadUp | PadButtons.DpadDown, "Hand or foot");
+                ui.GlyphHint(padTop, PadButtons.DpadLeft | PadButtons.DpadRight, "Other side");
+                ui.GlyphHint(padBottom, PadButtons.X, "Place at the crosshair");
+                ui.GlyphHint(padBottom, PadButtons.Y, "Let go");
+                ui.PadHint(padBottom, PadA, "Done");
+                ui.PadHint(padBottom, PadB, "Cancel");
+                var keys = Node(turning ? "KeysTurn" : "Keys", layer);
+                Fill(keys);
+                var (keysTop, keysBottom) = LegendRows(keys);
+                if (turning)
+                {
+                    ui.KeysHint(keysTop, BoundKeys(CamAction.Forward, CamAction.Left, CamAction.Back, CamAction.Right), "Bend and turn");
+                    ui.KeysHint(keysTop, BoundKeys(CamAction.RollLeft, CamAction.RollRight), "Twist");
+                    ui.KeyHint(keysTop, KeyCode.T, "Move");
+                }
+                else
+                {
+                    ui.KeysHint(keysTop, BoundKeys(CamAction.Forward, CamAction.Left, CamAction.Back, CamAction.Right), "Move");
+                    ui.KeyHint(keysTop, Controls.Binding(CamAction.Down).Key, "Away");
+                    ui.KeyHint(keysTop, Controls.Binding(CamAction.Up).Key, "Closer");
+                    ui.KeysHint(keysTop, BoundKeys(CamAction.RollLeft, CamAction.RollRight), "Swing");
+                    ui.KeyHint(keysTop, KeyCode.T, "Turn");
+                }
+                ui.KeysHint(keysTop, new[] { "Mouse" }, "Crosshair");
+                ui.KeysHint(keysTop, new[] { KeyName(KeyCode.UpArrow), KeyName(KeyCode.DownArrow) }, "Hand or foot");
+                ui.KeyHint(keysBottom, KeyCode.F, "Place");
+                ui.KeysHint(keysBottom, new[] { "Right click" }, "Place here");
+                ui.KeyHint(keysBottom, KeyCode.Backspace, "Let go");
+                ui.KeyHint(keysBottom, KeyCode.Return, "Done");
+                ui.KeyHint(keysBottom, KeyCode.Escape, "Cancel");
+                if (turning)
+                {
+                    target.LimbsPadTurn = pad.gameObject;
+                    target.LimbsKeysTurn = keys.gameObject;
+                }
+                else
+                {
+                    target.LimbsPad = pad.gameObject;
+                    target.LimbsKeys = keys.gameObject;
+                }
+            }
         }
 
         // Move character: one marker at the hips, the position at the bottom left, and legends for the sticks and keys that
@@ -1508,6 +1634,7 @@ namespace CameraTools
             RenderMarkers(view, deltaTime);
             RenderJoints(view, deltaTime);
             RenderPlace(view, deltaTime);
+            RenderLimbs(view, deltaTime);
             // Edit replay keeps the free camera's legends at the top and the field of view bar; the timeline takes the bottom.
             live.Hud.Update(view is View.Hud or View.Editing, deltaTime);
             if (live.HudBottom.activeSelf != (view != View.Editing))
@@ -1593,6 +1720,8 @@ namespace CameraTools
             live.JointsKeys.SetActive(!pad);
             live.PlacePad.SetActive(pad);
             live.PlaceKeys.SetActive(!pad);
+            live.LimbsUsePad = pad;
+            live.ShownTurning = null;
             live.TimelinePad.SetActive(pad);
             live.TimelineKeys.SetActive(!pad);
             float glyph = Style.TabBarPadding + Shapes.Bumper.Width + Style.TabClipGap;
@@ -1761,6 +1890,59 @@ namespace CameraTools
             {
                 live.ReadoutAngles.text = angles;
                 live.ShownAngles = angles;
+            }
+        }
+
+        private static void RenderLimbs(View view, float deltaTime)
+        {
+            live.LimbLayer.Update(view == View.Reaching, deltaTime);
+            if (!live.LimbLayer.Visible)
+                return;
+            var camera = Lights.Camera();
+            ScreenPoint? chosen = null;
+            for (int index = 0; index < live.LimbMarkers.Count; index++)
+            {
+                var marker = live.LimbMarkers[index];
+                var point = camera ? Posing.LimbPoint(index, camera) : null;
+                marker.Root.gameObject.SetActive(point.HasValue);
+                if (point is { } at)
+                {
+                    Anchor(marker.Root, at);
+                    marker.Select(index == Posing.Limb);
+                    if (index == Posing.Limb)
+                        chosen = at;
+                }
+                var pin = camera ? Posing.ShortPinPoint(index, camera) : null;
+                live.LimbPins[index].gameObject.SetActive(pin.HasValue);
+                if (pin is { } spot)
+                    Anchor(live.LimbPins[index], spot);
+            }
+            live.LimbName.gameObject.SetActive(chosen.HasValue);
+            if (chosen is { } selected)
+                Anchor(live.LimbName, selected);
+            var cross = Posing.Crosshair;
+            Anchor(live.LimbCross, new ScreenPoint(cross.x, 1f - cross.y, 1f, 1f));
+            bool turning = Posing.LimbTurning, pad = live.LimbsUsePad;
+            if (turning != live.ShownTurning)
+            {
+                live.LimbsPad.SetActive(pad && !turning);
+                live.LimbsPadTurn.SetActive(pad && turning);
+                live.LimbsKeys.SetActive(!pad && !turning);
+                live.LimbsKeysTurn.SetActive(!pad && turning);
+                live.ShownTurning = turning;
+            }
+            var (name, detail) = Posing.LimbReadout;
+            string tag = Posing.Pinned(Posing.SelectedLimb.Limb) ? $"{name} · pinned" : name;
+            if (tag != live.ShownLimb)
+            {
+                live.LimbNameText.text = tag;
+                live.LimbReadoutName.text = name;
+                live.ShownLimb = tag;
+            }
+            if (detail != live.ShownLimbDetail)
+            {
+                live.LimbReadoutDetail.text = detail;
+                live.ShownLimbDetail = detail;
             }
         }
 
@@ -2247,6 +2429,22 @@ namespace CameraTools
             public GameObject PlacePad;
             public GameObject PlaceKeys;
             public string ShownPlace;
+            public Fader LimbLayer;
+            public readonly List<JointMarker> LimbMarkers = new();
+            public readonly List<RectTransform> LimbPins = new();
+            public RectTransform LimbName;
+            public Text LimbNameText;
+            public Text LimbReadoutName;
+            public Text LimbReadoutDetail;
+            public GameObject LimbsPad;
+            public GameObject LimbsKeys;
+            public GameObject LimbsPadTurn;
+            public GameObject LimbsKeysTurn;
+            public RectTransform LimbCross;
+            public bool LimbsUsePad;
+            public bool? ShownTurning;
+            public string ShownLimb;
+            public string ShownLimbDetail;
             public Legend[] Legends;
             public RectTransform FovHandle;
             public GameObject Lens;

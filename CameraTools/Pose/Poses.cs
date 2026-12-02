@@ -170,6 +170,7 @@ namespace CameraTools
                 Place = setup.Place == default ? null : setup.Place,
                 Joints = setup.Joints.ToDictionary(each => each.Key.ToString(), each => Numbers(each.Value)),
                 Strands = setup.Strands.ToDictionary(each => each.Key, each => Numbers(each.Value)),
+                Pins = setup.Pins.Count == 0 ? null : setup.Pins.ToDictionary(each => each.Key.ToString(), each => Numbers(each.Value)),
                 Left = ToFile(setup.Left),
                 Right = ToFile(setup.Right),
                 Face = setup.Face,
@@ -180,6 +181,19 @@ namespace CameraTools
         }
 
         private static float[] Numbers(JointTurn turn) => new[] { turn.Bend, turn.Turn, turn.Twist };
+
+        private static float[] Numbers(LimbPin pin) => new[] { pin.At.X, pin.At.Y, pin.At.Z, pin.Turn.X, pin.Turn.Y, pin.Turn.Z, pin.Turn.W, pin.Swing };
+
+        // A pin whose numbers are not all finite, or whose turn is no rotation, is dropped.
+        private static LimbPin? Pin(float[] values)
+        {
+            if (values is not { Length: 8 } || values.Any(value => !float.IsFinite(value)))
+                return null;
+            var turn = new System.Numerics.Quaternion(values[3], values[4], values[5], values[6]);
+            if (turn.LengthSquared() < 0.5f)
+                return null;
+            return new LimbPin(new System.Numerics.Vector3(values[0], values[1], values[2]), System.Numerics.Quaternion.Normalize(turn), values[7]).Clamped();
+        }
 
         private static HandFile ToFile(HandPose hand)
             => new()
@@ -197,6 +211,9 @@ namespace CameraTools
             foreach (var (bone, values) in file.Strands ?? new())
                 if (!string.IsNullOrEmpty(bone) && values is { Length: 3 })
                     setup.SetTurn(PoseTarget.OfStrand(bone), new JointTurn(values[0], values[1], values[2]));
+            foreach (var (name, values) in file.Pins ?? new())
+                if (Enum.TryParse<PoseLimb>(name, out var limb) && Pin(values) is { } pin)
+                    setup.Pins[limb] = pin;
             setup.Left = FromFile(file.Left);
             setup.Right = FromFile(file.Right);
             if (file.Face is { } face)
@@ -246,6 +263,9 @@ namespace CameraTools
             public PosePlace? Place { get; set; }
             public Dictionary<string, float[]> Joints { get; set; }
             public Dictionary<string, float[]> Strands { get; set; }
+            // By PoseLimb name, as [x, y, z, turn x, y, z, w, swing]; a pose from before pins, or with none, has no Pins.
+            [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+            public Dictionary<string, float[]> Pins { get; set; }
             public float? HairFollow { get; set; }
             public AvoidPose? Avoid { get; set; }
             public HandFile Left { get; set; }

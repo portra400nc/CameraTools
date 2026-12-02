@@ -39,7 +39,7 @@ namespace CameraTools
 
         // While the settings panel is open, or the sticks turn a joint or move the character, the pad is read there, so the
         // camera ignores it.
-        private static bool PadActive => Owner == InputOwner.CameraTools && CameraUi.View is not (View.Panel or View.Joints or View.Placing);
+        private static bool PadActive => Owner == InputOwner.CameraTools && CameraUi.View is not (View.Panel or View.Joints or View.Placing or View.Reaching);
 
         // Move light flies the camera as the light, so only the actions that fly it and change its view stay live, with the roll
         // buttons, which it reads as the intensity. A and B finish it, so B does not also hide the UI, and X and Y set the spot
@@ -55,7 +55,7 @@ namespace CameraTools
 
         // Pose joints reads the arrow keys, which also change the game speed, and the camera's movement keys, and Move
         // character reads those and the roll keys, so there the keyboard fires no actions.
-        private static bool KeysActive => Owner == InputOwner.CameraTools && CameraUi.View is not (View.Joints or View.Placing);
+        private static bool KeysActive => Owner == InputOwner.CameraTools && CameraUi.View is not (View.Joints or View.Placing or View.Reaching);
 
         public static void Load()
         {

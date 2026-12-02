@@ -237,7 +237,7 @@ namespace CameraTools
         {
             if (shown.Value)
                 return;
-            if (!freecamActive || Controls.TextCapture || CameraUi.PanelOpen || Lights.Moving || Posing.Editing || Posing.Moving
+            if (!freecamActive || Controls.TextCapture || CameraUi.PanelOpen || Lights.Moving || Posing.Editing || Posing.Moving || Posing.Reaching
                 || !PathPlayback.Idle || !ReplayPlayer.Idle || !ReplayRecorder.Idle)
             {
                 entered.Clear();
