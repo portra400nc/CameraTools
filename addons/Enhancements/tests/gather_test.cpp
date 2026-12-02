@@ -628,6 +628,16 @@ int main()
             && gather_apply_constants(physical, {}, GatherView::none, 64, 1).apply[0] == 2);
     }
     {
+        // The fit's grid: cells of 8 pixels at 4K, covering the last pixels of an odd size, and of 4 at the Deck's own.
+        const Size shot = gather_fit_grid({ 3840, 2160 }), deck = gather_fit_grid({ 1280, 800 }), odd = gather_fit_grid({ 3841, 2161 });
+        GatherSettings two, three;
+        two.filter = 2;
+        three.filter = 3;
+        check("the fit's grid is 480x270 at 4K, 320x200 on the Deck and covers an odd size, and the highest filter alone uses it",
+            shot.width == 480 && shot.height == 270 && deck.width == 320 && deck.height == 200 && odd.width == 481 && odd.height == 271
+            && gather_apply_constants(two, {}, GatherView::none, 8, 1).modes[3] == 0 && gather_apply_constants(three, {}, GatherView::none, 8, 1).modes[3] == 1);
+    }
+    {
         // Reflections: a wall's pixel with stored smoothness 0.5 under an even sky, and a card in its mirror direction.
         TraceImage shiny = wall;
         shiny.smoothness.assign(64, 128);

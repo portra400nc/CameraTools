@@ -909,6 +909,9 @@ namespace enhancements
             && SUCCEEDED(device->CreatePixelShader(kSkyDirectionPs, sizeof kSkyDirectionPs, nullptr, &made.sky_direction_ps_))
             && SUCCEEDED(device->CreatePixelShader(kGatherAveragePs, sizeof kGatherAveragePs, nullptr, &made.gather_average_ps_))
             && SUCCEEDED(device->CreatePixelShader(kGatherFilterPs, sizeof kGatherFilterPs, nullptr, &made.gather_filter_ps_))
+            && SUCCEEDED(device->CreatePixelShader(kGatherNoisePs, sizeof kGatherNoisePs, nullptr, &made.gather_noise_ps_))
+            && SUCCEEDED(device->CreatePixelShader(kGatherFitPs, sizeof kGatherFitPs, nullptr, &made.gather_fit_ps_))
+            && SUCCEEDED(device->CreatePixelShader(kGatherRefinePs, sizeof kGatherRefinePs, nullptr, &made.gather_refine_ps_))
             && SUCCEEDED(device->CreatePixelShader(kApplyGatherPs, sizeof kApplyGatherPs, nullptr, &made.apply_gather_ps_))
             && SUCCEEDED(device->CreatePixelShader(kReflectApplyPs, sizeof kReflectApplyPs, nullptr, &made.reflect_apply_ps_))
             && SUCCEEDED(device->CreatePixelShader(kDofFocusPs, sizeof kDofFocusPs, nullptr, &made.dof_focus_ps_))
@@ -1111,6 +1114,20 @@ namespace enhancements
                 || !gather_sky_filtered_.sync(d, map.render, DXGI_FORMAT_R16G16B16A16_FLOAT)
                 || (shown != GatherView::none && !gather_view_.sync(d, map.render, DXGI_FORMAT_R16G16B16A16_FLOAT))))
             return std::nullopt;
+        if (frame.gathering && gather_fits(gather))
+        {
+            const Size grid = gather_fit_grid(map.render);
+            bool synced = true;
+            const auto sync = [&](Scratch *targets, int count) {
+                for (int k = 0; k < count; k++)
+                    synced = synced && targets[k].sync(d, grid, DXGI_FORMAT_R16G16B16A16_FLOAT);
+            };
+            sync(gather_noise_, 2);
+            sync(gather_fit_, 7);
+            sync(gather_refined_, 2);
+            if (!synced)
+                return std::nullopt;
+        }
         constants.leaf_light = leaf_light;
         upload(constants);
         ID3D11DeviceContext1 *c = context_.Get();
@@ -1169,6 +1186,9 @@ namespace enhancements
                 trace.gather_sky_srv(), trace.sky_srv() };
             ID3D11RenderTargetView *const averages[] = { gather_bounce_.rtv(), gather_sky_.rtv(), shown != GatherView::none ? gather_view_.rtv() : nullptr };
             draw_fullscreen(gather_average_ps_.Get(), sums, 8, averages, 3, map.render);
+            const bool fitted = write_gather && gather_fits(gather);
+            if (fitted)
+                draw_gather_noise(map.render);
             Scratch *from[2] = { &gather_bounce_, &gather_sky_ }, *to[2] = { &gather_bounce_filtered_, &gather_sky_filtered_ };
             for (uint32_t pass = 0; pass < passes; pass++)
             {
@@ -1183,13 +1203,17 @@ namespace enhancements
                 draw_fullscreen(gather_filter_ps_.Get(), srvs, 7, targets, 2, map.render);
                 std::swap(from[0], to[0]);
                 std::swap(from[1], to[1]);
+                if (fitted && pass == 1)
+                    draw_gather_fit(map.render, *from[0], *from[1]);
             }
             if (write_gather)
             {
                 ID3D11RenderTargetView *const target = irradiance_out_.rtv();
-                ID3D11ShaderResourceView *const srvs[] = { nullptr, nullptr, nullptr, depth_.stencil_srv(), trace.history_srv(), from[0]->srv(), from[1]->srv(),
-                    irradiance_in_.srv() };
-                draw_fullscreen(apply_gather_ps_.Get(), srvs, 8, target, map.render);
+                ID3D11ShaderResourceView *srvs[kSrvSlots] = { trace.history_srv(), normals_.srv(), depth_.srv(), depth_.stencil_srv(), nullptr, from[0]->srv(),
+                    from[1]->srv(), irradiance_in_.srv() };
+                for (int k = 0; k < 7 && fitted; k++)
+                    srvs[8 + k] = k < 2 ? gather_refined_[k].srv() : gather_fit_[k].srv();
+                draw_fullscreen(apply_gather_ps_.Get(), srvs, kSrvSlots, target, map.render);
             }
             // The gather's buffers leave the pixel shader's slots before the next dispatch binds them for writing.
             ID3D11ShaderResourceView *const none[kSrvSlots] = {};
@@ -3666,6 +3690,37 @@ namespace enhancements
         for (UINT i = 0; i < class_count; i++)
             if (classes[i])
                 classes[i]->Release();
+    }
+
+    void Gpu::draw_gather_noise(Size render)
+    {
+        // The last frame's fit leaves the shader's slots before its textures become targets again.
+        ID3D11ShaderResourceView *srvs[kSrvSlots] = {};
+        context_->PSSetShaderResources(0, kSrvSlots, srvs);
+        srvs[1] = normals_.srv();
+        srvs[2] = depth_.srv();
+        srvs[3] = depth_.stencil_srv();
+        srvs[5] = gather_bounce_.srv();
+        srvs[6] = gather_sky_.srv();
+        ID3D11RenderTargetView *const targets[] = { gather_noise_[0].rtv(), gather_noise_[1].rtv() };
+        draw_fullscreen(gather_noise_ps_.Get(), srvs, kSrvSlots, targets, 2, gather_fit_grid(render));
+    }
+
+    void Gpu::draw_gather_fit(Size render, const Scratch &bounce, const Scratch &sky)
+    {
+        ID3D11ShaderResourceView *srvs[kSrvSlots] = { nullptr, normals_.srv(), depth_.srv(), depth_.stencil_srv(), nullptr, bounce.srv(), sky.srv(),
+            gather_noise_[0].srv() };
+        ID3D11RenderTargetView *fit[7];
+        for (int k = 0; k < 7; k++)
+            fit[k] = gather_fit_[k].rtv();
+        draw_fullscreen(gather_fit_ps_.Get(), srvs, kSrvSlots, fit, 7, gather_fit_grid(render));
+        srvs[0] = gather_noise_[1].srv();
+        for (int k = 0; k < 7; k++)
+            srvs[8 + k] = gather_fit_[k].srv();
+        ID3D11RenderTargetView *const refined[] = { gather_refined_[0].rtv(), gather_refined_[1].rtv() };
+        draw_fullscreen(gather_refine_ps_.Get(), srvs, kSrvSlots, refined, 2, gather_fit_grid(render));
+        ID3D11ShaderResourceView *const none[kSrvSlots] = {};
+        context_->PSSetShaderResources(0, kSrvSlots, none);
     }
 
     void Gpu::release_shot_targets()

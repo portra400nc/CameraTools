@@ -285,6 +285,10 @@ namespace enhancements
         bool ready() const { return context_ != nullptr; }
         // " GPU memory in use: ..." of the adapter's local and shared memory, for a log line; empty where DXGI cannot say.
         std::string memory_note() const;
+        // The gather's fit (shaders/gather_fit.hlsli): the noise of its averages, before the filter, then the fit from the two
+        // targets of the filter's second pass into gather_fit_ and gather_refined_.
+        void draw_gather_noise(Size render);
+        void draw_gather_fit(Size render, const Scratch &bounce, const Scratch &sky);
         // Frees the targets only a screenshot uses, made at the shot's size (4K takes about 700 MB): the supersampling
         // sum, the DNG's, the gather's and the trace's own. The play size never makes them again, and the Deck's GPU
         // shares the RAM that the game fills over a long session.
@@ -689,7 +693,7 @@ namespace enhancements
         bool sync_sky_tables(const std::shared_ptr<const Atmosphere> &atmosphere);
         ComPtr<ID3D11ComputeShader> dof_scatter_cs_, cloud_shape_cs_, cloud_sky_cs_;
         ComPtr<ID3D11PixelShader> ao_ps_, ambient_ps_, ambient_specular_ps_, contact_ps_, contact_shadows_ps_, sun_ps_, sun_shadows_ps_, atmosphere_ps_, cloud_map_ps_, clouds_ps_, cloud_sky_ps_, cloud_shadows_ps_, clouds_apply_ps_, clouds_resolve_ps_, clouds_painted_ps_,
-            tonemap_ps_, view_ps_, accumulate_ps_, present_ps_, lift_ps_, wetness_ps_, shafts_ps_, light_shafts_ps_, traced_lights_ps_, character_light_ps_, character_pool_ps_, character_pool_coarse_ps_, character_shadow_ps_, character_sun_ps_, grass_capture_ps_, grass_ps_, grass_apply_ps_, character_balance_ps_, character_balance_adapt_ps_, sky_dome_view_ps_, game_clouds_ps_, game_cloud_layer_ps_, sky_direction_ps_, apply_trace_ps_, gather_average_ps_, gather_filter_ps_,
+            tonemap_ps_, view_ps_, accumulate_ps_, present_ps_, lift_ps_, wetness_ps_, shafts_ps_, light_shafts_ps_, traced_lights_ps_, character_light_ps_, character_pool_ps_, character_pool_coarse_ps_, character_shadow_ps_, character_sun_ps_, grass_capture_ps_, grass_ps_, grass_apply_ps_, character_balance_ps_, character_balance_adapt_ps_, sky_dome_view_ps_, game_clouds_ps_, game_cloud_layer_ps_, sky_direction_ps_, apply_trace_ps_, gather_average_ps_, gather_filter_ps_, gather_noise_ps_, gather_fit_ps_, gather_refine_ps_,
             apply_gather_ps_, reflect_apply_ps_, dof_focus_ps_, dof_prefilter_ps_, dof_tiles_ps_, dof_dilate_ps_, dof_gather_ps_, dof_post_ps_, dof_composite_ps_, dof_soften_ps_, dof_behind_ps_,
             dof_sprite_ps_, dof_lift_ps_, dof_display_in_ps_, dof_display_out_ps_, dof_near_ps_, dof_near_mask_ps_, dof_near_fill_ps_, flare_visibility_ps_, flare_ps_,
             dng_ps_, dng_flare_ps_, exposure_meter_ps_, exposure_adapt_ps_;
@@ -867,6 +871,9 @@ namespace enhancements
         // R16G16B16A16_FLOAT: the gather's averages (the bounce and the far term; the sky met and the occlusion), the
         // filter's other pair, and the gather views' picture.
         Scratch gather_bounce_, gather_sky_, gather_bounce_filtered_, gather_sky_filtered_, gather_view_;
+        // R16G16B16A16_FLOAT on gather_fit_grid: the fit's mean normals and noise, its seven targets (shaders/gather_fit.hlsli),
+        // and its first two refined.
+        Scratch gather_noise_[2], gather_fit_[7], gather_refined_[2];
         bool gather_drawn_ = false;     // run_trace drew a gather view into gather_view_ this frame
         ComPtr<ID3D11Texture2D> depth_texel_;   // 1x1 R32G8X24_TYPELESS, CPU-readable
         bool depth_texel_pending_ = false;      // copied and not yet read

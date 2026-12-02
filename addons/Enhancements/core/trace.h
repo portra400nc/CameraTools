@@ -149,7 +149,7 @@ namespace enhancements
     struct GatherApplyConstants
     {
         float apply[4];             // strength, the filter's step in pixels, 0, 0
-        uint32_t modes[4];          // the sky mode, the view (GatherView), 1 while the pixels have under 16 samples, 0
+        uint32_t modes[4];          // the sky mode, the view (GatherView), 1 while the pixels have under 16 samples, 1 with the fit
         float harmonics[9][4];      // rgb: the sky map's harmonics
     };
     static_assert(sizeof(GatherApplyConstants) == 176);
@@ -162,6 +162,12 @@ namespace enhancements
     constexpr uint32_t kGatherBlurBelow = 16;
     // The filter's passes for the pixels' samples: the setting's, at least 1 below kGatherBlurBelow.
     uint32_t gather_filter_passes(const GatherSettings &settings, uint32_t samples);
+
+    // Whether the light on world surfaces comes from the fit of shaders/gather_fit.hlsli: at the filter's highest setting.
+    bool gather_fits(const GatherSettings &settings);
+    // The fit's grid for a frame: a cell each 8 pixels at 2160 lines, at least 4, as gather_fit.hlsli's fit_cell.
+    uint32_t gather_fit_cell(Size render);
+    Size gather_fit_grid(Size render);
 
     GatherApplyConstants gather_apply_constants(const GatherSettings &settings, const std::array<Vec3f, 9> &harmonics, GatherView view, uint32_t samples,
         uint32_t step);

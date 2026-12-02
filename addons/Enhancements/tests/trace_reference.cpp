@@ -2,7 +2,7 @@
 // (shaders/trace.hlsli and shaders/gather.hlsli compiled as C++ in core/kernel.cpp) and writes reference.f32 beside
 // history.f32, with each pixel's samples squared and summed in reference-squares.f32, for check_trace.py to compare.
 //
-//   trace_reference <trace folder> [scene folder] [--leaf-cards <ps.dxbc>] [--drop-class <class>] [--drop-near <meters>] [--gather] [--method <hybrid|physical>] [--every <n>]
+//   trace_reference <trace folder> [scene folder] [--leaf-cards <ps.dxbc>] [--drop-class <class>] [--drop-near <meters>] [--gather] [--method <hybrid|physical>] [--every <n>] [--samples <n>] [--region <x,y,width,height>]
 //
 // A save that gathered is traced as the add-on traced it: the trace kernel for the sun alone, and the gather kernel for
 // the occlusion and the gathered light, with the gather's constants it saved and the light of the scene folder's
@@ -36,7 +36,9 @@
 // check_scene.py's check 2 judges a face's meshes, and how many of those rays a cap cut short, which says the scene
 // holds something no scene should: a ray cut short stops wherever its work ran out. --method gathers with that bounce
 // method in place of the save's (core/plan.h's GatherMethod), so one save compares both; --every traces only every nth
-// pixel of every nth row, for a quick look at a whole frame. Prints PASS, FAIL and INFO lines like the tests.
+// pixel of every nth row, for a quick look at a whole frame. --samples gathers that many samples on every pixel that has
+// any in place of the Deck's, a clean picture to judge the gather's filter against, and --region traces only a part of the
+// saved frame, as stored. Prints PASS, FAIL and INFO lines like the tests.
 #include "../include/enhancements.h"
 #include "../core/alpha_bake.h"
 #include "../core/trace_files.h"
@@ -73,7 +75,7 @@ namespace
 int main(int argc, char **argv)
 {
     std::vector<std::string> args(argv + 1, argv + argc);
-    std::string leaf_cards, drop, drop_near, method, every_text;
+    std::string leaf_cards, drop, drop_near, method, every_text, samples_text, region_text;
     bool want_gather = false;
     for (size_t i = 0; i < args.size();)
         if (args[i] == "--gather")
@@ -82,23 +84,26 @@ int main(int argc, char **argv)
             args.erase(args.begin() + static_cast<std::ptrdiff_t>(i));
         }
         else if (i + 1 < args.size() && (args[i] == "--leaf-cards" || args[i] == "--drop-class" || args[i] == "--drop-near" || args[i] == "--method"
-                     || args[i] == "--every"))
+                     || args[i] == "--every" || args[i] == "--samples" || args[i] == "--region"))
         {
             (args[i] == "--leaf-cards" ? leaf_cards : args[i] == "--drop-class" ? drop : args[i] == "--drop-near" ? drop_near : args[i] == "--method" ? method
-                : every_text) = args[i + 1];
+                : args[i] == "--samples" ? samples_text : args[i] == "--region" ? region_text : every_text) = args[i + 1];
             args.erase(args.begin() + static_cast<std::ptrdiff_t>(i), args.begin() + static_cast<std::ptrdiff_t>(i) + 2);
         }
         else
             i++;
     const float radius = drop_near.empty() ? 0.0f : std::strtof(drop_near.c_str(), nullptr);
     const uint32_t every = every_text.empty() ? 1 : uint32_t(std::strtoul(every_text.c_str(), nullptr, 10));
+    const uint32_t samples = samples_text.empty() ? 0 : uint32_t(std::strtoul(samples_text.c_str(), nullptr, 10));
+    uint32_t region[4] = { 0, 0, UINT32_MAX, UINT32_MAX };
+    const bool region_read = region_text.empty() || std::sscanf(region_text.c_str(), "%u,%u,%u,%u", &region[0], &region[1], &region[2], &region[3]) == 4;
     std::optional<GatherMethod> chosen;
     for (size_t m = 0; m < kGatherMethodNames.size(); m++)
         if (method == kGatherMethodNames[m])
             chosen = static_cast<GatherMethod>(m);
-    if (args.empty() || args[0].rfind("--", 0) == 0 || (!drop_near.empty() && !(radius > 0)) || every == 0 || (!method.empty() && !chosen))
+    if (args.empty() || args[0].rfind("--", 0) == 0 || (!drop_near.empty() && !(radius > 0)) || every == 0 || (!samples_text.empty() && samples == 0) || !region_read || (!method.empty() && !chosen))
     {
-        std::fprintf(stderr, "usage: trace_reference <trace folder> [scene folder] [--leaf-cards <ps.dxbc>] [--drop-class <class>] [--drop-near <meters>] [--gather] [--method <hybrid|physical>] [--every <n>]\n");
+        std::fprintf(stderr, "usage: trace_reference <trace folder> [scene folder] [--leaf-cards <ps.dxbc>] [--drop-class <class>] [--drop-near <meters>] [--gather] [--method <hybrid|physical>] [--every <n>] [--samples <n>] [--region <x,y,width,height>]\n");
         return 2;
     }
     const fs::path folder = args[0];
@@ -356,7 +361,7 @@ int main(int argc, char **argv)
             for (uint32_t y; (y = next_row++) < height;)
                 for (uint32_t x = 0; x < width; x++)
                 {
-                    if (x % every != 0 || y % every != 0)
+                    if (x % every != 0 || y % every != 0 || x < region[0] || y < region[1] || x - region[0] >= region[2] || y - region[1] >= region[3])
                         continue;
                     const size_t at = (size_t(y) * width + x) * 4;
                     // The Deck's counts become this pixel's caps, so it gets exactly their samples; no consistency ray. While it
@@ -368,7 +373,7 @@ int main(int argc, char **argv)
                     if (gathering)
                     {
                         GatherConstants mine = gather;
-                        mine.counts[0] = static_cast<uint32_t>(save->history[at + 2]);
+                        mine.counts[0] = samples != 0 && save->history[at + 2] > 0 ? samples : static_cast<uint32_t>(save->history[at + 2]);
                         std::array<float, 4> h {}, hit {}, sky_sum {};
                         double occlusion2 = 0, hit2 = 0, sky2 = 0, unlit = 0;
                         for (uint32_t k = mine.counts[0]; k > 0; k--)
