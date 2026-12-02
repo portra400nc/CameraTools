@@ -427,17 +427,13 @@ namespace CameraTools
                 target.JointMarkers.Add(new JointMarker(marker, dot, size));
             }
 
-            // Laid out like the toast: the pill is as wide as its name.
+            // Laid out like the toast: the pill is as wide as its name, which NamePill sets, since layout groups never sized it.
             target.JointName = Node("Name", layer);
             Place(target.JointName, V(0f, 0f), V(0f, 0f), V(0f, 0f), V(Style.PillX, Style.PillY), V(0f, Style.PillHeight));
-            Flow(target.JointName.gameObject, 0f, TextAnchor.MiddleLeft);
-            var pill = Picture(target.JointName, "Pill", Shapes.Pill, Style.White);
-            pill.rectTransform.sizeDelta = V(0f, Style.PillHeight);
-            var group = Flow(pill.gameObject, 0f, TextAnchor.MiddleCenter);
-            group.padding.left = Style.PillPadding;
-            group.padding.right = Style.PillPadding;
-            target.JointNameText = ui.Label(pill.rectTransform, "Label", "", Style.PillTextSize, Style.Text, TextAnchor.MiddleCenter);
-            target.JointNameText.rectTransform.sizeDelta = V(0f, Style.PillHeight);
+            target.JointNamePill = Picture(target.JointName, "Pill", Shapes.Pill, Style.White).rectTransform;
+            Pin(target.JointNamePill, 0f, 0f, 0f, 0f, Style.PillHeight, Style.PillHeight);
+            target.JointNameText = ui.Label(target.JointNamePill, "Label", "", Style.PillTextSize, Style.Text, TextAnchor.MiddleCenter);
+            Fill(target.JointNameText.rectTransform);
 
             var readout = Node("Readout", layer);
             Pin(readout, 0f, 0f, Style.Margin, Style.Margin, LegendWidth, Style.HintHeight);
@@ -515,14 +511,10 @@ namespace CameraTools
 
             target.LimbName = Node("Name", layer);
             Place(target.LimbName, V(0f, 0f), V(0f, 0f), V(0f, 0f), V(Style.PillX, Style.PillY), V(0f, Style.PillHeight));
-            Flow(target.LimbName.gameObject, 0f, TextAnchor.MiddleLeft);
-            var pill = Picture(target.LimbName, "Pill", Shapes.Pill, Style.White);
-            pill.rectTransform.sizeDelta = V(0f, Style.PillHeight);
-            var group = Flow(pill.gameObject, 0f, TextAnchor.MiddleCenter);
-            group.padding.left = Style.PillPadding;
-            group.padding.right = Style.PillPadding;
-            target.LimbNameText = ui.Label(pill.rectTransform, "Label", "", Style.PillTextSize, Style.Text, TextAnchor.MiddleCenter);
-            target.LimbNameText.rectTransform.sizeDelta = V(0f, Style.PillHeight);
+            target.LimbNamePill = Picture(target.LimbName, "Pill", Shapes.Pill, Style.White).rectTransform;
+            Pin(target.LimbNamePill, 0f, 0f, 0f, 0f, Style.PillHeight, Style.PillHeight);
+            target.LimbNameText = ui.Label(target.LimbNamePill, "Label", "", Style.PillTextSize, Style.Text, TextAnchor.MiddleCenter);
+            Fill(target.LimbNameText.rectTransform);
 
             var readout = Node("Readout", layer);
             Pin(readout, 0f, 0f, Style.Margin, Style.Margin, LegendWidth, Style.HintHeight);
@@ -1882,7 +1874,7 @@ namespace CameraTools
             var (name, angles) = Posing.Readout;
             if (name != live.ShownJoint)
             {
-                live.JointNameText.text = name;
+                NamePill(live.JointNamePill, live.JointNameText, name);
                 live.ReadoutName.text = name;
                 live.ShownJoint = name;
             }
@@ -1935,7 +1927,7 @@ namespace CameraTools
             string tag = Posing.Pinned(Posing.SelectedLimb.Limb) ? $"{name} · pinned" : name;
             if (tag != live.ShownLimb)
             {
-                live.LimbNameText.text = tag;
+                NamePill(live.LimbNamePill, live.LimbNameText, tag);
                 live.LimbReadoutName.text = name;
                 live.ShownLimb = tag;
             }
@@ -1944,6 +1936,12 @@ namespace CameraTools
                 live.LimbReadoutDetail.text = detail;
                 live.ShownLimbDetail = detail;
             }
+        }
+
+        private static void NamePill(RectTransform pill, Text label, string text)
+        {
+            label.text = text;
+            pill.sizeDelta = V(label.preferredWidth + 2f * Style.PillPadding, Style.PillHeight);
         }
 
         private static void RenderPlace(View view, float deltaTime)
@@ -2417,6 +2415,7 @@ namespace CameraTools
             public readonly List<JointMarker> JointMarkers = new();
             public RectTransform JointName;
             public Text JointNameText;
+            public RectTransform JointNamePill;
             public Text ReadoutName;
             public Text ReadoutAngles;
             public GameObject JointsPad;
@@ -2434,6 +2433,7 @@ namespace CameraTools
             public readonly List<RectTransform> LimbPins = new();
             public RectTransform LimbName;
             public Text LimbNameText;
+            public RectTransform LimbNamePill;
             public Text LimbReadoutName;
             public Text LimbReadoutDetail;
             public GameObject LimbsPad;
