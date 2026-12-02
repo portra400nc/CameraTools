@@ -206,6 +206,8 @@ int main(int argc, char **argv)
     check("the headroom is the smallest power of two at or above the brightest channel, from 1 to 16",
         dng_headroom(0) == 1 && dng_headroom(0.7f) == 1 && dng_headroom(1) == 1 && dng_headroom(1.01f) == 2 && dng_headroom(3.2f) == 4
         && dng_headroom(4) == 4 && dng_headroom(9.75f) == 16 && dng_headroom(40) == 16 && dng_headroom(NAN) == 1);
+    check("Adobe Standard's exposure offset is log2 of the headroom minus 1: -1 at 1, 0 at 2, +3 at 16",
+        dng_adobe_standard_exposure(1) == -1 && dng_adobe_standard_exposure(2) == 0 && dng_adobe_standard_exposure(16) == 3);
     {
         // The file's 1 is the headroom: 1/4 of it is the scene's 0.25 at a headroom of 1, 1 at 4 and 4 at 16, which the game shows as white.
         const auto dim = profile_of(0.7f), mid = profile_of(3.2f), bright = profile_of(40);
@@ -227,8 +229,8 @@ int main(int argc, char **argv)
         check("the file is a little-endian TIFF of one IFD with two SubIFDs", t.little_endian && t.next_ifd == 0 && t.tags.at(330).count == 2
             && raw.next_ifd == 0 && preview.next_ifd == 0);
         const std::vector<uint16_t> expected_order = { 254, 256, 257, 258, 259, 262, 271, 272, 273, 274, 277, 278, 279, 284, 330, 34665,
-            50706, 50707, 50708, 50721, 50728, 50730, 50778, 50936, 50940, 50941, 50981, 50982, 51108 };
-        check("IFD0's 29 tags come in ascending order", t.order == expected_order);
+            50706, 50707, 50708, 50721, 50728, 50730, 50778, 50933, 50936, 50940, 50941, 50981, 50982, 51108 };
+        check("IFD0's 30 tags come in ascending order", t.order == expected_order);
         check("the raw SubIFD's 14 tags and the preview's 13 come in ascending order",
             raw.order == std::vector<uint16_t> { 254, 256, 257, 258, 259, 262, 277, 284, 322, 323, 324, 325, 339, 50717 }
             && preview.order == std::vector<uint16_t> { 254, 256, 257, 258, 259, 262, 273, 277, 278, 279, 284, 530, 50970 });
@@ -273,7 +275,22 @@ int main(int argc, char **argv)
         check("the profile's look table is 36 hues by 16 saturations by 32 sRGB-encoded values of three floats",
             value(t, 50981, 0) == 36 && value(t, 50981, 1) == 16 && value(t, 50981, 2) == 32 && t.tags.at(50982).type == 11
             && t.tags.at(50982).count == 36 * 16 * 32 * 3 && value(t, 51108) == 1);
-        check("the profile is CameraTools Game, free to copy", text(t, 50936) == std::string("CameraTools Game", 17) && value(t, 50941) == 0);
+        // The extra profile is a .dcp file's bytes: "IIRC", then offsets from its own start. Read as a TIFF with 42 for RC.
+        std::vector<uint8_t> dcp(file.begin() + value(t, 50933), file.end());
+        const bool dcp_magic = dcp[0] == 'I' && dcp[1] == 'I' && dcp[2] == 'R' && dcp[3] == 'C';
+        dcp[2] = 42;
+        dcp[3] = 0;
+        const Tiff extra = parse(dcp);
+        bool extra_matrix = extra.tags.count(50721) && extra.tags.at(50721).count == 9;
+        for (size_t i = 0; extra_matrix && i < 9; i++)
+            extra_matrix &= numerator(extra, 50721, i) == matrix[i] && denominator(extra, 50721, i) == 1000000;
+        check("its one extra profile is Adobe Standard: the same color matrix under D65, no curve or look table, free to copy, and at a "
+              "headroom of 4 a BaselineExposureOffset of +1/1",
+            t.tags.at(50933).count == 1 && dcp_magic && extra.next_ifd == 0
+            && extra.order == std::vector<uint16_t> { 50721, 50778, 50936, 50941, 51109 } && extra_matrix && value(extra, 50778) == 21
+            && text(extra, 50936) == std::string("Adobe Standard", 15) && value(extra, 50941) == 0
+            && extra.tags.at(51109).type == 10 && numerator(extra, 51109) == 1 && denominator(extra, 51109) == 1);
+        check("the profile is CameraTools, free to copy", text(t, 50936) == std::string("CameraTools", 12) && value(t, 50941) == 0);
         const Tag &curve = t.tags.at(50940);
         const double x = 0.0625 * 4;
         check("its tone curve is 257 pairs of floats from (0, 0) to (1, 1), at x = (i / 256)^2, the game's curve of the headroom, 4, times x",

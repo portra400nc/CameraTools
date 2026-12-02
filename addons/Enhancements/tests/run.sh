@@ -264,8 +264,9 @@ if [ -n "$frames" ] && [ -f "$harbor/frame.tsv" ] && [ -f "$prototype" ]; then
     "$out/frame_dng" "$harbor" "$out/harbor.dng" exif > /dev/null
     python3 check_dng_preview.py same-raw "$out/harbor.dng" "$prototype"
     "$out/dng_add_preview" "$prototype" "$out/harbor-retrofit.dng" > /dev/null
-    cmp -s "$out/harbor-retrofit.dng" "$out/harbor.dng" || { echo "FAIL dng_add_preview's copy of the reference file differs from frame_dng's DNG"; exit 1; }
-    echo "PASS dng_add_preview gives the reference file the preview frame_dng writes, byte for byte"
+    python3 check_dng_preview.py same-raw "$out/harbor-retrofit.dng" "$prototype"
+    python3 check_dng_preview.py same-preview "$out/harbor-retrofit.dng" "$out/harbor.dng"
+    echo "PASS dng_add_preview keeps the reference file's tags and gives it the preview frame_dng writes"
     if command -v sips > /dev/null; then
         sips -s format png "$out/harbor.dng" --out "$out/harbor.png" > /dev/null 2>&1 || true
         python3 -c "$png_size" "$out/harbor.png" 1152 720 2> /dev/null || { echo "FAIL sips does not decode the harbor's DNG into a 1152x720 PNG"; exit 1; }

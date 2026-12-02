@@ -141,6 +141,31 @@ namespace enhancements
                 }
         }
 
+        // ColorMatrix1, XYZ (D65) to linear Rec. 709 in millionths: the game's primaries, so As Shot white is D65.
+        IfdEntry color_matrix()
+        {
+            return rationals(50721, kSrational, { { 3240454, 1000000 }, { -1537138, 1000000 }, { -498531, 1000000 }, { -969266, 1000000 },
+                { 1876011, 1000000 }, { 41556, 1000000 }, { 55643, 1000000 }, { -204026, 1000000 }, { 1057225, 1000000 } });
+        }
+
+        // The extra profile, as a .dcp file's bytes. Lightroom's Adobe Raw looks (Adobe Color and the rest) build on the
+        // camera's "Adobe Standard" profile, found by name, and Adobe ships none for Genshin, so without this one it offered
+        // none of them. Plain color matrix, no tone curve or look table, so Adobe's own curve applies; its exposure offset
+        // makes Adobe Color match the game's look at Exposure 0, as the user matched it by eye on 2026-12-01.
+        std::vector<uint8_t> adobe_standard_profile(float headroom)
+        {
+            std::vector<uint8_t> out = { 'I', 'I', 'R', 'C' };
+            put32(out, 8);
+            put_ifd(out, {
+                color_matrix(),
+                shorts(50778, { 21 }),          // CalibrationIlluminant1: D65
+                ascii(50936, "Adobe Standard"), // ProfileName
+                longs(50941, { 0 }),            // ProfileEmbedPolicy: allow copying
+                rationals(51109, kSrational, { { dng_adobe_standard_exposure(headroom), 1 } }),   // BaselineExposureOffset
+            });
+            return out;
+        }
+
         // ExposureTime as a camera writes it, FNumber in hundredths, ISOSpeedRatings, ExifVersion 0231, DateTimeOriginal,
         // SubjectDistance in centimeters, FocalLength in tenths and FocalLengthIn35mmFilm; those of 0, or no date, left out.
         std::vector<IfdEntry> exif_ifd(const DngExif &exif)
@@ -309,6 +334,11 @@ namespace enhancements
         while (headroom < largest && headroom < 16)
             headroom *= 2;
         return headroom;
+    }
+
+    int32_t dng_adobe_standard_exposure(float headroom)
+    {
+        return static_cast<int32_t>(std::lround(std::log2(headroom))) - 1;
     }
 
     std::vector<std::pair<float, float>> dng_tone_curve(float headroom)
@@ -614,7 +644,7 @@ namespace enhancements
 
         // IFD0 is the thumbnail and holds the camera and the profile, its SubIFDs the raw image and then the preview, as
         // Adobe's DNG Converter lays a file out. Each IFD in tag order, as TIFF requires. The offsets of the thumbnail (273),
-        // the SubIFDs (330), the EXIF IFD (34665), the preview (273) and the tiles (324) get their values once the layout is known.
+        // the SubIFDs (330), the EXIF IFD (34665), the extra profile (50933), the preview (273) and the tiles (324) get their values once the layout is known.
         IfdEntry version { 50706, kByte, { 1, 4, 0, 0 } };
         IfdEntry backward { 50707, kByte, { 1, 4, 0, 0 } };
         std::vector<IfdEntry> entries = {
@@ -637,13 +667,12 @@ namespace enhancements
             version,
             backward,
             ascii(50708, "Genshin Impact"),
-            // ColorMatrix1, XYZ (D65) to linear Rec. 709 in millionths: the game's primaries, so As Shot white is D65.
-            rationals(50721, kSrational, { { 3240454, 1000000 }, { -1537138, 1000000 }, { -498531, 1000000 }, { -969266, 1000000 },
-                { 1876011, 1000000 }, { 41556, 1000000 }, { 55643, 1000000 }, { -204026, 1000000 }, { 1057225, 1000000 } }),
+            color_matrix(),
             rationals(50728, kRational, { { 1, 1 }, { 1, 1 }, { 1, 1 } }),     // AsShotNeutral
             rationals(50730, kSrational, { { 0, 1 } }),  // BaselineExposure: the profile's curve holds the game's white
             shorts(50778, { 21 }),              // CalibrationIlluminant1: D65
-            ascii(50936, "CameraTools Game"),   // ProfileName
+            longs(50933, { 0 }),                // ExtraCameraProfiles: Adobe Standard
+            ascii(50936, "CameraTools"),        // ProfileName
             std::move(curve),                   // ProfileToneCurve
             longs(50941, { 0 }),                // ProfileEmbedPolicy: allow copying
             longs(50981, { kDngLookHues, kDngLookSats, kDngLookVals }),   // ProfileLookTableDims
@@ -683,14 +712,17 @@ namespace enhancements
         };
         const std::vector<IfdEntry> exif_entries = exif_ifd(exif);
 
-        // The header, the four IFDs with their values, the thumbnail, the preview, then the tiles, each padded to an even length.
+        // The header, the four IFDs with their values, the extra profile, the thumbnail, the preview, then the tiles, each padded to an even length.
         const auto padded = [](size_t size) { return static_cast<uint32_t>(size + size % 2); };
         const uint32_t exif_at = 8 + ifd_size(entries), raw_at = exif_at + ifd_size(exif_entries), preview_at = raw_at + ifd_size(raw_entries);
-        const uint32_t thumbnail_at = preview_at + ifd_size(preview_entries), preview_jpeg_at = thumbnail_at + padded(thumbnail.pixels.size());
+        const std::vector<uint8_t> profile = adobe_standard_profile(headroom);
+        const uint32_t profile_at = preview_at + ifd_size(preview_entries), thumbnail_at = profile_at + padded(profile.size());
+        const uint32_t preview_jpeg_at = thumbnail_at + padded(thumbnail.pixels.size());
         uint32_t tile_at = preview_jpeg_at + padded(preview.size());
         set(entries, longs(273, { thumbnail_at }));
         set(entries, longs(330, { raw_at, preview_at }));
         set(entries, longs(34665, { exif_at }));
+        set(entries, longs(50933, { profile_at }));
         set(preview_entries, longs(273, { preview_jpeg_at }));
         IfdEntry offsets { 324, kLong, {} };
         for (const std::vector<uint8_t> &t : tiles)
@@ -707,6 +739,7 @@ namespace enhancements
         put_ifd(out, exif_entries);
         put_ifd(out, raw_entries);
         put_ifd(out, preview_entries);
+        put_bytes(out, profile);
         put_bytes(out, thumbnail.pixels);
         put_bytes(out, preview);
         for (const std::vector<uint8_t> &t : tiles)
