@@ -26,6 +26,10 @@ namespace enhancements
     // shots keep their precision and a lamp up to 16 keeps its color. Values above 16 clip. Not finite reads as 1.
     float dng_headroom(float largest);
 
+    // The BaselineExposureOffset in stops of the file's extra profile "Adobe Standard", log2(headroom) - 1, which takes
+    // the file's 1 back to the headroom and then a stop down, so Adobe Color at Exposure 0 shows the game's brightness.
+    int32_t dng_adobe_standard_exposure(float headroom);
+
     // The profile's tone curve: the game's filmic curve x(1.36x + 0.047) / (x(0.93x + 0.56) + 0.14) of headroom times the
     // file's value, up to 1 at the game's white, about 1.422, 257 points, linear in and out, at x = (i / 256)^2 so the
     // shadows get most of them. The file's 1 is the headroom, not the game's white, so with no BaselineExposure no light
@@ -78,7 +82,8 @@ namespace enhancements
 
     // The whole file, a little-endian TIFF laid out as Adobe's DNG Converter lays one out. IFD0 is the thumbnail, 8-bit RGB
     // at most kDngThumbnail pixels across, and holds BaselineExposure 0, Rec. 709 primaries with D65 white as shot, the
-    // embedded profile "CameraTools Game" with dng_tone_curve and dng_look_table, and the EXIF IFD of exif. Its SubIFDs are
+    // embedded profile "CameraTools" with dng_tone_curve and dng_look_table, as ExtraCameraProfiles a profile named
+    // "Adobe Standard" that Lightroom's Adobe Raw looks build on, and the EXIF IFD of exif. Its SubIFDs are
     // the raw image, LinearRaw with three 16-bit samples a pixel and white at 65535 in kDngTile tiles, each a lossless JPEG
     // (ITU T.81 process 14, predictor 1, its own optimal Huffman table), edge tiles padded with their last row and column;
     // then the preview, dng_preview's JPEG at full size, which Finder, Photos and Google Drive show where they would
