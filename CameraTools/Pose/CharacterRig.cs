@@ -20,9 +20,6 @@ namespace CameraTools
         private const float LookTime = 0.3f;
         private const float HeadYawLimit = 60f;
         private const float HeadPitchLimit = 30f;
-        // The game's own eye range, from EyeCtrl's eyeRotationRangeY and eyeRotationRangeX on Skirk.
-        private const float EyeYawLimit = 17f;
-        private const float EyePitchLimit = 6.5f;
         // A bit of EyeCtrl's auto-blink reason mask, and of EyeKey's enable reason mask, that is CameraTools' own.
         private const int BlinkReason = 31;
         private const int EyeKeyReason = 31;
@@ -31,11 +28,10 @@ namespace CameraTools
         private const float SelfRoll = 0.5f;
 
         private static readonly string[] EyeBones = { "+EyeBone L A01", "+EyeBone R A01" };
+        private const string HeadTop = "Bip001 HeadNub";
         // The biped's root, which carries every other bone, and the bone the whole character turns about.
         private const string RootBone = "Bip001";
         private const string PivotBone = "Bip001 Pelvis";
-        private static readonly NumericsVector3 Right = NumericsVector3.UnitX;
-        private static readonly NumericsVector3 Up = NumericsVector3.UnitY;
 
         public readonly Transform Avatar;
         public readonly string[] Emotions;
@@ -55,6 +51,9 @@ namespace CameraTools
         // Each forearm's rotation before WriteTwists rolled it, or null when it did not, so reading the pose back leaves the
         // roll out.
         private readonly NumericsQuaternion?[] unrolled = new NumericsQuaternion?[2];
+        // Which way the face looked at the freeze, which the gaze is measured from.
+        private readonly FaceAxes face;
+        private float nextAimLog;
         // The biped's root with its frozen local position, and the hips from it in the character's frame; null without either.
         private readonly Root root;
         private readonly Dictionary<string, Transform> bones = new();
@@ -99,12 +98,13 @@ namespace CameraTools
                 hands[(int)side] = BuildHand(side);
             foreach (var side in Sides.Both)
                 twists[(int)side] = FindTwists(side);
-            for (int i = 0; i < eyes.Length; i++)
-                eyes[i] = BoneOf(EyeBones[i]);
             FindShapes();
             emoSync = Find<EmoSync>();
             eyeCtrl = Find<EyeCtrl>();
             eyeKey = Find<EyeKey>();
+            for (int i = 0; i < eyes.Length; i++)
+                eyes[i] = EyeAtRest(i);
+            face = FindFace();
             var data = emoSync ? emoSync.setData : null;
             Emotions = (data ? data.emotionSet?.ToArray() : null) ?? Array.Empty<string>();
             ExpressionNames = Emotions.Select(Label).Prepend("Game's").ToArray();
@@ -226,7 +226,7 @@ namespace CameraTools
                     continue;
                 var joint = (PoseJoint)i;
                 bone.Write(joint == PoseJoint.Head && pose.Gaze.HeadAtCamera && camera
-                    ? Aim(bone, camera, HeadYawLimit, HeadPitchLimit)
+                    ? HeadToward(bone, camera)
                     : Rotation(i, pose.Turn(joint), pose.Axes));
             }
             foreach (var side in Sides.Both)
@@ -249,8 +249,8 @@ namespace CameraTools
                     continue;
                 eye.Write(gaze.Eyes switch
                 {
-                    EyesLook.ByHand => AngleAxis(Up, -gaze.X) * AngleAxis(Right, -gaze.Y),
-                    EyesLook.Camera when camera => Aim(eye, camera, EyeYawLimit, EyePitchLimit),
+                    EyesLook.ByHand => FaceTurn(-gaze.X, gaze.Y),
+                    EyesLook.Camera when camera => EyeToward(eye, camera),
                     _ => NumericsQuaternion.Identity,
                 });
             }
@@ -486,6 +486,19 @@ namespace CameraTools
 
         private Bone BoneOf(string name) => bones.TryGetValue(name, out var transform) ? new Bone(transform, toCharacter) : null;
 
+        // An eye at the rotation EyeKey adds its gaze to, so one the game had turned at the freeze still looks straight
+        // ahead at Ahead, and By hand and At the camera measure from there.
+        private Bone EyeAtRest(int index)
+        {
+            if (!bones.TryGetValue(EyeBones[index], out var transform))
+                return null;
+            var found = eyeKey ? (index == 0 ? eyeKey.leftEyeBone : eyeKey.rightEyeBone) : null;
+            if (!found || found.Pointer != transform.Pointer)
+                return new Bone(transform, toCharacter);
+            var rest = Quaternion.Euler(index == 0 ? eyeKey._originLeftEyeRot : eyeKey._originRightEyeRot);
+            return new Bone(transform, toCharacter, rest.ToNumerics());
+        }
+
         private T Find<T>() where T : Component => Avatar.GetComponentInChildren(Il2CppType.Of<T>(), true)?.TryCast<T>();
 
         // Shapes are found by name across all the character's meshes; Face, Face_Eye and Brow hold the mouth, the eyes and
@@ -579,18 +592,65 @@ namespace CameraTools
             return info.Otherwise;
         }
 
-        // A bone turns toward the camera from its frozen rotation, measured in the frame its posed parents carry it in, up
-        // to the limits. It assumes the bone faced the character's forward when the character froze.
-        private NumericsQuaternion Aim(Bone bone, Transform camera, float yawLimit, float pitchLimit)
+        // How far to the side of the face and above it the camera is from a bone, in degrees, measured in the frame the
+        // bone's posed parents carry it in, about the axes of the face as it looked at the freeze.
+        private (float Side, float Up) Toward(Bone bone, Transform camera)
         {
             var aim = camera.position.ToNumerics() - bone.Transform.position.ToNumerics();
             if (aim.LengthSquared() < 1e-6f)
-                return NumericsQuaternion.Identity;
+                return (0f, 0f);
             var carried = bone.Transform.parent.rotation.ToNumerics() * NumericsQuaternion.Inverse(bone.ParentWorld);
             var look = NumericsVector3.Transform(NumericsVector3.Normalize(aim), toCharacter * NumericsQuaternion.Inverse(carried));
-            float yaw = Math.Clamp(Degrees(MathF.Atan2(look.X, look.Z)), -yawLimit, yawLimit);
-            float pitch = Math.Clamp(Degrees(MathF.Asin(Math.Clamp(look.Y, -1f, 1f))), -pitchLimit, pitchLimit);
-            return AngleAxis(Up, yaw) * AngleAxis(Right, -pitch);
+            return (Degrees(MathF.Atan2(NumericsVector3.Dot(look, face.Right), NumericsVector3.Dot(look, face.Forward))),
+                Degrees(MathF.Asin(Math.Clamp(NumericsVector3.Dot(look, face.Up), -1f, 1f))));
+        }
+
+        private NumericsQuaternion HeadToward(Bone head, Transform camera)
+        {
+            var (side, up) = Toward(head, camera);
+            return FaceTurn(Math.Clamp(side, -HeadYawLimit, HeadYawLimit), Math.Clamp(up, -HeadPitchLimit, HeadPitchLimit));
+        }
+
+        private NumericsQuaternion EyeToward(Bone eye, Transform camera)
+        {
+            var (side, up) = Toward(eye, camera);
+            var turn = GazePose.EyesToward(side, up);
+            return FaceTurn(turn.Side, turn.Up);
+        }
+
+        private NumericsQuaternion FaceTurn(float side, float up) => AngleAxis(face.Up, side) * AngleAxis(face.Right, -up);
+
+        // The face's axes from its bones, so a head the game had turned, as in an attack, still aims true: Right runs from
+        // the left eye to the right, Up from the head bone to the top of the head made square to Right, and Forward is
+        // square to both. Without those bones the character's own axes stand in, which assumes the head faced forward.
+        private FaceAxes FindFace()
+        {
+            var head = joints[(int)PoseJoint.Head]?.Transform;
+            var (left, right) = (eyes[0]?.Transform, eyes[1]?.Transform);
+            if (!head || !left || !right || !bones.TryGetValue(HeadTop, out var top) || !top)
+                return FaceAxes.Character;
+            var across = NumericsVector3.Transform(right.position.ToNumerics() - left.position.ToNumerics(), toCharacter);
+            var up = NumericsVector3.Transform(top.position.ToNumerics() - head.position.ToNumerics(), toCharacter);
+            if (across.LengthSquared() < 1e-8f || up.LengthSquared() < 1e-8f)
+                return FaceAxes.Character;
+            across = NumericsVector3.Normalize(across);
+            up = up - across * NumericsVector3.Dot(up, across);
+            if (up.LengthSquared() < 1e-8f)
+                return FaceAxes.Character;
+            up = NumericsVector3.Normalize(up);
+            var forward = NumericsVector3.Cross(across, up);
+            var eyesAhead = NumericsVector3.Transform((left.position.ToNumerics() + right.position.ToNumerics()) / 2f - head.position.ToNumerics(), toCharacter);
+            if (NumericsVector3.Dot(forward, eyesAhead) <= 0f)
+            {
+                CameraTools.LogOnce($"Posing {Avatar.name}: the eyes sit behind the head bone's line, so the gaze uses the character's axes.");
+                return FaceAxes.Character;
+            }
+            return new FaceAxes(forward, up, across);
+        }
+
+        private readonly record struct FaceAxes(NumericsVector3 Forward, NumericsVector3 Up, NumericsVector3 Right)
+        {
+            public static readonly FaceAxes Character = new(NumericsVector3.UnitZ, NumericsVector3.UnitY, NumericsVector3.UnitX);
         }
 
         // The root turns about its own origin, so it also moves by what that turn swings the hips by, which keeps the hips
@@ -857,11 +917,17 @@ namespace CameraTools
             private readonly NumericsQuaternion inverseRelative;
 
             public Bone(Transform transform, NumericsQuaternion toCharacter)
+                : this(transform, toCharacter, transform.localRotation.ToNumerics())
+            {
+            }
+
+            // rest stands in for the local rotation the bone froze with, as an eye's rest does.
+            public Bone(Transform transform, NumericsQuaternion toCharacter, NumericsQuaternion rest)
             {
                 Transform = transform;
-                local = transform.localRotation.ToNumerics();
-                var world = transform.rotation.ToNumerics();
-                ParentWorld = world * NumericsQuaternion.Inverse(local);
+                local = rest;
+                ParentWorld = transform.parent ? transform.parent.rotation.ToNumerics() : NumericsQuaternion.Identity;
+                var world = ParentWorld * local;
                 relative = toCharacter * world;
                 inverseRelative = NumericsQuaternion.Inverse(relative);
             }

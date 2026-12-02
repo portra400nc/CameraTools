@@ -45,6 +45,10 @@ internal static class LimbTests
 
         check("a pin keeps its swing within ±180°", new LimbPin(Vector3.Zero, Quaternion.Identity, 400f).Clamped().Swing == 180f
             && new LimbPin(Vector3.Zero, Quaternion.Identity, float.NaN).Clamped().Swing == 0f);
+        var (glance, _) = GazePose.EyesToward(30.9f, 0.7f);
+        check("a camera 31° to the side turns the eyes about 9°, and one beside or behind the face the full 17°", MathF.Abs(glance - 8.6f) < 0.1f
+            && MathF.Abs(GazePose.EyesToward(-90f, 0f).Side + 17f) < 0.01f && MathF.Abs(GazePose.EyesToward(150f, 0f).Side - 17f) < 0.01f);
+        check("the eyes stop at 6.5° up", GazePose.EyesToward(0f, 60f).Up == 6.5f);
         check("an arm's joints are moved by its pin and the hand is not", Limbs.Moving(PoseJoint.LeftForearm)?.Limb == PoseLimb.LeftArm
             && Limbs.Moving(PoseJoint.RightKnee)?.Limb == PoseLimb.RightLeg && Limbs.Moving(PoseJoint.LeftHand) == null);
     }
