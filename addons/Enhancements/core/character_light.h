@@ -21,6 +21,17 @@ namespace enhancements
     };
     static_assert(sizeof(CharacterLightConstants) == 368);
 
+    // The grids the trace's character samples pool into (shaders/character_pool.hlsli): a fine cell's side in pixels at 720
+    // lines, a coarse one's in fine cells.
+    constexpr float kCharacterPoolCell = 4;
+    constexpr uint32_t kCharacterPoolCoarse = 5;
+    struct CharacterPool
+    {
+        Size fine, coarse;
+    };
+    // Cells enough to cover render, the last of a row or column past its edge.
+    CharacterPool character_pool(Size render);
+
     // The lights parse as a traced shot's (parse_trace_lights) and move into the camera's view space.
     CharacterLightConstants character_light_constants(const CharacterLightSettings &settings, const Camera &camera);
 }

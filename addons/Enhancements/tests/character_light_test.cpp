@@ -83,6 +83,11 @@ int main()
     check("the parameters: game light, rim, soft, no world light", c.params[0] == 1 && c.params[1] == 1.5f && c.params[2] == 1 && c.params[3] == 0);
     const CharacterLightConstants w = character_light_constants(lit, camera);
     check("with the world light, its colors and params.w 1", w.params[3] == 1 && w.world_sun[0] == 2 && w.world_sky[1] == 0.5f && w.world_game[2] == 3);
+
+    const CharacterPool deck = character_pool({ 1280, 800 }), shot = character_pool({ 3840, 2160 }), odd = character_pool({ 1921, 1081 });
+    check("the trace's samples pool into cells of 4 pixels at 720 lines, 12 at 2160, and five of those a side", deck.fine == Size { 320, 200 }
+        && deck.coarse == Size { 64, 40 } && shot.fine == Size { 320, 180 } && shot.coarse == Size { 64, 36 });
+    check("cells cover the last row and column", odd.fine == Size { 321, 181 } && odd.coarse == Size { 65, 37 });
     std::printf("%s: %d failed\n", __FILE__, failures);
     return failures == 0 ? 0 : 1;
 }
