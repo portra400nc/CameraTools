@@ -1149,15 +1149,17 @@ namespace enhancements
         // the occlusion is the gather's, written by its own draws below.
         const bool write_sun = mask && frame.traced && settings.sun && frame.constants.sun_cone[3] > 0;
         const bool write_ao = frame.traced && settings.ao && !frame.gathering, write_gather = frame.traced && settings.ao && frame.gathering;
+        // The mask carries the game's ambient occlusion too, which the traced occlusion replaces.
+        const bool write_mask = write_sun || (mask && frame.traced && settings.ao);
         ID3D11Buffer *const traced[] = { trace.constants() };
         c->PSSetConstantBuffers(1, 1, traced);
         // Grass's and leaves' shade for the traced foliage pass at bloom.
         traced_foliage_fresh_ = frame.traced && (settings.ao || settings.sun) && traced_foliage_.sync(d, map.render, DXGI_FORMAT_R8G8_UNORM);
-        if (write_sun || write_ao || view == View::trace || traced_foliage_fresh_)
+        if (write_mask || write_ao || view == View::trace || traced_foliage_fresh_)
         {
             ID3D11ShaderResourceView *const srvs[] = { mask ? shadow_mask_in_.srv() : nullptr, normals_.srv(), depth_.srv(), depth_.stencil_srv(), nullptr, trace.history_srv(),
                 irradiance_in_.srv(), materials ? material_id_.srv() : nullptr };
-            ID3D11RenderTargetView *const targets[] = { write_sun ? shadow_mask_out_.rtv() : nullptr, write_ao ? irradiance_out_.rtv() : nullptr,
+            ID3D11RenderTargetView *const targets[] = { write_mask ? shadow_mask_out_.rtv() : nullptr, write_ao ? irradiance_out_.rtv() : nullptr,
                 view == View::trace ? trace_view_.rtv() : nullptr, traced_foliage_fresh_ ? traced_foliage_.rtv() : nullptr };
             draw_fullscreen(apply_trace_ps_.Get(), srvs, 8, targets, 4, map.render);
         }
@@ -1233,7 +1235,7 @@ namespace enhancements
             smoothness_out_.copy_to(c, native(*smoothness));
         }
         gather_drawn_ = shown != GatherView::none;
-        if (write_sun)
+        if (write_mask)
             shadow_mask_out_.copy_to(c, native(*mask));
         if (write_ao || write_gather)
             irradiance_out_.copy_to(c, native(irradiance));
