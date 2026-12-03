@@ -159,7 +159,7 @@ namespace CameraTools
                 freecam.FollowWorldShift();
                 // While the sticks turn a joint or move the character, or a screenshot averages samples, the camera stays put. Move
                 // light flies the camera, and the light follows it in Lights.Update.
-                if (!PathPlayback.Drive(freecam) && !ReplayEditor.Drive(freecam) && !Posing.Editing && !Posing.Moving && !Screenshot.HoldsCamera)
+                if (!PathPlayback.Drive(freecam) && !ReplayEditor.Drive(freecam) && !Posing.Editing && !Posing.Moving && !Posing.Reaching && !Screenshot.HoldsCamera)
                     freecam.Update();
                 freecam.LateUpdate();
             }

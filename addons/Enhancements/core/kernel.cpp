@@ -380,6 +380,22 @@ namespace enhancements
         return Vec3 { light.x, light.y, light.z };
     }
 
+    std::optional<GatherStart> kernel_gather_start(const TraceImage &frame, const TraceConstants &constants, uint32_t x, uint32_t y)
+    {
+        for (int i = 0; i < 4; i++)
+            shader::clip_rows[i] = shader::row(constants.clip_rows[i]);
+        shader::eye_position = shader::row(constants.eye_position);
+        shader::trace_params = shader::row(constants.trace_params);
+        shader::trace_counts = shader::row(constants.trace_counts);
+        shader::trace_tiles = shader::row(constants.trace_tiles);
+        shader::trace_render = shader::row(constants.trace_render);
+        shader::image = &frame;
+        const shader::GatherStart g = shader::gather_start_of(shader::int2(int(x), int(y)));
+        if (g.world == 0)
+            return std::nullopt;
+        return enhancements::GatherStart { shader::vec(g.p), shader::vec(g.n), shader::vec(g.ng), shader::vec(g.o) };
+    }
+
     uint32_t pixel_seed(uint32_t x, uint32_t y, uint32_t generation) { return shader::pixel_seed_of(shader::int2(int(x), int(y)), generation); }
 
     std::array<float, 2> sequence_point(uint32_t seed, uint32_t salt, uint32_t index)

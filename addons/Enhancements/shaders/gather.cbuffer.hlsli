@@ -15,7 +15,7 @@ cbuffer Trace : register(b1)
 cbuffer GatherApply : register(b2)
 {
     float4 gather_apply;        // strength, the filter's step in pixels, 0, 0
-    uint4 gather_modes;         // ENHANCEMENTS_GATHER_SKY_*, the view (kGatherView*), 1 while the pixels have under 16 samples, 0
+    uint4 gather_modes;         // ENHANCEMENTS_GATHER_SKY_*, the view (kGatherView*), 1 while the pixels have under 16 samples, 1 with the fit (gather_fit.hlsli)
     float4 sky_harmonics[9];    // rgb: core/light.h's SkyMap::harmonics, the sky map's light on a surface of normal n over pi
 };
 

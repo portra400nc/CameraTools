@@ -112,7 +112,15 @@ Targets main(float4 position : SV_Position)
     else if (h.w > 0)
         o.mask = float2(lerp(1, averages.y, trace_params.z), game_mask.y);
     if (h.z > 0)
+    {
         o.irradiance *= trace_params.w * lerp(1, averages.x, trace_params.y);
+        // The mask's .y is the game's own ambient occlusion, which its combine scales the ambient light by: the traced
+        // occlusion takes its place. Kept, it darkened again what the trace had already: behind a porch's barrels the
+        // game's 0.11 left 5% of the open wall's light where the trace left 30% (2026-12-03). Leaves keep it, as their
+        // shade comes from the traced foliage pass.
+        if (!foliage)
+            o.mask.y = lerp(game_mask.y, 1, trace_params.y);
+    }
     if (foliage)
     {
         o.foliage = float2(min(lerp(1, h.z > 0 ? averages.x : 1, trace_params.y) * lerp(1, h.w > 0 ? averages.y : 1, trace_params.z * (grass ? kGrassSunShare : kLeafSunShare)), 0.99), grass);

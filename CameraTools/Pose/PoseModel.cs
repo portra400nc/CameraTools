@@ -447,6 +447,17 @@ namespace CameraTools
         public const float MaxX = 17f;
         public const float MaxY = 6.5f;
 
+        // How far the eyes turn to look at something this many degrees to the side of the face and above it. A drawn iris
+        // slides over a wide, shallow eye, so turning the eye by the whole angle looks past the target: on Navia a camera
+        // 31 degrees to the side needed 9. The iris slides with the angle's sine, and all the way over at 90 degrees.
+        public static (float Side, float Up) EyesToward(float side, float up)
+        {
+            const float radians = MathF.PI / 180f;
+            float slide = MathF.Sin(MaxX * radians);
+            float Turned(float angle) => MathF.Asin(slide * MathF.Sin(Math.Clamp(angle, -90f, 90f) * radians)) / radians;
+            return (Turned(side), Math.Clamp(Turned(up), -MaxY, MaxY));
+        }
+
         public static readonly GazePose Default = new(EyesLook.Camera, 0f, 0f, false);
     }
 
@@ -567,6 +578,8 @@ namespace CameraTools
         public Dictionary<PoseJoint, JointTurn> Joints { get; private init; } = new();
         // By the strand root bone's name.
         public Dictionary<string, JointTurn> Strands { get; private init; } = new();
+        // The pinned hands and feet; a limb without a pin follows its joints.
+        public Dictionary<PoseLimb, LimbPin> Pins { get; private init; } = new();
         public HandPose Left { get; set; } = HandPose.Game;
         public HandPose Right { get; set; } = HandPose.Game;
         public FacePose Face { get; set; } = FacePose.Default;
@@ -621,6 +634,7 @@ namespace CameraTools
             Place = Place,
             Joints = new Dictionary<PoseJoint, JointTurn>(Joints),
             Strands = new Dictionary<string, JointTurn>(Strands),
+            Pins = new Dictionary<PoseLimb, LimbPin>(Pins),
             Left = Left,
             Right = Right,
             Face = Face,

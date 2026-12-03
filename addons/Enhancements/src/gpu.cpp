@@ -894,6 +894,8 @@ namespace enhancements
             && SUCCEEDED(device->CreatePixelShader(kLeafCapturePs, sizeof kLeafCapturePs, nullptr, &made.leaf_capture_ps_))
             && SUCCEEDED(device->CreatePixelShader(kTransmissionPs, sizeof kTransmissionPs, nullptr, &made.transmission_ps_))
             && SUCCEEDED(device->CreatePixelShader(kCharacterLightPs, sizeof kCharacterLightPs, nullptr, &made.character_light_ps_))
+            && SUCCEEDED(device->CreatePixelShader(kCharacterPoolPs, sizeof kCharacterPoolPs, nullptr, &made.character_pool_ps_))
+            && SUCCEEDED(device->CreatePixelShader(kCharacterPoolCoarsePs, sizeof kCharacterPoolCoarsePs, nullptr, &made.character_pool_coarse_ps_))
             && SUCCEEDED(device->CreatePixelShader(kCharacterShadowPs, sizeof kCharacterShadowPs, nullptr, &made.character_shadow_ps_))
             && SUCCEEDED(device->CreatePixelShader(kCharacterSunPs, sizeof kCharacterSunPs, nullptr, &made.character_sun_ps_))
             && SUCCEEDED(device->CreatePixelShader(kGrassCapturePs, sizeof kGrassCapturePs, nullptr, &made.grass_capture_ps_))
@@ -907,6 +909,9 @@ namespace enhancements
             && SUCCEEDED(device->CreatePixelShader(kSkyDirectionPs, sizeof kSkyDirectionPs, nullptr, &made.sky_direction_ps_))
             && SUCCEEDED(device->CreatePixelShader(kGatherAveragePs, sizeof kGatherAveragePs, nullptr, &made.gather_average_ps_))
             && SUCCEEDED(device->CreatePixelShader(kGatherFilterPs, sizeof kGatherFilterPs, nullptr, &made.gather_filter_ps_))
+            && SUCCEEDED(device->CreatePixelShader(kGatherNoisePs, sizeof kGatherNoisePs, nullptr, &made.gather_noise_ps_))
+            && SUCCEEDED(device->CreatePixelShader(kGatherFitPs, sizeof kGatherFitPs, nullptr, &made.gather_fit_ps_))
+            && SUCCEEDED(device->CreatePixelShader(kGatherRefinePs, sizeof kGatherRefinePs, nullptr, &made.gather_refine_ps_))
             && SUCCEEDED(device->CreatePixelShader(kApplyGatherPs, sizeof kApplyGatherPs, nullptr, &made.apply_gather_ps_))
             && SUCCEEDED(device->CreatePixelShader(kReflectApplyPs, sizeof kReflectApplyPs, nullptr, &made.reflect_apply_ps_))
             && SUCCEEDED(device->CreatePixelShader(kDofFocusPs, sizeof kDofFocusPs, nullptr, &made.dof_focus_ps_))
@@ -1109,6 +1114,20 @@ namespace enhancements
                 || !gather_sky_filtered_.sync(d, map.render, DXGI_FORMAT_R16G16B16A16_FLOAT)
                 || (shown != GatherView::none && !gather_view_.sync(d, map.render, DXGI_FORMAT_R16G16B16A16_FLOAT))))
             return std::nullopt;
+        if (frame.gathering && gather_fits(gather))
+        {
+            const Size grid = gather_fit_grid(map.render);
+            bool synced = true;
+            const auto sync = [&](Scratch *targets, int count) {
+                for (int k = 0; k < count; k++)
+                    synced = synced && targets[k].sync(d, grid, DXGI_FORMAT_R16G16B16A16_FLOAT);
+            };
+            sync(gather_noise_, 2);
+            sync(gather_fit_, 7);
+            sync(gather_refined_, 2);
+            if (!synced)
+                return std::nullopt;
+        }
         constants.leaf_light = leaf_light;
         upload(constants);
         ID3D11DeviceContext1 *c = context_.Get();
@@ -1130,15 +1149,17 @@ namespace enhancements
         // the occlusion is the gather's, written by its own draws below.
         const bool write_sun = mask && frame.traced && settings.sun && frame.constants.sun_cone[3] > 0;
         const bool write_ao = frame.traced && settings.ao && !frame.gathering, write_gather = frame.traced && settings.ao && frame.gathering;
+        // The mask carries the game's ambient occlusion too, which the traced occlusion replaces.
+        const bool write_mask = write_sun || (mask && frame.traced && settings.ao);
         ID3D11Buffer *const traced[] = { trace.constants() };
         c->PSSetConstantBuffers(1, 1, traced);
         // Grass's and leaves' shade for the traced foliage pass at bloom.
         traced_foliage_fresh_ = frame.traced && (settings.ao || settings.sun) && traced_foliage_.sync(d, map.render, DXGI_FORMAT_R8G8_UNORM);
-        if (write_sun || write_ao || view == View::trace || traced_foliage_fresh_)
+        if (write_mask || write_ao || view == View::trace || traced_foliage_fresh_)
         {
             ID3D11ShaderResourceView *const srvs[] = { mask ? shadow_mask_in_.srv() : nullptr, normals_.srv(), depth_.srv(), depth_.stencil_srv(), nullptr, trace.history_srv(),
                 irradiance_in_.srv(), materials ? material_id_.srv() : nullptr };
-            ID3D11RenderTargetView *const targets[] = { write_sun ? shadow_mask_out_.rtv() : nullptr, write_ao ? irradiance_out_.rtv() : nullptr,
+            ID3D11RenderTargetView *const targets[] = { write_mask ? shadow_mask_out_.rtv() : nullptr, write_ao ? irradiance_out_.rtv() : nullptr,
                 view == View::trace ? trace_view_.rtv() : nullptr, traced_foliage_fresh_ ? traced_foliage_.rtv() : nullptr };
             draw_fullscreen(apply_trace_ps_.Get(), srvs, 8, targets, 4, map.render);
         }
@@ -1167,6 +1188,9 @@ namespace enhancements
                 trace.gather_sky_srv(), trace.sky_srv() };
             ID3D11RenderTargetView *const averages[] = { gather_bounce_.rtv(), gather_sky_.rtv(), shown != GatherView::none ? gather_view_.rtv() : nullptr };
             draw_fullscreen(gather_average_ps_.Get(), sums, 8, averages, 3, map.render);
+            const bool fitted = write_gather && gather_fits(gather);
+            if (fitted)
+                draw_gather_noise(map.render);
             Scratch *from[2] = { &gather_bounce_, &gather_sky_ }, *to[2] = { &gather_bounce_filtered_, &gather_sky_filtered_ };
             for (uint32_t pass = 0; pass < passes; pass++)
             {
@@ -1181,13 +1205,17 @@ namespace enhancements
                 draw_fullscreen(gather_filter_ps_.Get(), srvs, 7, targets, 2, map.render);
                 std::swap(from[0], to[0]);
                 std::swap(from[1], to[1]);
+                if (fitted && pass == 1)
+                    draw_gather_fit(map.render, *from[0], *from[1]);
             }
             if (write_gather)
             {
                 ID3D11RenderTargetView *const target = irradiance_out_.rtv();
-                ID3D11ShaderResourceView *const srvs[] = { nullptr, nullptr, nullptr, depth_.stencil_srv(), trace.history_srv(), from[0]->srv(), from[1]->srv(),
-                    irradiance_in_.srv() };
-                draw_fullscreen(apply_gather_ps_.Get(), srvs, 8, target, map.render);
+                ID3D11ShaderResourceView *srvs[kSrvSlots] = { trace.history_srv(), normals_.srv(), depth_.srv(), depth_.stencil_srv(), nullptr, from[0]->srv(),
+                    from[1]->srv(), irradiance_in_.srv() };
+                for (int k = 0; k < 7 && fitted; k++)
+                    srvs[8 + k] = k < 2 ? gather_refined_[k].srv() : gather_fit_[k].srv();
+                draw_fullscreen(apply_gather_ps_.Get(), srvs, kSrvSlots, target, map.render);
             }
             // The gather's buffers leave the pixel shader's slots before the next dispatch binds them for writing.
             ID3D11ShaderResourceView *const none[kSrvSlots] = {};
@@ -1207,7 +1235,7 @@ namespace enhancements
             smoothness_out_.copy_to(c, native(*smoothness));
         }
         gather_drawn_ = shown != GatherView::none;
-        if (write_sun)
+        if (write_mask)
             shadow_mask_out_.copy_to(c, native(*mask));
         if (write_ao || write_gather)
             irradiance_out_.copy_to(c, native(irradiance));
@@ -2784,7 +2812,11 @@ namespace enhancements
         else
             upload(constants);
         light.world_sun[3] = shade ? 1.0f : 0.0f;
-        const bool traced = light.params[3] > 0 && trace && trace->history_srv();
+        const CharacterPool pool = character_pool(map.render);
+        bool traced = light.params[3] > 0 && trace && trace->history_srv();
+        for (int k = 0; k < 3 && traced; k++)
+            traced = character_pool_[k].sync(d, pool.fine, DXGI_FORMAT_R16G16B16A16_FLOAT)
+                && character_pool_coarse_[k].sync(d, pool.coarse, DXGI_FORMAT_R16G16B16A16_FLOAT);
         const bool gathered = traced && gathering && trace->gather_hit_srv() && trace->gather_sky_srv();
         light.traced[0] = traced ? 1.0f : 0.0f;
         light.traced[1] = gathered ? 1.0f : 0.0f;
@@ -2807,13 +2839,23 @@ namespace enhancements
         ID3D11Buffer *const own[] = { character_light_constants_.Get() };
         c->PSSetConstantBuffers(1, 1, own);
         scene_in_.copy_from(c, native(scene));
-        // The second draw's target change unbinds character_shadow_ as a target before it is bound at t7.
+        // Each draw's target change unbinds the last one's targets before it reads them.
         ID3D11ShaderResourceView *const srvs[] = { scene_in_.srv(), character_normals_.srv(), depth_.srv(), depth_.stencil_srv(), nullptr, character_albedo_.srv(),
-            character_material_.srv(), character_shadow_.srv(), shade ? character_sun_.srv() : nullptr, traced ? trace->history_srv() : nullptr,
-            gathered ? trace->gather_hit_srv() : nullptr, gathered ? trace->gather_sky_srv() : nullptr,
-            balanced ? character_balance_[character_balance_at_ ^ 1].srv() : nullptr };
+            character_material_.srv(), character_shadow_.srv(), shade ? character_sun_.srv() : nullptr, traced ? character_pool_[0].srv() : nullptr,
+            traced ? character_pool_coarse_[0].srv() : nullptr, traced ? character_pool_coarse_[1].srv() : nullptr,
+            balanced ? character_balance_[character_balance_at_ ^ 1].srv() : nullptr, traced ? character_pool_coarse_[2].srv() : nullptr };
+        if (traced)
+        {
+            ID3D11ShaderResourceView *const sums[] = { nullptr, character_normals_.srv(), depth_.srv(), depth_.stencil_srv(), nullptr, nullptr, nullptr, nullptr,
+                nullptr, trace->history_srv(), gathered ? trace->gather_hit_srv() : nullptr, gathered ? trace->gather_sky_srv() : nullptr };
+            ID3D11RenderTargetView *const fine[] = { character_pool_[0].rtv(), character_pool_[1].rtv(), character_pool_[2].rtv() };
+            draw_fullscreen(character_pool_ps_.Get(), sums, 12, fine, 3, pool.fine);
+            ID3D11ShaderResourceView *const cells[] = { character_pool_[0].srv(), character_pool_[1].srv(), character_pool_[2].srv() };
+            ID3D11RenderTargetView *const coarse[] = { character_pool_coarse_[0].rtv(), character_pool_coarse_[1].rtv(), character_pool_coarse_[2].rtv() };
+            draw_fullscreen(character_pool_coarse_ps_.Get(), cells, 3, coarse, 3, pool.coarse);
+        }
         draw_fullscreen(character_shadow_ps_.Get(), srvs, 7, character_shadow_.rtv(), map.render);
-        draw_fullscreen(character_light_ps_.Get(), srvs, 13, scene_out_.rtv(), map.render);
+        draw_fullscreen(character_light_ps_.Get(), srvs, 14, scene_out_.rtv(), map.render);
         if (balanced)
         {
             // How brightly the result lights the characters against the world around them, then the next frame's stops.
@@ -3650,6 +3692,37 @@ namespace enhancements
         for (UINT i = 0; i < class_count; i++)
             if (classes[i])
                 classes[i]->Release();
+    }
+
+    void Gpu::draw_gather_noise(Size render)
+    {
+        // The last frame's fit leaves the shader's slots before its textures become targets again.
+        ID3D11ShaderResourceView *srvs[kSrvSlots] = {};
+        context_->PSSetShaderResources(0, kSrvSlots, srvs);
+        srvs[1] = normals_.srv();
+        srvs[2] = depth_.srv();
+        srvs[3] = depth_.stencil_srv();
+        srvs[5] = gather_bounce_.srv();
+        srvs[6] = gather_sky_.srv();
+        ID3D11RenderTargetView *const targets[] = { gather_noise_[0].rtv(), gather_noise_[1].rtv() };
+        draw_fullscreen(gather_noise_ps_.Get(), srvs, kSrvSlots, targets, 2, gather_fit_grid(render));
+    }
+
+    void Gpu::draw_gather_fit(Size render, const Scratch &bounce, const Scratch &sky)
+    {
+        ID3D11ShaderResourceView *srvs[kSrvSlots] = { nullptr, normals_.srv(), depth_.srv(), depth_.stencil_srv(), nullptr, bounce.srv(), sky.srv(),
+            gather_noise_[0].srv() };
+        ID3D11RenderTargetView *fit[7];
+        for (int k = 0; k < 7; k++)
+            fit[k] = gather_fit_[k].rtv();
+        draw_fullscreen(gather_fit_ps_.Get(), srvs, kSrvSlots, fit, 7, gather_fit_grid(render));
+        srvs[0] = gather_noise_[1].srv();
+        for (int k = 0; k < 7; k++)
+            srvs[8 + k] = gather_fit_[k].srv();
+        ID3D11RenderTargetView *const refined[] = { gather_refined_[0].rtv(), gather_refined_[1].rtv() };
+        draw_fullscreen(gather_refine_ps_.Get(), srvs, kSrvSlots, refined, 2, gather_fit_grid(render));
+        ID3D11ShaderResourceView *const none[kSrvSlots] = {};
+        context_->PSSetShaderResources(0, kSrvSlots, none);
     }
 
     void Gpu::release_shot_targets()

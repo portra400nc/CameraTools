@@ -1,5 +1,6 @@
 // The gather's last draw at the combine step: the diffuse irradiance on world pixels with samples, from the gather's
-// averages (gather_average_ps.hlsl, through gather_filter_ps.hlsl's passes when the filter is on), and the game's
+// averages (gather_average_ps.hlsl, through gather_filter_ps.hlsl's passes when the filter is on, and through its fit,
+// gather_fit.hlsli, at the filter's highest), and the game's
 // irradiance everywhere else, because the result is copied over the game's buffer whole. With W the sky's share, the
 // pixel's own occlusion times the filtered sky's share over the filtered occlusion, so contact shadows keep their detail:
 //   OCCLUSION:   level x game x lerp(1, own occlusion, ao_strength) + strength x B
@@ -8,11 +9,10 @@
 //   MAP:         level x K + strength x B
 // While the pixels have under 16 samples the filter runs at least once and the own occlusion is the filtered one, as
 // T1's apply draw blurs below 16. The shadow mask is apply_trace_ps.hlsl's, drawn before it.
-#include "common.hlsli"
+#include "gather_fit.hlsli"
 #include "gather.cbuffer.hlsli"
 
-Texture2D<uint2> stencil : register(t3);            // mirror of the main depth; stencil in .g
-StructuredBuffer<float4> history : register(t4);    // the trace's: occlusion sum, sun sum, their counts
+StructuredBuffer<float4> history : register(t0);    // the trace's: occlusion sum, sun sum, their counts
 Texture2D<float4> bounce_in : register(t5);         // B, f
 Texture2D<float4> sky_in : register(t6);            // K, occlusion
 Texture2D<float3> irradiance : register(t7);        // mirror of the game's diffuse irradiance
@@ -27,6 +27,13 @@ float3 main(float4 position : SV_Position) : SV_Target0
         return game;
     float4 bounce = bounce_in.Load(int3(pixel, 0));
     float4 sky = sky_in.Load(int3(pixel, 0));
+    if (gather_modes.w != 0u)
+    {
+        float3 fitted_bounce, fitted_sky;
+        float share_of_fit = fitted_light(pixel, fitted_bounce, fitted_sky);
+        bounce.rgb = lerp(bounce.rgb, fitted_bounce, share_of_fit);
+        sky.rgb = lerp(sky.rgb, fitted_sky, share_of_fit);
+    }
     float level = trace_params.w;
     float strength = gather_apply.x;    // gather.strength up to 1: above, the gather brightened its hits
     float own = gather_modes.z != 0u ? sky.w : h.x / h.z;

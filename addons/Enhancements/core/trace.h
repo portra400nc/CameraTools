@@ -149,7 +149,7 @@ namespace enhancements
     struct GatherApplyConstants
     {
         float apply[4];             // strength, the filter's step in pixels, 0, 0
-        uint32_t modes[4];          // the sky mode, the view (GatherView), 1 while the pixels have under 16 samples, 0
+        uint32_t modes[4];          // the sky mode, the view (GatherView), 1 while the pixels have under 16 samples, 1 with the fit
         float harmonics[9][4];      // rgb: the sky map's harmonics
     };
     static_assert(sizeof(GatherApplyConstants) == 176);
@@ -162,6 +162,12 @@ namespace enhancements
     constexpr uint32_t kGatherBlurBelow = 16;
     // The filter's passes for the pixels' samples: the setting's, at least 1 below kGatherBlurBelow.
     uint32_t gather_filter_passes(const GatherSettings &settings, uint32_t samples);
+
+    // Whether the light on world surfaces comes from the fit of shaders/gather_fit.hlsli: at the filter's highest setting.
+    bool gather_fits(const GatherSettings &settings);
+    // The fit's grid for a frame: a cell each 8 pixels at 2160 lines, at least 4, as gather_fit.hlsli's fit_cell.
+    uint32_t gather_fit_cell(Size render);
+    Size gather_fit_grid(Size render);
 
     GatherApplyConstants gather_apply_constants(const GatherSettings &settings, const std::array<Vec3f, 9> &harmonics, GatherView view, uint32_t samples,
         uint32_t step);
@@ -423,6 +429,14 @@ namespace enhancements
     Vec3 kernel_hdr_rgb(uint32_t stored);
     // Its face_light_of: the game's light at q, in the scene's frame, from the first of faces that shows it; empty when none does.
     std::optional<Vec3> kernel_face_light(const std::vector<FaceLight> &faces, const Vec3 &q);
+
+    // Where the gather's rays leave a pixel from, shaders/gather.hlsli's gather_start_of: its surface point, its normal, the
+    // geometric normal and the rays' origin. Empty for a pixel the gather skips.
+    struct GatherStart
+    {
+        Vec3 point, normal, geometric, origin;
+    };
+    std::optional<GatherStart> kernel_gather_start(const TraceImage &frame, const TraceConstants &constants, uint32_t x, uint32_t y);
     Vec3 cosine_direction(const Vec3 &normal, const std::array<float, 2> &u);
     Vec3 cone_direction(const Vec3 &axis, float cos_max, const std::array<float, 2> &u);
 }

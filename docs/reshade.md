@@ -161,7 +161,7 @@ The DNG holds the picture's light before the game's tone curve, so you have more
 
 It does not hold ReShade's effects, such as RTGI or the blur of Cinematic DOF and iMMERSE, or the tone map's Curve, Saturation, Contrast, Shadows and Highlights rows. You make those choices in the raw editor instead. The PNG is the same with Also save DNG on or off.
 
-The DNG opens with the profile "CameraTools Game", which applies the game's tone curve, so the picture first looks as it does in the game. Lightroom's other profiles, such as Adobe Color, are in its Profile list. White balance As Shot is the game's own color.
+The DNG opens with the profile "CameraTools", which applies the game's tone curve, so the picture first looks as it does in the game. The DNG also carries an "Adobe Standard" profile, so Lightroom's Adobe Raw profiles, such as Adobe Color, are in its Profile list. At Exposure 0 they show the picture as bright as the game does, so presets made for camera photos work as they do on a camera's raw files. White balance As Shot is the game's own color.
 
 The DNG stores 16 bits for each color of each pixel, compressed without loss: about 22 MB at 3840x2160. Its EXIF names the focal length and the date. While CameraTools' depth of field is on, it also names the aperture and the focus distance. A long exposure's DNG also names the shutter time and the ISO.
 

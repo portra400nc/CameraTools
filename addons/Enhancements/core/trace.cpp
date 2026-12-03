@@ -373,6 +373,19 @@ namespace enhancements
         return std::max<uint32_t>(settings.filter, samples < kGatherBlurBelow ? 1 : 0);
     }
 
+    bool gather_fits(const GatherSettings &settings) { return settings.filter >= 3; }
+
+    uint32_t gather_fit_cell(Size render)
+    {
+        return std::clamp(static_cast<uint32_t>(static_cast<float>(render.height) / 270 + 0.5f), 4u, 16u);
+    }
+
+    Size gather_fit_grid(Size render)
+    {
+        const uint32_t cell = gather_fit_cell(render);
+        return { (render.width + cell - 1) / cell, (render.height + cell - 1) / cell };
+    }
+
     GatherApplyConstants gather_apply_constants(const GatherSettings &settings, const std::array<Vec3f, 9> &harmonics, GatherView view, uint32_t samples,
         uint32_t step)
     {
@@ -382,6 +395,7 @@ namespace enhancements
         c.modes[0] = static_cast<uint32_t>(settings.sky);
         c.modes[1] = static_cast<uint32_t>(view);
         c.modes[2] = samples < kGatherBlurBelow ? 1 : 0;
+        c.modes[3] = gather_fits(settings) ? 1 : 0;
         for (int i = 0; i < 9; i++)
             for (int k = 0; k < 3; k++)
                 c.harmonics[i][k] = harmonics[i][k];

@@ -232,7 +232,7 @@ namespace CameraTools
         // Move character or Edit replay, which read Enter and A themselves, nor while a path, a replay or a recording runs
         // or counts down. Read before the UI's update, so the press that closes the panel does not also shoot.
         public static bool HotkeyLive => freecamActive && ReShade.Connected && !CameraUi.PanelOpen && !Lights.Moving && !Posing.Editing
-            && !Posing.Moving && PathPlayback.Idle && ReplayPlayer.Idle && ReplayRecorder.Idle;
+            && !Posing.Moving && !Posing.Reaching && PathPlayback.Idle && ReplayPlayer.Idle && ReplayRecorder.Idle;
 
         public static void Take()
         {

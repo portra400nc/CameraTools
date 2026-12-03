@@ -20,20 +20,18 @@ namespace CameraTools
         private const float LookTime = 0.3f;
         private const float HeadYawLimit = 60f;
         private const float HeadPitchLimit = 30f;
-        // The game's own eye range, from EyeCtrl's eyeRotationRangeY and eyeRotationRangeX on Skirk.
-        private const float EyeYawLimit = 17f;
-        private const float EyePitchLimit = 6.5f;
         // A bit of EyeCtrl's auto-blink reason mask, and of EyeKey's enable reason mask, that is CameraTools' own.
         private const int BlinkReason = 31;
         private const int EyeKeyReason = 31;
         private const float Radians = MathF.PI / 180f;
+        // The share of the hand's twist a forearm without twist bones rolls by.
+        private const float SelfRoll = 0.5f;
 
         private static readonly string[] EyeBones = { "+EyeBone L A01", "+EyeBone R A01" };
+        private const string HeadTop = "Bip001 HeadNub";
         // The biped's root, which carries every other bone, and the bone the whole character turns about.
         private const string RootBone = "Bip001";
         private const string PivotBone = "Bip001 Pelvis";
-        private static readonly NumericsVector3 Right = NumericsVector3.UnitX;
-        private static readonly NumericsVector3 Up = NumericsVector3.UnitY;
 
         public readonly Transform Avatar;
         public readonly string[] Emotions;
@@ -44,6 +42,18 @@ namespace CameraTools
 
         // The inverse of the character's rotation at the freeze, which turns the scene's directions into the character's.
         private readonly NumericsQuaternion toCharacter;
+        // Where the character stood at the freeze, which pins are measured from.
+        private readonly NumericsVector3 origin;
+        // How far each limb's hand or foot fell short of its pin in the last write, in meters.
+        private readonly float[] shortBy = new float[Limbs.All.Length];
+        // Each forearm's twist helper bones, left then right, with how far along the forearm each sits.
+        private readonly TwistBone[][] twists = new TwistBone[2][];
+        // Each forearm's rotation before WriteTwists rolled it, or null when it did not, so reading the pose back leaves the
+        // roll out.
+        private readonly NumericsQuaternion?[] unrolled = new NumericsQuaternion?[2];
+        // Which way the face looked at the freeze, which the gaze is measured from.
+        private readonly FaceAxes face;
+        private float nextAimLog;
         // The biped's root with its frozen local position, and the hips from it in the character's frame; null without either.
         private readonly Root root;
         private readonly Dictionary<string, Transform> bones = new();
@@ -77,6 +87,7 @@ namespace CameraTools
         {
             Avatar = avatar;
             toCharacter = NumericsQuaternion.Inverse(avatar.rotation.ToNumerics());
+            origin = avatar.position.ToNumerics();
             Collect(avatar);
             for (int i = 0; i < joints.Length; i++)
                 joints[i] = BoneOf(Joints.All[i].Bone);
@@ -85,12 +96,15 @@ namespace CameraTools
                     NumericsVector3.Transform(pivot.position.ToNumerics() - rootBone.Transform.position.ToNumerics(), toCharacter));
             foreach (var side in Sides.Both)
                 hands[(int)side] = BuildHand(side);
-            for (int i = 0; i < eyes.Length; i++)
-                eyes[i] = BoneOf(EyeBones[i]);
+            foreach (var side in Sides.Both)
+                twists[(int)side] = FindTwists(side);
             FindShapes();
             emoSync = Find<EmoSync>();
             eyeCtrl = Find<EyeCtrl>();
             eyeKey = Find<EyeKey>();
+            for (int i = 0; i < eyes.Length; i++)
+                eyes[i] = EyeAtRest(i);
+            face = FindFace();
             var data = emoSync ? emoSync.setData : null;
             Emotions = (data ? data.emotionSet?.ToArray() : null) ?? Array.Empty<string>();
             ExpressionNames = Emotions.Select(Label).Prepend("Game's").ToArray();
@@ -141,6 +155,47 @@ namespace CameraTools
 
         public bool HasHand(Side side) => hands[(int)side] != null;
 
+        public bool HasLimb(PoseLimb limb) => Bones(Limbs.Of(limb)) != null;
+
+        public float ShortBy(PoseLimb limb) => shortBy[(int)limb];
+
+        // A spot in the scene in the frame pins use, and back.
+        public NumericsVector3 CharacterPoint(Vector3 world) => NumericsVector3.Transform(world.ToNumerics() - origin, toCharacter);
+
+        public Vector3 WorldPoint(NumericsVector3 at) => (origin + NumericsVector3.Transform(at, NumericsQuaternion.Inverse(toCharacter))).ToUnity();
+
+        // A pin that holds the hand or foot where the last write put it, so pinning changes nothing on screen.
+        public LimbPin? PinNow(PoseLimb limb, PoseSetup pose)
+        {
+            var info = Limbs.Of(limb);
+            if (Bones(info) is not { } limbBones)
+                return null;
+            var end = limbBones.End.Transform;
+            var own = Rotation((int)info.EndJoint, pose.Turn(info.EndJoint), pose.Axes);
+            return new LimbPin(CharacterPoint(end.position),
+                NumericsQuaternion.Normalize(NumericsQuaternion.Inverse(own) * toCharacter * end.rotation.ToNumerics()), 0f);
+        }
+
+        // The turns that keep a pinned limb where its pin holds it once the pin goes: the upper and lower joints, then the
+        // hand or foot, each read from the last write in the pose's axes, to the nearest degree.
+        public (PoseJoint Joint, JointTurn Turn)[] Unpinned(PoseLimb limb, JointAxes axes)
+        {
+            var info = Limbs.Of(limb);
+            if (Bones(info) == null)
+                return Array.Empty<(PoseJoint, JointTurn)>();
+            var rolled = info.Lower is PoseJoint.LeftForearm or PoseJoint.RightForearm ? unrolled[info.Lower == PoseJoint.LeftForearm ? 0 : 1] : null;
+            return new[] { info.Upper, info.Lower, info.EndJoint }.Select(joint =>
+            {
+                var bone = joints[(int)joint];
+                var world = joint == info.Lower && rolled is { } before ? before : bone.Transform.rotation.ToNumerics();
+                var turn = bone.TurnFor(world, joint == info.EndJoint ? rolled : null);
+                return (joint, JointFrame.For(axes, frames[(int)joint]).Decompose(Targets[(int)joint], turn).Rounded());
+            }).ToArray();
+        }
+
+        public ScreenPoint? LimbPoint(PoseLimb limb, Camera camera)
+            => Bones(Limbs.Of(limb)) is { } limbBones && ScreenPoint.Of(camera, limbBones.End.Transform.position) is { OnScreen: true } point ? point : null;
+
         // The own axes of a position in Targets, as they were at the freeze.
         public JointFrame Frame(int target) => frames[target];
 
@@ -171,11 +226,13 @@ namespace CameraTools
                     continue;
                 var joint = (PoseJoint)i;
                 bone.Write(joint == PoseJoint.Head && pose.Gaze.HeadAtCamera && camera
-                    ? Aim(bone, camera, HeadYawLimit, HeadPitchLimit)
+                    ? HeadToward(bone, camera)
                     : Rotation(i, pose.Turn(joint), pose.Axes));
             }
             foreach (var side in Sides.Both)
                 WriteHand(hands[(int)side], pose.Hand(side));
+            WriteLimbs(pose);
+            WriteTwists(pose);
             WriteStrands(pose);
             collision.Apply(pose.Avoid);
         }
@@ -192,8 +249,8 @@ namespace CameraTools
                     continue;
                 eye.Write(gaze.Eyes switch
                 {
-                    EyesLook.ByHand => AngleAxis(Up, -gaze.X) * AngleAxis(Right, -gaze.Y),
-                    EyesLook.Camera when camera => Aim(eye, camera, EyeYawLimit, EyePitchLimit),
+                    EyesLook.ByHand => FaceTurn(-gaze.X, gaze.Y),
+                    EyesLook.Camera when camera => EyeToward(eye, camera),
                     _ => NumericsQuaternion.Identity,
                 });
             }
@@ -247,6 +304,13 @@ namespace CameraTools
                 fit.Strands.Remove(bone);
                 dropped++;
             }
+            foreach (var limb in fit.Pins.Keys.ToList())
+            {
+                if (HasLimb(limb))
+                    continue;
+                fit.Pins.Remove(limb);
+                dropped++;
+            }
             foreach (var side in Sides.Both)
             {
                 if (fit.Hand(side).Fingers == null || HasHand(side))
@@ -297,6 +361,12 @@ namespace CameraTools
         public void Restore()
         {
             Step("hair and cloth", collision.Restore);
+            Step("forearm twist", () =>
+            {
+                foreach (var bone in twists.Where(side => side != null).SelectMany(side => side))
+                    if (bone.Transform)
+                        bone.Transform.localRotation = bone.Frozen;
+            });
             Step("bones", () =>
             {
                 foreach (var bone in AllBones())
@@ -416,6 +486,19 @@ namespace CameraTools
 
         private Bone BoneOf(string name) => bones.TryGetValue(name, out var transform) ? new Bone(transform, toCharacter) : null;
 
+        // An eye at the rotation EyeKey adds its gaze to, so one the game had turned at the freeze still looks straight
+        // ahead at Ahead, and By hand and At the camera measure from there.
+        private Bone EyeAtRest(int index)
+        {
+            if (!bones.TryGetValue(EyeBones[index], out var transform))
+                return null;
+            var found = eyeKey ? (index == 0 ? eyeKey.leftEyeBone : eyeKey.rightEyeBone) : null;
+            if (!found || found.Pointer != transform.Pointer)
+                return new Bone(transform, toCharacter);
+            var rest = Quaternion.Euler(index == 0 ? eyeKey._originLeftEyeRot : eyeKey._originRightEyeRot);
+            return new Bone(transform, toCharacter, rest.ToNumerics());
+        }
+
         private T Find<T>() where T : Component => Avatar.GetComponentInChildren(Il2CppType.Of<T>(), true)?.TryCast<T>();
 
         // Shapes are found by name across all the character's meshes; Face, Face_Eye and Brow hold the mouth, the eyes and
@@ -509,18 +592,65 @@ namespace CameraTools
             return info.Otherwise;
         }
 
-        // A bone turns toward the camera from its frozen rotation, measured in the frame its posed parents carry it in, up
-        // to the limits. It assumes the bone faced the character's forward when the character froze.
-        private NumericsQuaternion Aim(Bone bone, Transform camera, float yawLimit, float pitchLimit)
+        // How far to the side of the face and above it the camera is from a bone, in degrees, measured in the frame the
+        // bone's posed parents carry it in, about the axes of the face as it looked at the freeze.
+        private (float Side, float Up) Toward(Bone bone, Transform camera)
         {
             var aim = camera.position.ToNumerics() - bone.Transform.position.ToNumerics();
             if (aim.LengthSquared() < 1e-6f)
-                return NumericsQuaternion.Identity;
+                return (0f, 0f);
             var carried = bone.Transform.parent.rotation.ToNumerics() * NumericsQuaternion.Inverse(bone.ParentWorld);
             var look = NumericsVector3.Transform(NumericsVector3.Normalize(aim), toCharacter * NumericsQuaternion.Inverse(carried));
-            float yaw = Math.Clamp(Degrees(MathF.Atan2(look.X, look.Z)), -yawLimit, yawLimit);
-            float pitch = Math.Clamp(Degrees(MathF.Asin(Math.Clamp(look.Y, -1f, 1f))), -pitchLimit, pitchLimit);
-            return AngleAxis(Up, yaw) * AngleAxis(Right, -pitch);
+            return (Degrees(MathF.Atan2(NumericsVector3.Dot(look, face.Right), NumericsVector3.Dot(look, face.Forward))),
+                Degrees(MathF.Asin(Math.Clamp(NumericsVector3.Dot(look, face.Up), -1f, 1f))));
+        }
+
+        private NumericsQuaternion HeadToward(Bone head, Transform camera)
+        {
+            var (side, up) = Toward(head, camera);
+            return FaceTurn(Math.Clamp(side, -HeadYawLimit, HeadYawLimit), Math.Clamp(up, -HeadPitchLimit, HeadPitchLimit));
+        }
+
+        private NumericsQuaternion EyeToward(Bone eye, Transform camera)
+        {
+            var (side, up) = Toward(eye, camera);
+            var turn = GazePose.EyesToward(side, up);
+            return FaceTurn(turn.Side, turn.Up);
+        }
+
+        private NumericsQuaternion FaceTurn(float side, float up) => AngleAxis(face.Up, side) * AngleAxis(face.Right, -up);
+
+        // The face's axes from its bones, so a head the game had turned, as in an attack, still aims true: Right runs from
+        // the left eye to the right, Up from the head bone to the top of the head made square to Right, and Forward is
+        // square to both. Without those bones the character's own axes stand in, which assumes the head faced forward.
+        private FaceAxes FindFace()
+        {
+            var head = joints[(int)PoseJoint.Head]?.Transform;
+            var (left, right) = (eyes[0]?.Transform, eyes[1]?.Transform);
+            if (!head || !left || !right || !bones.TryGetValue(HeadTop, out var top) || !top)
+                return FaceAxes.Character;
+            var across = NumericsVector3.Transform(right.position.ToNumerics() - left.position.ToNumerics(), toCharacter);
+            var up = NumericsVector3.Transform(top.position.ToNumerics() - head.position.ToNumerics(), toCharacter);
+            if (across.LengthSquared() < 1e-8f || up.LengthSquared() < 1e-8f)
+                return FaceAxes.Character;
+            across = NumericsVector3.Normalize(across);
+            up = up - across * NumericsVector3.Dot(up, across);
+            if (up.LengthSquared() < 1e-8f)
+                return FaceAxes.Character;
+            up = NumericsVector3.Normalize(up);
+            var forward = NumericsVector3.Cross(across, up);
+            var eyesAhead = NumericsVector3.Transform((left.position.ToNumerics() + right.position.ToNumerics()) / 2f - head.position.ToNumerics(), toCharacter);
+            if (NumericsVector3.Dot(forward, eyesAhead) <= 0f)
+            {
+                CameraTools.LogOnce($"Posing {Avatar.name}: the eyes sit behind the head bone's line, so the gaze uses the character's axes.");
+                return FaceAxes.Character;
+            }
+            return new FaceAxes(forward, up, across);
+        }
+
+        private readonly record struct FaceAxes(NumericsVector3 Forward, NumericsVector3 Up, NumericsVector3 Right)
+        {
+            public static readonly FaceAxes Character = new(NumericsVector3.UnitZ, NumericsVector3.UnitY, NumericsVector3.UnitX);
         }
 
         // The root turns about its own origin, so it also moves by what that turn swings the hips by, which keeps the hips
@@ -536,6 +666,105 @@ namespace CameraTools
             transform.localPosition = root.Position + (transform.parent ? transform.parent.InverseTransformVector(world) : world);
             root.Bone.Write(turn);
         }
+
+        // Each pinned limb after its joints are written: the upper and lower bones turn so the hand or foot reaches the pin,
+        // in the plane the written pose bends them in. A hand rides on its forearm with its own joint's turn, as the arm
+        // carries it; a foot takes the pin's turn in the scene with its own joint's turn on top, so a planted foot stays flat.
+        // The default elbow and knee ways and the body's sides move with the Position rows.
+        private void WriteLimbs(PoseSetup pose)
+        {
+            var body = NumericsQuaternion.Inverse(toCharacter) * pose.Place.Rotation();
+            foreach (var info in Limbs.All)
+            {
+                shortBy[(int)info.Limb] = 0f;
+                if (!pose.Pins.TryGetValue(info.Limb, out var pin) || Bones(info) is not { } limbBones)
+                    continue;
+                var (upper, lower, end) = (limbBones.Upper.Transform, limbBones.Lower.Transform, limbBones.End.Transform);
+                var solution = TwoBoneIk.Solve(upper.position.ToNumerics(), lower.position.ToNumerics(), end.position.ToNumerics(),
+                    WorldPoint(pin.At).ToNumerics(), pin.Swing, NumericsVector3.Transform(info.Pole, body), NumericsVector3.Transform(info.Out, body));
+                upper.rotation = (solution.Upper * upper.rotation.ToNumerics()).ToUnity();
+                lower.rotation = (solution.Lower * lower.rotation.ToNumerics()).ToUnity();
+                if (!info.FollowsLimb)
+                    end.rotation = (NumericsQuaternion.Inverse(toCharacter) * Rotation((int)info.EndJoint, pose.Turn(info.EndJoint), pose.Axes) * pin.Turn).ToUnity();
+                shortBy[(int)info.Limb] = solution.Short;
+            }
+        }
+
+        // A hand twisted about its own length turns the forearm with it, as the radius rolls over the ulna: each twist bone
+        // turns by the hand's twist times how far along the forearm it sits, about the line from the elbow to the wrist, so
+        // the skin twists little at the elbow and nearly all the way at the wrist. A forearm without twist bones, as on
+        // Navia, whose only twist bones are on the upper arms, rolls itself by half the twist and gives the hand back the
+        // same half, so the hand ends as turned. Only the joint's own axes have a twist along the hand.
+        private void WriteTwists(PoseSetup pose)
+        {
+            foreach (var side in Sides.Both)
+            {
+                unrolled[(int)side] = null;
+                var forearm = joints[(int)(side == Side.Left ? PoseJoint.LeftForearm : PoseJoint.RightForearm)];
+                var hand = joints[(int)(side == Side.Left ? PoseJoint.LeftHand : PoseJoint.RightHand)];
+                if (forearm == null || hand == null)
+                    continue;
+                float twist = pose.Axes == JointAxes.Joint ? pose.Turn(side == Side.Left ? PoseJoint.LeftHand : PoseJoint.RightHand).Twist : 0f;
+                float sign = Joints.Of(side == Side.Left ? PoseJoint.LeftHand : PoseJoint.RightHand).SideSign;
+                var axis = hand.Transform.position.ToNumerics() - forearm.Transform.position.ToNumerics();
+                bool turned = twist != 0f && axis.LengthSquared() > 1e-8f;
+                if (twists[(int)side].Length == 0)
+                {
+                    if (!turned)
+                        continue;
+                    var roll = NumericsQuaternion.CreateFromAxisAngle(NumericsVector3.Normalize(axis), twist * sign * SelfRoll * Radians);
+                    var handWorld = hand.Transform.rotation.ToNumerics();
+                    unrolled[(int)side] = forearm.Transform.rotation.ToNumerics();
+                    forearm.Transform.rotation = (roll * forearm.Transform.rotation.ToNumerics()).ToUnity();
+                    hand.Transform.rotation = handWorld.ToUnity();
+                    continue;
+                }
+                foreach (var bone in twists[(int)side])
+                {
+                    bone.Transform.localRotation = bone.Frozen;
+                    if (turned)
+                        bone.Transform.rotation = (NumericsQuaternion.CreateFromAxisAngle(NumericsVector3.Normalize(axis), twist * sign * bone.Along * Radians)
+                            * bone.Transform.rotation.ToNumerics()).ToUnity();
+                }
+            }
+        }
+
+        // Bones under the forearm, but not under the hand, whose names say twist; Along is 0 at the elbow and 1 at the wrist.
+        private TwistBone[] FindTwists(Side side)
+        {
+            var forearm = joints[(int)(side == Side.Left ? PoseJoint.LeftForearm : PoseJoint.RightForearm)]?.Transform;
+            var hand = joints[(int)(side == Side.Left ? PoseJoint.LeftHand : PoseJoint.RightHand)]?.Transform;
+            if (!forearm || !hand)
+                return Array.Empty<TwistBone>();
+            var found = new List<TwistBone>();
+            var elbow = forearm.position.ToNumerics();
+            var length = hand.position.ToNumerics() - elbow;
+            void Walk(Transform node)
+            {
+                for (int i = 0; i < node.childCount; i++)
+                {
+                    var child = node.GetChild(i);
+                    if (child.Pointer == hand.Pointer)
+                        continue;
+                    // One the hand hangs from would twist the hand a second time.
+                    if (child.name.Contains("Twist", StringComparison.OrdinalIgnoreCase) && !hand.IsChildOf(child))
+                    {
+                        float along = length.LengthSquared() > 1e-8f
+                            ? Math.Clamp(NumericsVector3.Dot(child.position.ToNumerics() - elbow, length) / length.LengthSquared(), 0f, 1f) : 0.5f;
+                        found.Add(new TwistBone(child, child.localRotation, along));
+                    }
+                    Walk(child);
+                }
+            }
+            Walk(forearm);
+            return found.ToArray();
+        }
+
+        private sealed record TwistBone(Transform Transform, Quaternion Frozen, float Along);
+
+        private (Bone Upper, Bone Lower, Bone End)? Bones(LimbInfo info)
+            => joints[(int)info.Upper] is { } upper && joints[(int)info.Lower] is { } lower && joints[(int)info.EndJoint] is { } end
+                ? (upper, lower, end) : null;
 
         // Below 100, Hair follows head takes back part of the turn a hair strand's posed parents carry it by; at 0 the strand
         // keeps the rotation it froze with, as the whole character is placed. The strand's own turn comes first, so a strand
@@ -688,11 +917,17 @@ namespace CameraTools
             private readonly NumericsQuaternion inverseRelative;
 
             public Bone(Transform transform, NumericsQuaternion toCharacter)
+                : this(transform, toCharacter, transform.localRotation.ToNumerics())
+            {
+            }
+
+            // rest stands in for the local rotation the bone froze with, as an eye's rest does.
+            public Bone(Transform transform, NumericsQuaternion toCharacter, NumericsQuaternion rest)
             {
                 Transform = transform;
-                local = transform.localRotation.ToNumerics();
-                var world = transform.rotation.ToNumerics();
-                ParentWorld = world * NumericsQuaternion.Inverse(local);
+                local = rest;
+                ParentWorld = transform.parent ? transform.parent.rotation.ToNumerics() : NumericsQuaternion.Identity;
+                var world = ParentWorld * local;
                 relative = toCharacter * world;
                 inverseRelative = NumericsQuaternion.Inverse(relative);
             }
@@ -701,6 +936,14 @@ namespace CameraTools
             // rides on whatever its parents do, so children follow their parent.
             public void Write(NumericsQuaternion turn)
                 => Transform.localRotation = NumericsQuaternion.Normalize(local * inverseRelative * turn * relative).ToUnity();
+
+            // The turn Write needs to give the bone this rotation in the scene under its parent as it is now.
+            // parentWorld stands in for the parent's rotation, as before a roll it was given.
+            public NumericsQuaternion TurnFor(NumericsQuaternion world, NumericsQuaternion? parentWorld = null)
+            {
+                var parent = parentWorld ?? (Transform.parent ? Transform.parent.rotation.ToNumerics() : NumericsQuaternion.Identity);
+                return NumericsQuaternion.Normalize(relative * NumericsQuaternion.Inverse(local) * NumericsQuaternion.Inverse(parent) * world * inverseRelative);
+            }
         }
 
         private sealed record Strand(JointInfo Info, Bone Bone, bool Hair);

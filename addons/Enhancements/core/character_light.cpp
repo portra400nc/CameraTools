@@ -15,6 +15,14 @@ namespace enhancements
         }
     }
 
+    CharacterPool character_pool(Size render)
+    {
+        const uint32_t cell = std::max(1u, static_cast<uint32_t>(kCharacterPoolCell * static_cast<float>(render.height) / 720 + 0.5f));
+        const auto cover = [](uint32_t pixels, uint32_t side) { return std::max(1u, (pixels + side - 1) / side); };
+        const Size fine { cover(render.width, cell), cover(render.height, cell) };
+        return { fine, { cover(fine.width, kCharacterPoolCoarse), cover(fine.height, kCharacterPoolCoarse) } };
+    }
+
     CharacterLightConstants character_light_constants(const CharacterLightSettings &settings, const Camera &camera)
     {
         CharacterLightConstants c {};

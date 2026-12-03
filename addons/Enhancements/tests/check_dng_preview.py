@@ -3,7 +3,10 @@
     check_dng_preview.py ramp <ramp.dng>
         The 320x200 ramp dng_test writes: its preview, decoded by sips, within JPEG's error of the ramp as the game shows it.
     check_dng_preview.py same-raw <file.dng> <reference.dng>
-        The file holds the reference's raw tiles, profile and EXIF byte for byte, wherever either keeps its raw image.
+        The file holds the reference's raw tiles, profile and EXIF byte for byte, wherever either keeps its raw image, but
+        for the profile's name and the extra profile, which files since 2026-12-02 carry.
+    check_dng_preview.py same-preview <file.dng> <other.dng>
+        The two files' thumbnails and preview JPEGs are the same, byte for byte.
 """
 import os
 import struct
@@ -13,6 +16,7 @@ import tempfile
 
 SIZES = {1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 7: 1, 10: 8, 11: 4}
 PLACEMENT = {254, 256, 257, 258, 259, 262, 273, 277, 278, 279, 284, 322, 323, 324, 325, 330, 339, 34665, 50717}
+RENAMED = {50933, 50936}   # ExtraCameraProfiles and ProfileName, since 2026-12-02
 
 
 def ifd(d, at):
@@ -94,7 +98,7 @@ def check_same_raw(path, reference):
     (new0, new_raw, _), (old0, old_raw, _) = parts(new), parts(old)
     tiles = lambda d, raw: [d[o : o + c] for o, c in zip(longs(raw, 324), longs(raw, 325))]
     raw_tags = lambda raw: {t: raw[t] for t in (256, 257, 258, 259, 262, 277, 284, 322, 323, 325, 339, 50717)}
-    profile = lambda first: {t: v for t, v in first.items() if t not in PLACEMENT}
+    profile = lambda first: {t: v for t, v in first.items() if t not in PLACEMENT | RENAMED}
     exif = lambda d, first: ifd(d, longs(first, 34665)[0])
     if tiles(new, new_raw) != tiles(old, old_raw) or raw_tags(new_raw) != raw_tags(old_raw):
         sys.exit("FAIL the raw image differs from the reference's")
@@ -103,8 +107,19 @@ def check_same_raw(path, reference):
     print("PASS the raw image, profile and EXIF are the reference's byte for byte")
 
 
+def check_same_preview(path, other):
+    a, b = open(path, "rb").read(), open(other, "rb").read()
+    (a0, _, a_preview), (b0, _, b_preview) = parts(a), parts(b)
+    shown = lambda d, tags: d[longs(tags, 273)[0] : longs(tags, 273)[0] + longs(tags, 279)[0]]
+    if shown(a, a0) != shown(b, b0) or shown(a, a_preview) != shown(b, b_preview):
+        sys.exit("FAIL the thumbnail or the preview differs")
+    print("PASS the thumbnail and the preview are the same byte for byte")
+
+
 if __name__ == "__main__":
     if sys.argv[1] == "ramp":
         check_ramp(sys.argv[2])
+    elif sys.argv[1] == "same-preview":
+        check_same_preview(sys.argv[2], sys.argv[3])
     else:
         check_same_raw(sys.argv[2], sys.argv[3])

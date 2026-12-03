@@ -189,6 +189,9 @@ namespace CameraTools
         // A strand's dot, three quarters of a joint's, until it is selected.
         public const float StrandDot = 9f;
         public const float JointRing = 4f;
+        // Place arms and legs' crosshair.
+        public const float CrossLength = 22f;
+        public const float CrossWidth = 2f;
         public const float PillHeight = 24f;
         public const int PillPadding = 11;
         public const int PillTextSize = 13;

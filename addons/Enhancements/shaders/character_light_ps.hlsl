@@ -5,38 +5,24 @@
 // window, and a rim where the light stands behind it. Writes the whole target, because the result is copied over the
 // game's HDR scene whole.
 #include "character_light.hlsli"
+#include "character_pool.hlsli"
 
 Texture2D<float3> scene : register(t0);     // mirror of the game's HDR scene
 Texture2D<float4> shadow : register(t7);    // the first draw's raw visibility, a light a channel
 Texture2D<float> sun : register(t8);        // character_sun_ps.hlsl's raw sun visibility
-StructuredBuffer<float4> history : register(t9);        // the trace's: occlusion sum, sun sum, their counts
-StructuredBuffer<float4> gather_hit : register(t10);    // the gather's hits' light summed
-StructuredBuffer<float4> gather_sky : register(t11);    // the misses' sky summed, and the misses
+Texture2D<float4> pool_sun : register(t9);              // character_pool_ps.hlsl's fine cells: the sun's sums, distance and share
+Texture2D<float4> coarse_sun : register(t10);           // character_pool_coarse_ps.hlsl's three
+Texture2D<float4> coarse_light : register(t11);
 Texture2D<float> balance : register(t12);   // character_balance_adapt_ps.hlsl's stops; unbound, 0
-
-cbuffer GatherApply : register(b2)
-{
-    float4 gather_apply;        // strength, ...
-    uint4 gather_modes;
-    float4 sky_harmonics[9];    // core/light.h's SkyMap::harmonics: the sky map's light on a surface of normal n over pi
-};
+Texture2D<float4> coarse_sky : register(t13);
 
 // The trace's pixels are noisy, and the toon shading must survive them: the game already shades a body's sides, so the
-// traced light scales a character evenly and only the sun's shade draws edges. The sun's visibility pools over a window
-// kSunReach taps each way, a tap every kSunStep pixels at 720 lines (wider in proportion above), weighed by depth alone;
-// the sky's over a window as wide as kSkyStep taps, with every facing alike, so it is about one value a body.
-static const int kSunReach = 4;
-static const float kSunStep = 2;
-static const int kSkyReach = 4;
-static const float kSkyStep = 10;
+// traced light scales a character evenly and only the sun's shade draws edges. The sun's visibility pools over the fine
+// cells around a pixel, some 15 pixels each way at 720 lines, the sky's over the coarse ones, some 75 with every facing
+// alike, so it is about one value a body. Each read falls off smoothly over kPoolReach cells, by the pixel's own distance to
+// the cells' centers, so no cell shows.
+static const float kPoolReach = 3.67;
 static const float kSkyTint = 0.5;
-
-float3 sky_light(float3 n)
-{
-    return sky_harmonics[0].rgb + sky_harmonics[1].rgb * n.y + sky_harmonics[2].rgb * n.z + sky_harmonics[3].rgb * n.x + sky_harmonics[4].rgb * (n.x * n.y)
-        + sky_harmonics[5].rgb * (n.y * n.z) + sky_harmonics[6].rgb * (3 * n.z * n.z - 1) + sky_harmonics[7].rgb * (n.x * n.z)
-        + sky_harmonics[8].rgb * (n.x * n.x - n.y * n.y);
-}
 
 struct Traced
 {
@@ -45,66 +31,61 @@ struct Traced
     bool known;
 };
 
-// The pooled weight of a tap at q for a pixel at view depth z: 0 off a character, across a depth jump of more than
-// tolerance times the distance, or outside the frame.
-float tap_weight(int2 q, float z, float tolerance)
+// A cell's weight for a point at cells, in cells, at view distance d. A cell across a depth jump counts for next to
+// nothing, yet for something, so a sliver of a body whose cells all went to a nearer one still has a value.
+float cell_weight(float2 cells, int2 cell, float4 sun_of, float d, float tolerance)
 {
-    if (any(q < 0) || any(q >= int2(render_size.xy)) || !is_character(stencil.Load(int3(q, 0)).g))
-        return 0;
-    return saturate(1 - abs(view_position_at(q).z - z) / (max(-z, 0.05) * tolerance));
+    float2 apart = (cell + 0.5 - cells) / kPoolReach;
+    float w = saturate(1 - dot(apart, apart));
+    float near_enough = saturate(1 - abs(sun_of.z - d) / (max(d, 0.05) * tolerance));
+    return sun_of.w > 0 ? w * w * max(near_enough, 1e-4) : 0;
 }
 
-// The traced sun's visibility and sky light at a character pixel, pooled from its neighbors' sums.
+// The traced sun's visibility and sky light at a character pixel, from the cells around it.
 Traced traced_at(int2 pixel, float z)
 {
     Traced t;
     t.known = false;
     t.sun = 1;
     t.sky = 1;
-    float scale = render_size.y / 720;
-    int stride = max(1, int(kSunStep * scale + 0.5));
-    float4 h = 0;
-    [loop] for (int y = -kSunReach; y <= kSunReach; y++)
+    static const int kReach = 4;
+    float2 cells = (pixel + 0.5) / pool_cell();
+    int2 here = int2(floor(cells));
+    float2 sun = 0;
+    [loop] for (int y = -kReach; y <= kReach; y++)
     {
-        [loop] for (int x = -kSunReach; x <= kSunReach; x++)
+        [loop] for (int x = -kReach; x <= kReach; x++)
         {
-            int2 q = pixel + int2(x, y) * stride;
-            float weight = tap_weight(q, z, kDepthTolerance * 4);
-            if (weight > 0)
-                h += history[uint(q.y) * uint(render_size.x) + uint(q.x)] * weight;
+            int2 q = here + int2(x, y);
+            float4 s = pool_sun.Load(int3(q, 0));       // zeros off the grid
+            sun += s.xy * cell_weight(cells, q, s, -z, kSunTolerance);
         }
     }
-    if (!(h.w > 0))
+    if (!(sun.y > 0))
         return t;
     t.known = true;
-    t.sun = h.y / h.w;
-    stride = max(1, int(kSkyStep * scale + 0.5));
-    float4 pooled = 0, hit = 0, seen = 0;
-    float3 open_sky = 0;
-    [loop] for (int v = -kSkyReach; v <= kSkyReach; v++)
+    t.sun = sun.x / sun.y;
+    cells /= kPoolCoarse;
+    here = int2(floor(cells));
+    float4 light = 0, open_sky = 0;
+    [loop] for (int v = -kReach; v <= kReach; v++)
     {
-        [loop] for (int u = -kSkyReach; u <= kSkyReach; u++)
+        [loop] for (int u = -kReach; u <= kReach; u++)
         {
-            int2 q = pixel + int2(u, v) * stride;
-            float weight = tap_weight(q, z, kDepthTolerance * 16);
+            int2 q = here + int2(u, v);
+            float4 s = coarse_sun.Load(int3(q, 0));
+            float weight = cell_weight(cells, q, s, -z, kSkyTolerance);
             if (weight <= 0)
                 continue;
-            uint at = uint(q.y) * uint(render_size.x) + uint(q.x);
-            float4 hq = history[at];
-            pooled += hq * weight;
-            if (traced.y > 0.5 && hq.z > 0)
-            {
-                hit += gather_hit[at] * weight;
-                seen += gather_sky[at] * weight;
-                open_sky += max(sky_light(normalize(normals.Load(int3(q, 0)).xyz * 2 - 1)), 1e-4) * hq.z * weight;
-            }
+            light += coarse_light.Load(int3(q, 0)) * weight;
+            open_sky += coarse_sky.Load(int3(q, 0)) * weight;
         }
     }
-    // The gathered light over what the open_sky sky would give the same normals, the sky's and the bounce's together.
-    if (traced.y > 0.5 && pooled.z > 0)
-        t.sky = clamp((seen.rgb + gather_apply.x * hit.rgb) / max(open_sky, 1e-4), 0, 4);
-    else if (pooled.z > 0)
-        t.sky = pooled.x / pooled.z;
+    // The gathered light over what the open sky would give the same normals, the sky's and the bounce's together.
+    if (traced.y > 0.5 && open_sky.w > 0)
+        t.sky = clamp(light.rgb / max(open_sky.rgb, 1e-9), 0, 4);
+    else if (open_sky.w > 0)
+        t.sky = light.w / open_sky.w;
     // At most the open sky's brightness, keeping its color: a strong bounce lifted a whole body past the game's look in
     // the open, clipped its lit side to white and warmed its cool shaded side, which flattened the toon shading.
     float bright = dot(t.sky, float3(0.2126, 0.7152, 0.0722));
