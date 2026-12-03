@@ -429,6 +429,14 @@ namespace enhancements
     Vec3 kernel_hdr_rgb(uint32_t stored);
     // Its face_light_of: the game's light at q, in the scene's frame, from the first of faces that shows it; empty when none does.
     std::optional<Vec3> kernel_face_light(const std::vector<FaceLight> &faces, const Vec3 &q);
+
+    // Where the gather's rays leave a pixel from, shaders/gather.hlsli's gather_start_of: its surface point, its normal, the
+    // geometric normal and the rays' origin. Empty for a pixel the gather skips.
+    struct GatherStart
+    {
+        Vec3 point, normal, geometric, origin;
+    };
+    std::optional<GatherStart> kernel_gather_start(const TraceImage &frame, const TraceConstants &constants, uint32_t x, uint32_t y);
     Vec3 cosine_direction(const Vec3 &normal, const std::array<float, 2> &u);
     Vec3 cone_direction(const Vec3 &axis, float cos_max, const std::array<float, 2> &u);
 }

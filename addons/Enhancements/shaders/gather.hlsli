@@ -345,6 +345,45 @@ GatherData gather_ray_of(GatherData r, float3 o, float3 d, float3 eye, uint seed
     return r;
 }
 
+// Where a pixel's gather rays leave from: its surface p, its G-buffer normal n (the geometric normal where it stores none),
+// the geometric normal ng, and o, just above p along ng. world is 0 for a pixel the gather skips. The same steps as the start
+// of gather_pixel_of, which keeps its own copy: calling this from there cost gather_cs 50 instructions. Only the Mac's
+// kernel calls it, so tests/export_mitsuba.cpp starts the reference's rays where the gather starts its own.
+struct GatherStart
+{
+    float3 p;
+    float3 n;
+    float3 ng;
+    float3 o;
+    uint stencil;
+    uint world;
+};
+
+GatherStart gather_start_of(int2 pixel)
+{
+    GatherStart g;
+    g.p = float3(0.0f, 0.0f, 0.0f);
+    g.n = g.p;
+    g.ng = g.p;
+    g.o = g.p;
+    g.world = 0u;
+    g.stencil = load_stencil(pixel);
+    float depth = load_depth(pixel);
+    if (!is_traced_stencil(g.stencil) || !(depth > 0.0f))
+        return g;
+    g.world = 1u;
+    float3 eye = XYZ(eye_position);
+    g.p = scene_position(pixel, depth);
+    float dist = length(g.p - eye);
+    float3 view = (eye - g.p) / dist;
+    float3 stored = load_normal(pixel);
+    float stored_length = length(stored);
+    g.ng = geometric_normal(pixel, g.p, eye, stored_length > 1.0e-6f ? stored / stored_length : view);
+    g.n = stored_length > 1.0e-6f ? stored / stored_length : g.ng;
+    g.o = g.p + g.ng * (0.02f + 1.0e-4f * dist);
+    return g;
+}
+
 // Sample index of a world or character pixel: the index-th ray of its occlusion sequence, cosine-weighted around the G-buffer's normal
 // and mirrored above the surface, to the nearest surface at any distance; then, from a hit that no face shows and that
 // the sun's shading direction lights, a ray in the sun's cone toward where the game's shadows put the sun.

@@ -2,7 +2,7 @@
 // (shaders/trace.hlsli and shaders/gather.hlsli compiled as C++ in core/kernel.cpp) and writes reference.f32 beside
 // history.f32, with each pixel's samples squared and summed in reference-squares.f32, for check_trace.py to compare.
 //
-//   trace_reference <trace folder> [scene folder] [--leaf-cards <ps.dxbc>] [--drop-class <class>] [--drop-near <meters>] [--gather] [--method <hybrid|physical>] [--every <n>] [--samples <n>] [--region <x,y,width,height>]
+//   trace_reference <trace folder> [scene folder] [--leaf-cards <ps.dxbc>] [--drop-class <class,...>] [--drop-near <meters>] [--gather] [--method <hybrid|physical>] [--every <n>] [--samples <n>] [--region <x,y,width,height>]
 //
 // A save that gathered is traced as the add-on traced it: the trace kernel for the sun alone, and the gather kernel for
 // the occlusion and the gathered light, with the gather's constants it saved and the light of the scene folder's
@@ -103,7 +103,7 @@ int main(int argc, char **argv)
             chosen = static_cast<GatherMethod>(m);
     if (args.empty() || args[0].rfind("--", 0) == 0 || (!drop_near.empty() && !(radius > 0)) || every == 0 || (!samples_text.empty() && samples == 0) || !region_read || (!method.empty() && !chosen))
     {
-        std::fprintf(stderr, "usage: trace_reference <trace folder> [scene folder] [--leaf-cards <ps.dxbc>] [--drop-class <class>] [--drop-near <meters>] [--gather] [--method <hybrid|physical>] [--every <n>] [--samples <n>] [--region <x,y,width,height>]\n");
+        std::fprintf(stderr, "usage: trace_reference <trace folder> [scene folder] [--leaf-cards <ps.dxbc>] [--drop-class <class,...>] [--drop-near <meters>] [--gather] [--method <hybrid|physical>] [--every <n>] [--samples <n>] [--region <x,y,width,height>]\n");
         return 2;
     }
     const fs::path folder = args[0];
@@ -140,19 +140,25 @@ int main(int argc, char **argv)
 
     // A class left out of the scene, to measure what its triangles cost the traversal: casters bits skip a class at its
     // leaves but still walk its nodes, while a scene without it does not.
-    if (!drop.empty())
+    // Classes left out of the scene, a comma-separated list: to measure what a class's triangles cost the traversal (casters
+    // bits skip a class at its leaves but still walk its nodes, while a scene without it does not), or to trace the scene
+    // tests/export_mitsuba.cpp exports.
+    for (size_t from = 0; !drop.empty() && from <= drop.size();)
     {
-        const auto named = std::find(kTraceClassNames.begin(), kTraceClassNames.end(), drop);
+        const size_t comma = std::min(drop.find(',', from), drop.size());
+        const std::string name = drop.substr(from, comma - from);
+        from = comma + 1;
+        const auto named = std::find(kTraceClassNames.begin(), kTraceClassNames.end(), name);
         if (named == kTraceClassNames.end())
         {
-            std::printf("FAIL --drop-class %s names no class\n", drop.c_str());
+            std::printf("FAIL --drop-class %s names no class\n", name.c_str());
             return 1;
         }
         const TraceClass dropped = static_cast<TraceClass>(named - kTraceClassNames.begin());
         const size_t before = scene->triangles.size();
         scene->triangles.erase(std::remove_if(scene->triangles.begin(), scene->triangles.end(),
             [dropped](const TraceTriangle &t) { return info_class(t.info) == dropped; }), scene->triangles.end());
-        std::printf("INFO --drop-class %s: %zu of %zu triangles left out\n", drop.c_str(), before - scene->triangles.size(), before);
+        std::printf("INFO --drop-class %s: %zu of %zu triangles left out\n", name.c_str(), before - scene->triangles.size(), before);
     }
     if (radius > 0)
     {
