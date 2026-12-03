@@ -217,12 +217,12 @@ GatherData gather_ray_of(GatherData r, float3 o, float3 d, float3 eye, uint seed
             // Leaves and grass reflect what the game shows of them: brightened toward 0.9 as the rest, a purple canopy cast
             // saturated magenta over the ground beside it (2026-11-26), where real leaves reflect a tenth of the light.
             float gain = max(min(card ? 1.0f : surface, 0.9f / max(max(albedo.x, max(albedo.y, albedo.z)), 1.0e-3f)), 1.0f);
-            // The path carries the gain on from its first hit only: carried through every bounce it compounded as gain to
-            // the power of the bounces, and in a crease, where rays meet the other side within centimeters, ten bounces at 4
-            // times a stone's 0.17 turned its faint warm tint into saturated magenta (2026-11-30, the corner of
-            // scene-20261130-210018). Later hits still send their light at their gain.
-            float3 carries = bounce == 0u ? albedo * gain : albedo;
-            albedo = albedo * gain;
+            // Later hits brighten by the gain too, but in gray: their own albedo plus (gain - 1) times its luminance. Light
+            // that takes two or three bounces into a porch keeps its strength and warmth; carried at the first hit only, the
+            // porch of path 15's castle lost a third of its light and turned blue (2026-12-03). Carried in full color, the
+            // gain left a tint undimmed through every bounce, and ten in a crease turned a stone's faint warm tint into
+            // saturated magenta (2026-11-30, the corner of scene-20261130-210018); in gray a tint compounds as the albedo's own.
+            albedo = bounce == 0u ? albedo * gain : albedo + (gain - 1.0f) * luminance_of(albedo);
             if (bounce == 0u)
             {
                 from = 1.0f;
@@ -255,7 +255,7 @@ GatherData gather_ray_of(GatherData r, float3 o, float3 d, float3 eye, uint seed
                     seen = seen * (total > 0.0f ? max(1.0f - ambient / total, 0.0f) : 0.0f);
                 }
                 light = light + through * seen;
-                through = through * carries;
+                through = through * albedo;
                 if (bounce == 0u)
                     r.source = kFaceSource;
             }
@@ -282,7 +282,7 @@ GatherData gather_ray_of(GatherData r, float3 o, float3 d, float3 eye, uint seed
                     here = here + seen * (total > 0.0f ? max(1.0f - lit / total, 0.0f) : 0.0f);
                 }
                 light = light + through * here;
-                through = through * carries;
+                through = through * albedo;
                 // Vegetation and foliage take the sun on either side at the middle of the game's wrapped cosine, from the side
                 // that faces it.
                 float cosine = card ? 0.5f : dot(hn, XYZ(gather_shade));
@@ -313,8 +313,7 @@ GatherData gather_ray_of(GatherData r, float3 o, float3 d, float3 eye, uint seed
                         toward = v * (1.0f / t_max);
                         t_max = max(t_max - 0.05f, 0.0f);
                     }
-                    // A later hit sends the sun's light at its gain, which the path carried on no longer holds.
-                    direct = through * direct * ((bounce == 0u ? 1.0f : gain) * total / max(share, 1.0e-20f));
+                    direct = through * direct * (total / max(share, 1.0e-20f));
                     // A card's next bounce leaves from the side the sun ray does.
                     if (card && dot(hn, toward) < 0.0f)
                     {
