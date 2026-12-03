@@ -753,11 +753,12 @@ namespace enhancements
         return out;
     }
 
-    DofAtBloom dof_at_bloom(DofPlace place, AccumulateMode accumulate)
+    DofAtBloom dof_at_bloom(DofPlace place, AccumulateMode accumulate, bool shutter_presents)
     {
         if (place == DofPlace::scene)
             return DofAtBloom::blur;
-        return accumulate == AccumulateMode::add ? DofAtBloom::focus : DofAtBloom::defer;
+        const bool hidden = accumulate == AccumulateMode::add || (accumulate == AccumulateMode::shutter && !shutter_presents);
+        return hidden ? DofAtBloom::focus : DofAtBloom::defer;
     }
 
     DofEffectsPoint dof_effects_point(const std::vector<bool> &reads_depth)

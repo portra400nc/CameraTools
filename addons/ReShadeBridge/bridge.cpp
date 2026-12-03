@@ -27,6 +27,8 @@ namespace
         bridge::VideoSettings settings;
         std::string log;
         uint64_t frames;
+        uint64_t (*presents)(void);
+        uint64_t skip;
     };
 
     struct VideoCard
@@ -55,9 +57,14 @@ namespace
 
     // The capture that is recording or finishing. Only the render thread touches it. Each frame is copied to one of two
     // staging textures and read back a frame later, when the GPU has long finished the copy, so the game does not wait
-    // for it. Copies counts the frames copied, and captured the frames read back and handed to the writer.
+    // for it. Copies counts the frames copied, and captured the frames read back and handed to the writer. With presents,
+    // only a frame at which its count rose is kept, after skip of them, and keep says whether this one is.
     struct Recording
     {
+        effect_runtime *runtime = nullptr;
+        uint64_t (*presents)(void) = nullptr;
+        uint64_t presents_seen = 0, skip = 0;
+        bool keep = false, effects_before = true;
         std::unique_ptr<bridge::FramePipe> pipe;
         std::thread writer;
         reshade::api::device *device = nullptr;
@@ -221,6 +228,12 @@ namespace
         if (recording.writer.joinable())
             recording.writer.join();
         recording.pipe = std::make_unique<bridge::FramePipe>(3);
+        recording.runtime = runtime;
+        recording.presents = request.presents;
+        recording.presents_seen = request.presents != nullptr ? request.presents() : 0;
+        recording.skip = request.skip;
+        recording.keep = false;
+        recording.effects_before = runtime->get_effects_state();
         recording.device = device;
         recording.staging[0] = staging[0];
         recording.staging[1] = staging[1];
@@ -232,7 +245,8 @@ namespace
         recording.capturing = true;
         recording.writer = std::thread(write_frames, recording.pipe.get(), write, process.hProcess);
         reshade::log::message(reshade::log::level::info, ("CameraTools ReShade Bridge video: recording " + std::to_string(request.frames) + " frames of "
-            + std::to_string(width) + "x" + std::to_string(height) + " " + pixel_format + " to " + request.settings.output).c_str());
+            + std::to_string(width) + "x" + std::to_string(height) + " " + pixel_format + " to " + request.settings.output
+            + (request.presents != nullptr ? ", keeping the frames the shutter presents after the first " + std::to_string(request.skip) : std::string())).c_str());
         std::lock_guard lock(state.mutex);
         state.video.state = BRIDGE_VIDEO_RECORDING;
         state.video.width = width;
@@ -271,6 +285,8 @@ namespace
         if (!recording.capturing)
             return;
         recording.capturing = false;
+        if (recording.presents != nullptr)
+            recording.runtime->set_effects_state(recording.effects_before);
         if (drain && recording.copies > recording.captured)
             read_back(recording.staging[(recording.copies - 1) % 2]);
         for (reshade::api::resource &texture : recording.staging)
@@ -286,7 +302,7 @@ namespace
 
     void capture_frame(effect_runtime *runtime)
     {
-        if (!recording.capturing)
+        if (!recording.capturing || (recording.presents != nullptr && !std::exchange(recording.keep, false)))
             return;
         if (runtime->get_device() != recording.device)
         {
@@ -457,6 +473,22 @@ namespace
         if (claim_screenshot(runtime))
             runtime->save_screenshot(nullptr);
         capture_frame(runtime);
+    }
+
+    // Before ReShade draws its effects for the frame: with presents, whether the frame is kept, and the effects only on a
+    // frame that presented. The count rose at the frame's bloom step, earlier on the render thread.
+    void on_swapchain_present(reshade::api::command_queue *, reshade::api::swapchain *, const reshade::api::rect *, const reshade::api::rect *,
+        uint32_t, const reshade::api::rect *)
+    {
+        if (!recording.capturing || recording.presents == nullptr)
+            return;
+        const uint64_t count = recording.presents();
+        const bool presented = count != recording.presents_seen;
+        recording.presents_seen = count;
+        recording.keep = presented && recording.skip == 0;
+        if (presented && recording.skip > 0)
+            recording.skip--;
+        recording.runtime->set_effects_state(presented && recording.effects_before);
     }
 
     void on_present(effect_runtime *runtime)
@@ -638,7 +670,8 @@ extern "C" void BridgeSetOverride(const char *forced_effects, uint32_t solo)
     state.tables.override_request = std::move(wanted);
 }
 
-extern "C" uint32_t BridgeStartVideo(const char *ffmpeg, const char *output, const char *log, uint32_t fps, uint32_t crf, uint64_t frames)
+extern "C" uint32_t BridgeStartVideo(const char *ffmpeg, const char *output, const char *log, uint32_t fps, uint32_t crf, uint64_t frames,
+    uint64_t (*presents)(void), uint64_t skip)
 {
     if (ffmpeg == nullptr || output == nullptr || log == nullptr || fps == 0 || frames == 0)
         return 0;
@@ -650,7 +683,7 @@ extern "C" uint32_t BridgeStartVideo(const char *ffmpeg, const char *output, con
     state.video.state = BRIDGE_VIDEO_STARTING;
     state.video_error.clear();
     state.video_stop = false;
-    state.video_request = VideoRequest { { ffmpeg, output, fps, std::min<uint32_t>(crf, 51) }, log, frames };
+    state.video_request = VideoRequest { { ffmpeg, output, fps, std::min<uint32_t>(crf, 51) }, log, frames, presents, skip };
     return 1;
 }
 
@@ -703,6 +736,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID)
         reshade::register_event<reshade::addon_event::destroy_effect_runtime>(on_destroy_effect_runtime);
         reshade::register_event<reshade::addon_event::reshade_finish_effects>(on_finish_effects);
         reshade::register_event<reshade::addon_event::reshade_present>(on_present);
+        reshade::register_event<reshade::addon_event::present>(on_swapchain_present);
         reshade::register_event<reshade::addon_event::reshade_screenshot>(on_screenshot);
         reshade::log::message(reshade::log::level::info, "CameraTools ReShade Bridge registered, bridge version " BRIDGE_STRINGIFY(BRIDGE_VERSION) ".");
         break;

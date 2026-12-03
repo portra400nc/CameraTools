@@ -228,6 +228,17 @@ namespace CameraTools
             new ChoiceRow("Frame rate", VideoModel.RateLabels, () => Video.Rate, Video.SetRate, null),
             new TextRow("Resolution", () => Video.Size.Display, Video.SetSize, "0123456789x", 11),
             new ChoiceRow("Quality", VideoModel.QualityLabels, () => Video.Quality, Video.SetQuality, null),
+            new ChoiceRow("Shutter speed", VideoModel.ShutterLabels(60), () => Video.Shutter, Video.SetShutter, null, () => Video.ShutterAvailable)
+            {
+                LiveOptions = () => Video.ShutterLabels,
+                Detail = () => Video.ShutterNote,
+                DetailWarns = () => Video.ShutterWarns,
+            },
+            new ChoiceRow("Smoothness", VideoModel.SmoothnessLabels, () => Video.Smoothness, Video.SetSmoothness, null)
+            {
+                Shown = () => Video.ShutterAvailable && Video.Shutter > 0,
+                Sub = true,
+            },
             new ActionRow("Render video", Video.Render, "Render", () => CameraPaths.CanPlay && !Screenshot.Filming)
             {
                 Detail = () => Video.Estimate,

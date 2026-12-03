@@ -554,11 +554,13 @@ int main(int argc, char **argv)
 
     // The display place.
     check("at the bloom step the scene place blurs, and the display place runs the autofocus, keeping the depth for the display "
-          "unless the accumulator adds",
-        dof_at_bloom(DofPlace::scene, AccumulateMode::add) == DofAtBloom::blur && dof_at_bloom(DofPlace::scene, AccumulateMode::off) == DofAtBloom::blur
-            && dof_at_bloom(DofPlace::display, AccumulateMode::off) == DofAtBloom::defer
-            && dof_at_bloom(DofPlace::display, AccumulateMode::present) == DofAtBloom::defer
-            && dof_at_bloom(DofPlace::display, AccumulateMode::add) == DofAtBloom::focus);
+          "unless the accumulator adds or the shutter adds a frame it does not present",
+        dof_at_bloom(DofPlace::scene, AccumulateMode::add, false) == DofAtBloom::blur && dof_at_bloom(DofPlace::scene, AccumulateMode::off, false) == DofAtBloom::blur
+            && dof_at_bloom(DofPlace::display, AccumulateMode::off, false) == DofAtBloom::defer
+            && dof_at_bloom(DofPlace::display, AccumulateMode::present, false) == DofAtBloom::defer
+            && dof_at_bloom(DofPlace::display, AccumulateMode::add, false) == DofAtBloom::focus
+            && dof_at_bloom(DofPlace::display, AccumulateMode::shutter, false) == DofAtBloom::focus
+            && dof_at_bloom(DofPlace::display, AccumulateMode::shutter, true) == DofAtBloom::defer);
     const DofEffectsPoint after_rtgi = dof_effects_point({ false, true, false, true, false });
     check("among five techniques where the second and fourth read the depth buffer, it runs after the fourth, or after the fifth when "
           "the fourth was skipped, and not after the first three",

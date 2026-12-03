@@ -59,10 +59,15 @@ namespace CameraTools
             : Busy(Before, Resized, Started);
 
         // A video, after Settling: the path plays a step of game time a frame and the bridge hands each frame to ffmpeg.
-        // Since is when it began and Advanced when the bridge last captured more than Captured frames, both in real time,
-        // since the game's clocks step by the frame meanwhile.
-        public sealed record Filming(ShotBefore Before, bool Resized, float Started, float Since, ulong Captured, float Advanced)
-            : Busy(Before, Resized, Started);
+        // Since is when it began and Advanced when the render last moved on from Progress, both in real time, since the
+        // game's clocks step by the frame meanwhile. Run is the shutter's, null without one.
+        public sealed record Filming(ShotBefore Before, bool Resized, float Started, float Since, ulong Captured, float Advanced,
+            ulong Progress = 0, ShutterRun Run = null) : Busy(Before, Resized, Started);
+
+        // A shutter video's frames as the game draws them. J is the plan's index of this frame, -1 until the Enhancements
+        // add-on runs the shutter, and Game the game seconds from video frame 0's start at it. Presents is the add-on's count
+        // of the shutter's presents when the video began.
+        public sealed record ShutterRun(ShutterPlan Plan, uint Generation, long J, double Game, ulong Presents);
 
         // The capture ended, finished or Stopped early, and ffmpeg writes the end of the file. Since is when this wait began,
         // and Took how long the frames took, both in real seconds.

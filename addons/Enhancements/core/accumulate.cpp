@@ -55,6 +55,22 @@ namespace enhancements
         case AccumulateMode::present:
             tick.present = !stale && state.samples > 0;
             break;
+        case AccumulateMode::shutter:
+            if (stale)
+                tick.next = { settings.generation, render, 0, std::nullopt, 0 };
+            tick.add = lens.mark && camera_fresh && tick.next.last_index != lens.index;
+            if (!tick.add)
+                break;
+            tick.clear = tick.next.samples == 0;
+            tick.next.samples++;
+            tick.next.last_index = lens.index;
+            if (lens.present)
+            {
+                tick.present = true;
+                tick.next.samples = 0;
+                tick.next.presented++;
+            }
+            break;
         case AccumulateMode::off:
         case AccumulateMode::count:
             break;

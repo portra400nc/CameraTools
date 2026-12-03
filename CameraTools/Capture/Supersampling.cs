@@ -120,10 +120,18 @@ namespace CameraTools
             sample = new LensSample(0f, 0f, (uint)index, mark);
         }
 
+        // A shutter video's drawn frame index, which the accumulator adds once, and presents on when present is set. The
+        // camera stays at the pixels' centres.
+        public static void MarkFrame(long index, bool present)
+        {
+            Centre();
+            sample = new LensSample(0f, 0f, (uint)index, true, present);
+        }
+
         // A lens-sampled screenshot's accumulator also cuts each pixel's aperture points by the cat's eye and swirl, and
         // reads red and blue along the point. The add-on's points lie in its unit disc, so the shifts are per unit of it.
-        public static void Accumulate(EnhancementsAccumulateMode mode, uint generation, float gain = 1f)
-            => Enhancements.SetAccumulate(new EnhancementsAccumulate { Mode = mode, Generation = generation, Gain = gain, CatEye = Lens?.CatEye ?? 0f,
+        public static void Accumulate(EnhancementsAccumulateMode mode, uint generation, float gain = 1f, float window = 1f)
+            => Enhancements.SetAccumulate(new EnhancementsAccumulate { Mode = mode, Generation = generation, Gain = gain, Window = window, CatEye = Lens?.CatEye ?? 0f,
                 CatEyeFalloff = 0.1f, Swirl = Lens?.Swirl ?? 0f, ChromaticRed = (Lens?.Chromatic.Red ?? 0f) * (Lens?.Reach ?? 1f),
                 ChromaticBlue = (Lens?.Chromatic.Blue ?? 0f) * (Lens?.Reach ?? 1f),
                 Lift = Lens?.Lift ?? 0f, LiftThreshold = Lens?.LiftThreshold ?? 2f, LiftCocPerDiopter = Lens?.CocPerDiopter ?? 0f,
