@@ -22,6 +22,8 @@ namespace CameraTools
         private static int? filmHeld;
         // The add-on's accumulator runs the shutter, from the start of the frames to their end.
         private static bool shutterHeld;
+        // The time of day as it was before the video, which moves on the video's clock from the start of the frames to their end.
+        private static TimeOfDay.Held? clockHeld;
         private static string cardShown;
 
         private static string What(ShotBefore before) => before.Video != null ? "Video" : "Screenshot";
@@ -44,9 +46,10 @@ namespace CameraTools
                 return;
             }
             filmHeld ??= Time.captureFramerate;
+            clockHeld ??= TimeOfDay.Follow();
             float real = Time.realtimeSinceStartup;
             string start = $"Screenshot: filming {video.Frames} frames at {video.Fps} fps {Time.unscaledTime - settling.Started:0.0} s after the button, "
-                + $"game speed {Time.timeScale:0.##}";
+                + $"game speed {Time.timeScale:0.##}, time of day {TimeOfDay.Clock(TimeOfDay.Hour)} at {TimeOfDay.Speed:0.##}× the game's day";
             if (video.Plan is ShutterPlan plan)
             {
                 var status = Enhancements.Status;
@@ -165,6 +168,7 @@ namespace CameraTools
         private static void EndFrames(ShotState.Filming filming, string why)
         {
             var video = filming.Before.Video;
+            string clock = TimeOfDay.Clock(TimeOfDay.Hour);
             EndFilming(stopBridge: why != null);
             var status = ReShade.VideoStatus;
             float real = Time.realtimeSinceStartup;
@@ -172,7 +176,7 @@ namespace CameraTools
                 ? $"; the shutter presented {Enhancements.Status.ShutterPresents - run.Presents} of the {Math.Max(0, run.J) / run.Plan.Samples} frames marked to"
                 : "";
             Melon<CameraTools>.Logger.Msg($"Screenshot: {(why != null ? $"stopped ({why})" : "captured")} {status.Captured} of {video.Frames} frames in {real - filming.Since:0.0} s, "
-                + $"{status.Captured / Math.Max(real - filming.Since, 1e-3f):0.0} a second; {status.Written} with ffmpeg{shutter}.");
+                + $"{status.Captured / Math.Max(real - filming.Since, 1e-3f):0.0} a second; {status.Written} with ffmpeg{shutter}; time of day {clock}.");
             State = new ShotState.Closing(filming.Before, filming.Resized, filming.Started, real, real - filming.Since, why != null);
         }
 
@@ -218,6 +222,9 @@ namespace CameraTools
                 Supersampling.Accumulate(EnhancementsAccumulateMode.Off, 0);
             }
             shutterHeld = false;
+            if (clockHeld is { } clock)
+                TimeOfDay.Release(clock);
+            clockHeld = null;
             RealClock.EndVideo();
             if (PathPlayback.State is PlaybackState.Playing { Filmed: true })
                 PathPlayback.Stop(null);
