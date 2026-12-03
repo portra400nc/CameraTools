@@ -224,6 +224,14 @@ namespace CameraTools
             Shake("Rotation frequency", options => options.RotateShakeFrequency, (options, value) => options.RotateShakeFrequency = value),
             Shake("Movement strength", options => options.MoveShakeStrength, (options, value) => options.MoveShakeStrength = value),
             Shake("Rotation strength", options => options.RotateShakeStrength, (options, value) => options.RotateShakeStrength = value),
+            new Section("Video"),
+            new ChoiceRow("Frame rate", VideoModel.RateLabels, () => Video.Rate, Video.SetRate, null),
+            new TextRow("Resolution", () => Video.Size.Display, Video.SetSize, "0123456789x", 11),
+            new ChoiceRow("Quality", VideoModel.QualityLabels, () => Video.Quality, Video.SetQuality, null),
+            new ActionRow("Render video", Video.Render, "Render", () => CameraPaths.CanPlay && !Screenshot.Filming)
+            {
+                Detail = () => Video.Estimate,
+            },
         });
 
         private static readonly string[] WorldNames = { "Running", "Frozen" };

@@ -11,6 +11,13 @@ namespace CameraTools
     internal readonly record struct BridgeStatus(uint Runtime, uint EffectsEnabled, uint EffectsReady, uint Width, uint Height,
         ulong Presents, ulong Screenshots);
 
+    // BridgeVideoState in ReShadeBridge/bridge.h.
+    internal enum BridgeVideoState : uint { Idle, Starting, Recording, Finishing, Finished, Failed }
+
+    // BridgeVideoStatus in ReShadeBridge/bridge.h, field for field.
+    [StructLayout(LayoutKind.Sequential)]
+    internal readonly record struct BridgeVideoStatus(BridgeVideoState State, uint ExitCode, uint Width, uint Height, ulong Captured, ulong Written);
+
     // A uniform or a technique as the bridge names it: its effect file and its name in it, as UTF-8 with a terminator.
     // The bytes are encoded once, so a call passes them without allocating.
     internal sealed class EffectName
@@ -31,7 +38,7 @@ namespace CameraTools
     internal static class ReShade
     {
         private const string ModuleName = "CameraToolsReShadeBridge.addon64";
-        private const uint Version = 4;
+        private const uint Version = 5;
         private const float LookInterval = 1f;
         // Longer than Windows' MAX_PATH in UTF-8.
         private const int PathBytes = 1024;
@@ -78,9 +85,25 @@ namespace CameraTools
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate void SavePresetCall();
 
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate uint StartVideoCall([In] byte[] ffmpeg, [In] byte[] output, [In] byte[] log, uint fps, uint crf, ulong frames);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate void StopVideoCall();
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate void GetVideoStatusCall(out BridgeVideoStatus status);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate uint GetVideoErrorCall([Out] byte[] message, uint size);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate void SetVideoCardCall([In] byte[] title, [In] byte[] left, [In] byte[] right, float progress, [In] byte[] hint);
+
         private sealed record Bridge(IntPtr Module, GetStatusCall GetStatus, SetEffectsCall SetEffects, SaveScreenshotCall SaveScreenshot,
             GetLastScreenshotCall GetLastScreenshot, SetFloatCall SetFloat, SetIntCall SetInt, SetTechniqueCall SetTechnique,
-            GetFloatCall GetFloat, GetIntCall GetInt, GetTechniqueCall GetTechnique, GetDefinitionCall GetDefinition, SetOverrideCall SetOverride, SavePresetCall SavePreset);
+            GetFloatCall GetFloat, GetIntCall GetInt, GetTechniqueCall GetTechnique, GetDefinitionCall GetDefinition, SetOverrideCall SetOverride, SavePresetCall SavePreset,
+            StartVideoCall StartVideo, StopVideoCall StopVideo, GetVideoStatusCall GetVideoStatus, GetVideoErrorCall GetVideoError, SetVideoCardCall SetVideoCard);
 
         private static readonly byte[] pathBuffer = new byte[PathBytes];
         // The values of one call. The marshaller pins an array of floats or ints, so a call copies and allocates nothing.
@@ -127,6 +150,77 @@ namespace CameraTools
         }
 
         public static void SetEffects(bool enabled) => bridge?.SetEffects(enabled ? 1u : 0u);
+
+        // Starts ffmpeg writing output from the frames after ReShade's effects, from the next present on, frames of them.
+        // False while another video is busy.
+        public static bool StartVideo(string ffmpeg, string output, string log, int fps, int crf, int frames)
+            => bridge != null && bridge.StartVideo(Utf8(ffmpeg), Utf8(output), Utf8(log), (uint)fps, (uint)crf, (ulong)frames) != 0;
+
+        public static void StopVideo() => bridge?.StopVideo();
+
+        public static BridgeVideoStatus VideoStatus
+        {
+            get
+            {
+                if (bridge == null)
+                    return default;
+                bridge.GetVideoStatus(out var status);
+                return status;
+            }
+        }
+
+        public static string VideoError
+        {
+            get
+            {
+                if (bridge == null)
+                    return "";
+                uint length = bridge.GetVideoError(pathBuffer, PathBytes);
+                return Encoding.UTF8.GetString(pathBuffer, 0, (int)Math.Min(length, PathBytes));
+            }
+        }
+
+        // The folder ReShade saves screenshots in: the last screenshot's, or else SavePath in ReShade.ini beside the loaded
+        // ReShade64.dll, from that folder. Null when neither is known.
+        public static string ScreenshotFolder
+        {
+            get
+            {
+                string last = LastScreenshot;
+                if (last.Length > 0)
+                    return Path.GetFullPath(Path.GetDirectoryName(last));
+                var module = GetModuleHandleW("ReShade64.dll");
+                if (module == IntPtr.Zero)
+                    return null;
+                var name = new StringBuilder(1024);
+                if (GetModuleFileNameW(module, name, name.Capacity) == 0)
+                    return null;
+                string folder = Path.GetDirectoryName(name.ToString());
+                string ini = Path.Combine(folder, "ReShade.ini");
+                string save = File.Exists(ini) ? IniValue(File.ReadAllLines(ini), "SCREENSHOT", "SavePath") : null;
+                return Path.GetFullPath(Path.Combine(folder, string.IsNullOrWhiteSpace(save) ? "." : save.Trim()));
+            }
+        }
+
+        private static string IniValue(string[] lines, string section, string key)
+        {
+            bool inside = false;
+            foreach (string raw in lines)
+            {
+                string line = raw.Trim();
+                if (line.StartsWith('['))
+                    inside = line == $"[{section}]";
+                else if (inside && line.StartsWith(key + "=", StringComparison.OrdinalIgnoreCase))
+                    return line[(key.Length + 1)..];
+            }
+            return null;
+        }
+
+        // The card ReShade's overlay draws over the video's frames after they are captured; a null title hides it.
+        public static void SetVideoCard(string title, string left = "", string right = "", float progress = 0f, string hint = "")
+            => bridge?.SetVideoCard(Utf8(title ?? ""), Utf8(left), Utf8(right), progress, Utf8(hint));
+
+        private static byte[] Utf8(string text) => Encoding.UTF8.GetBytes(text + '\0');
 
         public static void SaveScreenshot() => bridge?.SaveScreenshot();
 
@@ -274,14 +368,19 @@ namespace CameraTools
                 || !TryExport<GetTechniqueCall>(module, "BridgeGetTechnique", out var getTechnique)
                 || !TryExport<GetDefinitionCall>(module, "BridgeGetDefinition", out var getDefinition)
                 || !TryExport<SetOverrideCall>(module, "BridgeSetOverride", out var setOverride)
-                || !TryExport<SavePresetCall>(module, "BridgeSavePreset", out var savePreset))
+                || !TryExport<SavePresetCall>(module, "BridgeSavePreset", out var savePreset)
+                || !TryExport<StartVideoCall>(module, "BridgeStartVideo", out var startVideo)
+                || !TryExport<StopVideoCall>(module, "BridgeStopVideo", out var stopVideo)
+                || !TryExport<GetVideoStatusCall>(module, "BridgeGetVideoStatus", out var getVideoStatus)
+                || !TryExport<GetVideoErrorCall>(module, "BridgeGetVideoError", out var getVideoError)
+                || !TryExport<SetVideoCardCall>(module, "BridgeSetVideoCard", out var setVideoCard))
             {
                 log.Warning($"ReShade: {ModuleName} version {found} is missing an export.");
                 return;
             }
             rejected = IntPtr.Zero;
             bridge = new Bridge(module, getStatus, setEffects, saveScreenshot, getLastScreenshot, setFloat, setInt, setTechnique,
-                getFloat, getInt, getTechnique, getDefinition, setOverride, savePreset);
+                getFloat, getInt, getTechnique, getDefinition, setOverride, savePreset, startVideo, stopVideo, getVideoStatus, getVideoError, setVideoCard);
             Connections++;
             log.Msg($"ReShade: connected to {ModuleName} version {found}; {Status}.");
         }
@@ -294,5 +393,8 @@ namespace CameraTools
 
         [DllImport("kernel32", CharSet = CharSet.Unicode, ExactSpelling = true)]
         private static extern IntPtr GetModuleHandleW(string name);
+
+        [DllImport("kernel32", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern uint GetModuleFileNameW(IntPtr module, StringBuilder name, int size);
     }
 }

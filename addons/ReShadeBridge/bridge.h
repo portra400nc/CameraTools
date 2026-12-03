@@ -8,7 +8,7 @@
 
 #include <stdint.h>
 
-#define BRIDGE_VERSION 4
+#define BRIDGE_VERSION 5
 
 #ifdef __cplusplus
 extern "C" {
@@ -32,6 +32,36 @@ typedef struct BridgeStatus
     // Screenshots ReShade has saved since the add-on loaded.
     uint64_t screenshots;
 } BridgeStatus;
+
+// Where a video capture is. Each one goes from starting to recording to finishing and ends finished or failed, which
+// it stays in until the next start.
+typedef enum BridgeVideoState
+{
+    BRIDGE_VIDEO_IDLE = 0,
+    // Asked for: ffmpeg starts on the next present.
+    BRIDGE_VIDEO_STARTING = 1,
+    // Every frame after ReShade's effects goes to ffmpeg.
+    BRIDGE_VIDEO_RECORDING = 2,
+    // Every frame was captured, or the capture was stopped: ffmpeg encodes the last ones and writes the file's index.
+    BRIDGE_VIDEO_FINISHING = 3,
+    // ffmpeg exited with 0 and the file is complete.
+    BRIDGE_VIDEO_FINISHED = 4,
+    // BridgeGetVideoError says why. Any frames ffmpeg had may be in a file it could not finish.
+    BRIDGE_VIDEO_FAILED = 5,
+} BridgeVideoState;
+
+typedef struct BridgeVideoStatus
+{
+    uint32_t state;
+    // ffmpeg's exit code once it exited, else 0.
+    uint32_t exit_code;
+    // The size of the frames, once recording.
+    uint32_t width;
+    uint32_t height;
+    // Frames read back from the GPU, and frames ffmpeg took.
+    uint64_t captured;
+    uint64_t written;
+} BridgeVideoStatus;
 
 __declspec(dllexport) uint32_t BridgeVersion(void);
 
@@ -85,6 +115,27 @@ __declspec(dllexport) void BridgeSetOverride(const char *forced_effects, uint32_
 // file can land about a second later. Values set through the bridge are otherwise lost when effects reload, which
 // a resize causes.
 __declspec(dllexport) void BridgeSavePreset(void);
+
+// Starts ffmpeg, which writes an H.264 MP4 at output, and from the next present on hands it every frame after ReShade's
+// effects and before ReShade's overlay, frames of them in all. Only D3D10 and D3D11 back buffers in an 8-bit RGBA or
+// 10-bit RGB format. Strings are UTF-8 paths; ffmpeg's messages go to log. The render thread waits while ffmpeg is
+// behind, so no frame is dropped and the game runs as fast as ffmpeg encodes. Returns 0, and starts nothing, while
+// another capture is starting, recording or finishing. crf is x264's constant rate factor, 0 to 51.
+__declspec(dllexport) uint32_t BridgeStartVideo(const char *ffmpeg, const char *output, const char *log, uint32_t fps, uint32_t crf,
+    uint64_t frames);
+
+// Stops capturing before the last frame: ffmpeg finishes the file with the frames it has.
+__declspec(dllexport) void BridgeStopVideo(void);
+
+__declspec(dllexport) void BridgeGetVideoStatus(BridgeVideoStatus *status);
+
+// Copies why the last capture failed, as BridgeGetLastScreenshot copies its path.
+__declspec(dllexport) uint32_t BridgeGetVideoError(char *message, uint32_t size);
+
+// A small card that ReShade's overlay draws at the bottom right after each frame is captured, so it is never in the
+// video: a red dot and the title, left and right on the line under it, a bar filled to progress (0 to 1), and the hint
+// at the bottom after a B button and an Esc key. An empty title hides it. UTF-8.
+__declspec(dllexport) void BridgeSetVideoCard(const char *title, const char *left, const char *right, float progress, const char *hint);
 
 #ifdef __cplusplus
 }

@@ -24,7 +24,7 @@ namespace CameraTools
                 return;
             var sky = EnviroSky.Instance;
             bool raining = Weather.Raining ?? (sky && sky.isWet);
-            wetness = Mathf.MoveTowards(wetness, raining ? 1 : 0, Time.unscaledDeltaTime / WetnessSeconds);
+            wetness = Mathf.MoveTowards(wetness, raining ? 1 : 0, RealClock.Delta / WetnessSeconds);
             // The sun light shines along its forward axis, so the sun lies the other way.
             var sun = sky ? sky.MainLight : null;
             Vector3 towardSun = sun ? -sun.transform.forward : Vector3.zero;

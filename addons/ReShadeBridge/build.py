@@ -22,6 +22,9 @@ RESHADE_HEADERS = [
     "reshade.hpp", "reshade_api.hpp", "reshade_api_device.hpp", "reshade_api_format.hpp", "reshade_api_pipeline.hpp",
     "reshade_api_resource.hpp", "reshade_events.hpp", "reshade_overlay.hpp",
 ]
+# The Dear ImGui that ReShade 6.8.0 is built with, whose function table its overlay hands to add-ons: version 1.92.5.
+IMGUI_COMMIT = "3912b3d9a9c1b3f17431aebafd86d2f40ee6e59c"
+IMGUI_HEADERS = ["imgui.h", "imconfig.h"]
 DEPS = HERE / ".deps"
 # Where Homebrew's llvm and lld formulas put the tools, for a PATH that does not have them.
 HOMEBREW = {"clang-cl": Path("/opt/homebrew/opt/llvm/bin/clang-cl"), "lld-link": Path("/opt/homebrew/bin/lld-link")}
@@ -40,12 +43,13 @@ def main():
     clang_cl = tool("clang-cl", args.clang_cl)
     lld_link = tool("lld-link", args.lld_link)
     reshade = args.reshade_include or download_headers()
+    imgui = reshade.parent / "deps/imgui" if (reshade.parent / "deps/imgui/imgui.h").exists() else download_imgui()
     includes, libpaths = sdk_paths(args.sdk)
 
     args.work.mkdir(parents=True, exist_ok=True)
     obj = args.work / "bridge.obj"
     run(clang_cl, "--target=x86_64-pc-windows-msvc", "/c", "/std:c++17", "/MT", "/O2", "/EHsc", "/W4", "/WX",
-        "/DNOMINMAX", "/DWIN32_LEAN_AND_MEAN", *[f"/imsvc{path}" for path in includes], f"/imsvc{reshade}",
+        "/DNOMINMAX", "/DWIN32_LEAN_AND_MEAN", *[f"/imsvc{path}" for path in includes], f"/imsvc{reshade}", f"/imsvc{imgui}",
         f"/Fo{obj}", "--", HERE / "bridge.cpp")
     args.out.parent.mkdir(parents=True, exist_ok=True)
     run(lld_link, "/dll", "/nologo", "/MANIFEST:NO", "/OPT:REF", "/OPT:ICF", f"/out:{args.out}",
@@ -69,6 +73,22 @@ def download_headers():
         if path.exists():
             continue
         url = f"https://raw.githubusercontent.com/crosire/reshade/{RESHADE_COMMIT}/include/{name}"
+        print(f"Downloading {url}")
+        with urllib.request.urlopen(url) as response:
+            data = response.read()
+        path.with_suffix(".part").write_bytes(data)
+        path.with_suffix(".part").replace(path)
+    return include
+
+
+def download_imgui():
+    include = DEPS / f"imgui-{IMGUI_COMMIT[:12]}"
+    include.mkdir(parents=True, exist_ok=True)
+    for name in IMGUI_HEADERS:
+        path = include / name
+        if path.exists():
+            continue
+        url = f"https://raw.githubusercontent.com/ocornut/imgui/{IMGUI_COMMIT}/{name}"
         print(f"Downloading {url}")
         with urllib.request.urlopen(url) as response:
             data = response.read()

@@ -462,7 +462,7 @@ namespace CameraTools
                 next = (next + 1) % Directions.Length;
             }
             float target = open.Count(o => o) / (float)open.Length;
-            eased = fresh ? target : eased + (target - eased) * Math.Min(1f, Time.unscaledDeltaTime * EaseRate);
+            eased = fresh ? target : eased + (target - eased) * Math.Min(1f, RealClock.Delta * EaseRate);
             fresh = false;
             return eased;
         }

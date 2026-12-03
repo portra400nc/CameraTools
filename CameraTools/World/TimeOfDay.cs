@@ -83,7 +83,7 @@ namespace CameraTools
             if (current == null)
                 return;
             if (Speed > 0f)
-                hour = Wrap(hour + Speed * Time.unscaledDeltaTime / 60f);
+                hour = Wrap(hour + Speed * RealClock.Delta / 60f);
             Apply(current);
         }
 
