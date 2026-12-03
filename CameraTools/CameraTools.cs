@@ -63,6 +63,7 @@ namespace CameraTools
         public override void OnLateUpdate()
         {
             RealClock.Step();
+            SceneClock.Update();
             StartupGate.Update();
             Warmup.Update();
             Gamepad.Poll();
