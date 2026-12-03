@@ -103,6 +103,69 @@ int main()
         check("an empty sum is not presented", ticks == std::vector<std::string> { "clear 0", "- 0" });
     }
     {
+        constexpr AccumulateMode kShutter = AccumulateMode::shutter;
+        const LensSample presents { 0, 0, 2, true, true };
+        const LensSample next_presents { 0, 0, 5, true, true };
+        const std::vector<std::string> ticks = run({
+            { kShutter, 4, held(0), true, kSmall },
+            { kShutter, 4, marked(0), true, kSmall },
+            { kShutter, 4, marked(1), true, kSmall },
+            { kShutter, 4, marked(1), true, kSmall },
+            { kShutter, 4, presents, true, kSmall },
+            { kShutter, 4, marked(3), false, kSmall },
+            { kShutter, 4, marked(4), true, kSmall },
+            { kShutter, 4, next_presents, true, kSmall },
+            { kShutter, 5, marked(6), true, kSmall },
+        });
+        check("the shutter adds a video frame's samples, presents on the one marked to and empties the sum at the next frame's "
+              "first sample; an unmarked or stale-camera frame does nothing; a new generation starts a new sum",
+            ticks == std::vector<std::string> { "- 0", "clear add 1", "add 2", "- 2", "add present 0", "- 0", "clear add 1",
+                "add present 0", "clear add 1" });
+        Accumulator state;
+        AccumulateSettings settings;
+        settings.mode = kShutter;
+        settings.generation = 4;
+        for (const LensSample &lens : { marked(0), presents, marked(3), next_presents })
+            state = accumulate_tick(state, settings, lens, true, kSmall).next;
+        const uint32_t two = state.presented;
+        settings.generation = 5;
+        state = accumulate_tick(state, settings, marked(6), true, kSmall).next;
+        check("the shutter counts the video frames it presented in a generation, and a new one counts from none",
+            two == 2 && state.presented == 0);
+    }
+    {
+        EnhancementsAccumulate raw {};
+        raw.size = sizeof raw;
+        raw.mode = ENHANCEMENTS_ACCUMULATE_SHUTTER;
+        raw.window = 42.5f;
+        const AccumulateSettings wide = parse_accumulate(raw);
+        raw.window = 0;
+        const float zero = parse_accumulate(raw).window;
+        raw.window = 100;
+        const float many = parse_accumulate(raw).window;
+        raw.size = offsetof(EnhancementsAccumulate, window);
+        raw.window = 8;
+        const float old = parse_accumulate(raw).window;
+        check("the shutter's window parses, clamps to 1..64, and a caller from before it averages one frame",
+            wide.mode == AccumulateMode::shutter && wide.window == 42.5f && zero == 1 && many == 64 && old == 1);
+    }
+    {
+        EnhancementsCamera raw {};
+        raw.lens_sample[2] = 7;
+        raw.lens_sample[3] = 2;
+        raw.sun_direction[3] = 1.0f / 960;
+        const Camera presenting = parse_camera(raw);
+        raw.lens_sample[3] = 1;
+        raw.sun_direction[3] = -1;
+        const Camera adding = parse_camera(raw);
+        raw.sun_direction[3] = 5;
+        const float capped = parse_camera(raw).frame_seconds;
+        check("a mark of 2 adds and presents, 1 only adds; a video's frame seconds come through, a negative reads as none and "
+              "more than a second as one",
+            presenting.lens.mark && presenting.lens.present && presenting.lens.index == 7 && near(presenting.frame_seconds, 1.0f / 960)
+                && adding.lens.mark && !adding.lens.present && adding.frame_seconds == 0 && capped == 1);
+    }
+    {
         check("the center pixel sees a lens point 0.58 out fully with cat's eye 0.4", cat_eye_weight(0.5f, 0.3f, 0, 0, 1.6f, 0.4f, 0.1f) == 1.0f);
         check("a 16:10 corner with cat's eye 0.4 cuts the lens point (-0.6, -0.4), 1.12 from its center (0.339, 0.212)",
             cat_eye_weight(-0.6f, -0.4f, 1, 1, 1.6f, 0.4f, 0.1f) == 0.0f);
@@ -141,7 +204,7 @@ int main()
         check("a projection that does not invert gives no depth", !view_depth(singular, 0.5f, 0.5f, 0.5f));
     }
     {
-        EnhancementsAccumulate raw { sizeof raw, ENHANCEMENTS_ACCUMULATE_ADD, 7, 0.4f, 0.2f, 0, { 0, 0 }, 0, 0, 0, { 0, 0 } };
+        EnhancementsAccumulate raw { sizeof raw, ENHANCEMENTS_ACCUMULATE_ADD, 7, 0.4f, 0.2f, 0, { 0, 0 }, 0, 0, 0, { 0, 0 }, 1 };
         const AccumulateSettings whole = parse_accumulate(raw);
         check("a whole struct reads add, generation 7, cat's eye 0.4, falloff 0.2", whole.mode == AccumulateMode::add
             && whole.generation == 7 && whole.cat_eye == 0.4f && whole.cat_eye_falloff == 0.2f);
@@ -166,7 +229,7 @@ int main()
         check("a struct too short for mode reads as off", parse_accumulate(raw).mode == AccumulateMode::off);
     }
     {
-        EnhancementsAccumulate raw { sizeof raw, ENHANCEMENTS_ACCUMULATE_ADD, 1, 0, 0.1f, 1, { 0, 0 }, 0, 1.5f, 3, { 0, 0 } };
+        EnhancementsAccumulate raw { sizeof raw, ENHANCEMENTS_ACCUMULATE_ADD, 1, 0, 0.1f, 1, { 0, 0 }, 0, 1.5f, 3, { 0, 0 }, 1 };
         const AccumulateSettings lifted = parse_accumulate(raw);
         raw.lift = 20;
         raw.lift_threshold = 0.5f;
@@ -178,7 +241,7 @@ int main()
               && over.lift_threshold == 1.0f && older.lift == 0.0f && older.lift_threshold == 2.0f);
     }
     {
-        EnhancementsAccumulate raw { sizeof raw, ENHANCEMENTS_ACCUMULATE_PRESENT, 3, 0, 0.1f, 4, { 0, 0 }, 0, 0, 0, { 0, 0 } };
+        EnhancementsAccumulate raw { sizeof raw, ENHANCEMENTS_ACCUMULATE_PRESENT, 3, 0, 0.1f, 4, { 0, 0 }, 0, 0, 0, { 0, 0 }, 1 };
         check("a gain of 4 reads as 4", parse_accumulate(raw).gain == 4.0f);
         raw.gain = 0;
         check("a zeroed gain reads as plain averaging, 1", parse_accumulate(raw).gain == 1.0f);
@@ -206,7 +269,7 @@ int main()
             && version54.chromatic[0] == 0.0f && version54.chromatic[1] == 0.0f && version54.swirl == 0.0f);
         raw.gain = 16;
         raw.size = offsetof(EnhancementsAccumulate, gain);
-        check("version 20's 20-byte struct, which ends before gain, reads gain 1", sizeof raw == 52 && parse_accumulate(raw).gain == 1.0f
+        check("version 20's 20-byte struct, which ends before gain, reads gain 1", sizeof raw == 56 && parse_accumulate(raw).gain == 1.0f
             && parse_accumulate(raw).mode == AccumulateMode::present);
     }
     {

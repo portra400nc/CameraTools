@@ -356,12 +356,14 @@ namespace enhancements
     // settings. raw must be a whole struct; the shell copies the caller's bytes into one first.
     Settings parse_settings(const EnhancementsSettings &raw);
 
-    // The aperture point a frame was rendered from, and whether the accumulator adds the frame.
+    // The aperture point a frame was rendered from, whether the accumulator adds the frame, and whether the shutter
+    // presents on it.
     struct LensSample
     {
         float x = 0, y = 0;     // in the unit disk, x right and y up
         uint32_t index = 0;
         bool mark = false;
+        bool present = false;   // only with mark
     };
 
     struct Camera
@@ -374,13 +376,15 @@ namespace enhancements
         float sky_color[3];     // linear RGB, each at least 0
         float wetness;          // the weather's, 0 dry to 1 soaked
         LensSample lens;
+        float frame_seconds;    // the seconds a video's frame stands for, 0 when none renders
     };
 
     // Copies the matrices and normalizes the sun direction. A zero or non-finite direction becomes zero. A color
     // component that is not finite becomes 0, and a negative one 0 too. The weather's wetness clamps to 0..1, and one that
     // is not finite reads as dry. A lens coordinate that is not finite becomes 0 and the rest clamp to -1..1; an index that
-    // is not a finite number from 0 to 2^32 becomes 0, and a mark that is not a finite nonzero number reads as unmarked. A sky
-    // sun that is zero or not finite takes the sun's direction.
+    // is not a finite number from 0 to 2^32 becomes 0, and a mark that is not a finite nonzero number reads as unmarked; a
+    // mark of 1.5 or more also presents. A sky sun that is zero or not finite takes the sun's direction. Frame seconds that
+    // are not finite or not above 0 read as 0, and the rest clamp to 1.
     Camera parse_camera(const EnhancementsCamera &raw);
 
     // The domain form of EnhancementsCelestial: the sky's bodies in the world, every direction unit length.
@@ -407,7 +411,7 @@ namespace enhancements
     // the header says, its fields reading as their defaults when not finite or past the caller's size.
     std::optional<Celestial> parse_celestial(const EnhancementsCelestial *raw);
 
-    enum class AccumulateMode : uint8_t { off, add, present, count };  // ENHANCEMENTS_ACCUMULATE_*
+    enum class AccumulateMode : uint8_t { off, add, present, shutter, count };  // ENHANCEMENTS_ACCUMULATE_*
 
     // The domain form of EnhancementsAccumulate. Built only by parse_accumulate, so every value in it is in range.
     struct AccumulateSettings
@@ -422,6 +426,7 @@ namespace enhancements
         float lift = 0.0f;              // the highlight lift's strength (shaders/lift.hlsli); 0 off
         float lift_threshold = 2.0f;    // how far above its surroundings out-of-focus light starts to lift
         float lift_coc[2] = { 0.0f, 0.0f };     // the lens's CoC in render pixels per diopter, and the focus's diopters
+        float window = 1.0f;            // shutter only: the video frames each presented frame averages, 1..64
     };
 
     // Honors size like parse_settings, maps an unknown mode to off, replaces non-finite floats with the default and

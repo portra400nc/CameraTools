@@ -194,14 +194,15 @@ namespace CameraTools
             return true;
         }
 
-        // Plays the active path for a video: at once, with the UI hidden, once and not looping, holding at its end.
-        public static bool PlayForVideo()
+        // Plays the active path for a video: after lead seconds on RealClock, with the UI hidden, once and not looping,
+        // holding at its end.
+        public static bool PlayForVideo(float lead = 0f)
         {
             if (!CameraPaths.FreecamOn() || !Playable())
                 return false;
             Stop(null);
             ReplayPlayer.Stop(null);
-            Begin(uiHidden, filmed: true);
+            Begin(uiHidden, lead, filmed: true);
             return State is PlaybackState.Playing;
         }
 

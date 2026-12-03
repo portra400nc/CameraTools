@@ -38,7 +38,7 @@ namespace CameraTools
     internal static class ReShade
     {
         private const string ModuleName = "CameraToolsReShadeBridge.addon64";
-        private const uint Version = 5;
+        private const uint Version = 6;
         private const float LookInterval = 1f;
         // Longer than Windows' MAX_PATH in UTF-8.
         private const int PathBytes = 1024;
@@ -86,7 +86,7 @@ namespace CameraTools
         private delegate void SavePresetCall();
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        private delegate uint StartVideoCall([In] byte[] ffmpeg, [In] byte[] output, [In] byte[] log, uint fps, uint crf, ulong frames);
+        private delegate uint StartVideoCall([In] byte[] ffmpeg, [In] byte[] output, [In] byte[] log, uint fps, uint crf, ulong frames, IntPtr presents, ulong skip);
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate void StopVideoCall();
@@ -153,8 +153,10 @@ namespace CameraTools
 
         // Starts ffmpeg writing output from the frames after ReShade's effects, from the next present on, frames of them.
         // False while another video is busy.
-        public static bool StartVideo(string ffmpeg, string output, string log, int fps, int crf, int frames)
-            => bridge != null && bridge.StartVideo(Utf8(ffmpeg), Utf8(output), Utf8(log), (uint)fps, (uint)crf, (ulong)frames) != 0;
+        // presents, when not zero, is a native count to keep frames by, such as the Enhancements add-on's shutter presents:
+        // only a frame at which it rose is kept, the first skip of them left out.
+        public static bool StartVideo(string ffmpeg, string output, string log, int fps, int crf, int frames, IntPtr presents = default, int skip = 0)
+            => bridge != null && bridge.StartVideo(Utf8(ffmpeg), Utf8(output), Utf8(log), (uint)fps, (uint)crf, (ulong)frames, presents, (ulong)skip) != 0;
 
         public static void StopVideo() => bridge?.StopVideo();
 

@@ -8,7 +8,7 @@
 
 #include <stdint.h>
 
-#define BRIDGE_VERSION 5
+#define BRIDGE_VERSION 6
 
 #ifdef __cplusplus
 extern "C" {
@@ -120,9 +120,12 @@ __declspec(dllexport) void BridgeSavePreset(void);
 // effects and before ReShade's overlay, frames of them in all. Only D3D10 and D3D11 back buffers in an 8-bit RGBA or
 // 10-bit RGB format. Strings are UTF-8 paths; ffmpeg's messages go to log. The render thread waits while ffmpeg is
 // behind, so no frame is dropped and the game runs as fast as ffmpeg encodes. Returns 0, and starts nothing, while
-// another capture is starting, recording or finishing. crf is x264's constant rate factor, 0 to 51.
+// another capture is starting, recording or finishing. crf is x264's constant rate factor, 0 to 51. With presents, a
+// count that rises on each frame to keep, such as EnhancementsShutterPresents, only those frames are kept, the first skip
+// of them left out, and ReShade's effects draw only on the kept and skipped ones, as they were when the capture began.
+// Version 6 added presents and skip.
 __declspec(dllexport) uint32_t BridgeStartVideo(const char *ffmpeg, const char *output, const char *log, uint32_t fps, uint32_t crf,
-    uint64_t frames);
+    uint64_t frames, uint64_t (*presents)(void), uint64_t skip);
 
 // Stops capturing before the last frame: ffmpeg finishes the file with the frames it has.
 __declspec(dllexport) void BridgeStopVideo(void);

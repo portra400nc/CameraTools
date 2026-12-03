@@ -33,7 +33,7 @@ namespace CameraTools
             Light = new SkyLight(new Vec3(towardSun.x, towardSun.y, towardSun.z), new Vec3(sunColor.r, sunColor.g, sunColor.b),
                 new Vec3(skyColor.r, skyColor.g, skyColor.b), wetness);
             Enhancements.SetCamera(camera.worldToCameraMatrix, GL.GetGPUProjectionMatrix(camera.nonJitteredProjectionMatrix, false), towardSun,
-                sunColor, skyColor, Supersampling.Sample, wetness, sky ? SkySun(sky) : Vector3.zero);
+                sunColor, skyColor, Supersampling.Sample, wetness, sky ? SkySun(sky) : Vector3.zero, RealClock.VideoDelta);
         }
 
         // The sun disc the sky draws: the game's own sun direction over the sky profile's sun angles, which differ from the

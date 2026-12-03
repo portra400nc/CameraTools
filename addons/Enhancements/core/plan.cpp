@@ -101,10 +101,10 @@ namespace enhancements
         static_assert(sizeof(EnhancementsCamera) == 52 * sizeof(float));
         static_assert(offsetof(EnhancementsCelestial, toward_sun) == 8 && offsetof(EnhancementsCelestial, stars_z) == 88
             && offsetof(EnhancementsCelestial, day_light) == 104 && sizeof(EnhancementsCelestial) == 132);
-        static_assert(ENHANCEMENTS_ACCUMULATE_PRESENT == static_cast<int>(AccumulateMode::present)
+        static_assert(ENHANCEMENTS_ACCUMULATE_PRESENT == static_cast<int>(AccumulateMode::present) && ENHANCEMENTS_ACCUMULATE_SHUTTER == static_cast<int>(AccumulateMode::shutter)
             && ENHANCEMENTS_ACCUMULATE_COUNT == static_cast<int>(AccumulateMode::count));
         static_assert(offsetof(EnhancementsAccumulate, mode) == 4 && offsetof(EnhancementsAccumulate, gain) == 20 && offsetof(EnhancementsAccumulate, chromatic) == 24
-            && offsetof(EnhancementsAccumulate, swirl) == 32 && offsetof(EnhancementsAccumulate, lift) == 36 && offsetof(EnhancementsAccumulate, lift_coc) == 44 && sizeof(EnhancementsAccumulate) == 52);
+            && offsetof(EnhancementsAccumulate, swirl) == 32 && offsetof(EnhancementsAccumulate, lift) == 36 && offsetof(EnhancementsAccumulate, lift_coc) == 44 && offsetof(EnhancementsAccumulate, window) == 52 && sizeof(EnhancementsAccumulate) == 56);
         static_assert(offsetof(EnhancementsCharacterLights, head) == 20 && offsetof(EnhancementsCharacterLights, count) == 36
             && offsetof(EnhancementsCharacterLights, lights) == 40 && offsetof(EnhancementsCharacterLights, world) == 296
             && sizeof(EnhancementsCharacterLights) == 336);
@@ -685,6 +685,8 @@ namespace enhancements
         const float index = raw.lens_sample[2];
         c.lens.index = std::isfinite(index) && index >= 0 && index < 4294967296.0f ? static_cast<uint32_t>(index) : 0;
         c.lens.mark = std::isfinite(raw.lens_sample[3]) && raw.lens_sample[3] != 0;
+        c.lens.present = c.lens.mark && raw.lens_sample[3] >= 1.5f;
+        c.frame_seconds = std::isfinite(raw.sun_direction[3]) && raw.sun_direction[3] > 0 ? std::min(raw.sun_direction[3], 1.0f) : 0.0f;
         const double sx = raw.sky_sun[0], sy = raw.sky_sun[1], sz = raw.sky_sun[2];
         const double sky_length = std::sqrt(sx * sx + sy * sy + sz * sz);
         for (int i = 0; i < 3; i++)
@@ -769,6 +771,8 @@ namespace enhancements
             a.lift_coc[0] = finite_or(raw.lift_coc[0], 0.0f, 0.0f, 1e6f);
             a.lift_coc[1] = finite_or(raw.lift_coc[1], 0.0f, 0.0f, 1e3f);
         }
+        if (knows(offsetof(EnhancementsAccumulate, window), sizeof raw.window))
+            a.window = finite_or(raw.window, defaults.window, 1.0f, 64.0f);
         return a;
     }
 
@@ -1197,6 +1201,8 @@ namespace enhancements
             line += "; accumulating";
         else if (report.accumulate == AccumulateMode::present)
             line += "; presenting " + std::to_string(report.accumulated) + " samples";
+        else if (report.accumulate == AccumulateMode::shutter)
+            line += "; shutter";
         if (report.compare_count != 0)
             line += "; comparing " + std::to_string(report.compare_saved) + "/" + std::to_string(report.compare_count);
         if (report.scene_count != 0)
