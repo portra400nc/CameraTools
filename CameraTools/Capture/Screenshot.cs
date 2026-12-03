@@ -8,9 +8,9 @@ namespace CameraTools
     // What the screenshot button changes, as it was when the button was pressed. Traced: the Enhancements add-on's path
     // tracer lights this shot, and EnhancementsShot holds what that changes. Long, when set, makes the shot a long exposure.
     // Supersampled: the add-on averages Supersampling's samples into the shot. Dng: the add-on develops a DNG of the frame
-    // the PNG captures.
+    // the PNG captures. Video, when set, makes the shot a video of the active camera path.
     internal sealed record ShotBefore(bool PanelOpen, bool UiHidden, GraphicsState Graphics, ScreenSize Window, bool Traced, LongShot Long,
-        bool Supersampled, bool Dng);
+        bool Supersampled, bool Dng, VideoShot Video = null);
 
     // A long exposure's settings, with the game frames it adds for each second of shutter time.
     internal sealed record LongShot(Exposure Exposure, int FramesPerSecond);
@@ -57,12 +57,23 @@ namespace CameraTools
         // was asked for, or null before.
         public sealed record SavingDng(ShotBefore Before, bool Resized, float Started, string Png, DngTake Dng, float Since, float? Writing)
             : Busy(Before, Resized, Started);
+
+        // A video, after Settling: the path plays a step of game time a frame and the bridge hands each frame to ffmpeg.
+        // Since is when it began and Advanced when the bridge last captured more than Captured frames, both in real time,
+        // since the game's clocks step by the frame meanwhile.
+        public sealed record Filming(ShotBefore Before, bool Resized, float Started, float Since, ulong Captured, float Advanced)
+            : Busy(Before, Resized, Started);
+
+        // The capture ended, finished or Stopped early, and ffmpeg writes the end of the file. Since is when this wait began,
+        // and Took how long the frames took, both in real seconds.
+        public sealed record Closing(ShotBefore Before, bool Resized, float Started, float Since, float Took, bool Stopped)
+            : Busy(Before, Resized, Started);
     }
 
     // The ReShade tab's one-button screenshot: hide everything, apply the Highest preset and the resolution, turn ReShade's
     // effects on, capture through ReShade once the picture has settled, and put everything back. It runs on unscaled
     // time, so a paused game still takes its screenshot.
-    internal static class Screenshot
+    internal static partial class Screenshot
     {
         private const float CountdownSeconds = 3f;
         private const float SettleTimeout = 60f;
@@ -138,6 +149,11 @@ namespace CameraTools
         // Each runs even if an earlier one throws.
         private static readonly (string What, Action<ShotState.Busy> Run)[] Restores =
         {
+            ("the video", busy =>
+            {
+                if (busy.Before.Video != null)
+                    EndFilming(stopBridge: true);
+            }),
             ("the supersampling", busy =>
             {
                 // A lens-sampled long exposure is not supersampled but sets the lens too, which left the live view's depth of
@@ -190,6 +206,9 @@ namespace CameraTools
         // The samples move the camera within each pixel, so the user's input must not move it.
         public static bool HoldsCamera => State is ShotState.Sampling or ShotState.Recording or ShotState.Presenting;
 
+        // Whether a video renders, from its button to its file.
+        public static bool Filming => State is ShotState.Busy { Before.Video: not null };
+
         public static bool Countdown
         {
             get => countdown.Value;
@@ -234,21 +253,28 @@ namespace CameraTools
         public static bool HotkeyLive => freecamActive && ReShade.Connected && !CameraUi.PanelOpen && !Lights.Moving && !Posing.Editing
             && !Posing.Moving && !Posing.Reaching && PathPlayback.Idle && ReplayPlayer.Idle && ReplayRecorder.Idle;
 
-        public static void Take()
+        public static void Take() => Take(null);
+
+        // A video takes the screenshot's steps up to the capture: the panel and UI hidden, the Highest preset, the video's
+        // size, ReShade's effects on and settled. It has no countdown, traced lighting, supersampling or DNG.
+        public static void Film(VideoShot video) => Take(video);
+
+        private static void Take(VideoShot video)
         {
             if (State is not ShotState.Idle || !freecamActive || !ReShade.Connected)
                 return;
             float now = Time.unscaledTime;
-            var shot = LongExposure.Active ? new LongShot(LongExposure.Current, LongExposure.FramesPerSecond) : null;
-            var kinds = ShotKinds.Of(shot != null, EnhancementsShot.Wanted, Supersampling.Enabled || DepthOfField.LensSampledWanted, Dng,
-                CameraToolsEnhancements.Enhancements.Connected);
-            var before = new ShotBefore(CameraUi.PanelOpen, uiHidden, Graphics.Capture(), Window, kinds.Traced, shot, kinds.Supersampled, kinds.Dng);
+            var shot = LongExposure.Active && video == null ? new LongShot(LongExposure.Current, LongExposure.FramesPerSecond) : null;
+            var kinds = video != null ? ShotKinds.Of(false, false, false, false, false)
+                : ShotKinds.Of(shot != null, EnhancementsShot.Wanted, Supersampling.Enabled || DepthOfField.LensSampledWanted, Dng,
+                    CameraToolsEnhancements.Enhancements.Connected);
+            var before = new ShotBefore(CameraUi.PanelOpen, uiHidden, Graphics.Capture(), Window, kinds.Traced, shot, kinds.Supersampled, kinds.Dng, video);
             bool supersampled = kinds.Supersampled;
-            var slot = Graphics.Slot(1);
+            var slot = video?.Size ?? Graphics.Slot(1);
             bool resized = slot != before.Window;
             focusing = null;
             var bridge = ReShade.Status;
-            ShotState.Busy busy = Countdown
+            ShotState.Busy busy = Countdown && video == null
                 ? new ShotState.Countdown(before, resized, now, now + CountdownSeconds, 0)
                 : new ShotState.Settling(before, resized, now, now, bridge.Presents);
             // Before the first change, so a failure below puts back whatever was changed.
@@ -272,13 +298,14 @@ namespace CameraTools
                     EnhancementsShot.Start();
                 if (before.Traced && busy is ShotState.Settling)
                     EnhancementsShot.Hold();
-                Melon<CameraTools>.Logger.Msg($"Screenshot: started. Window {before.Window}, slot 1 {slot}{(resized ? "" : " (no resize)")}; {preset}; "
+                Melon<CameraTools>.Logger.Msg($"Screenshot: started{(video != null ? $" a video of {video.PathLabel}, {video.Frames} frames at {video.Fps} fps, quality {VideoModel.QualityLabels[video.Quality]}, to {video.Output}" : "")}. "
+                    + $"Window {before.Window}, {(video != null ? "video" : "slot 1")} {slot}{(resized ? "" : " (no resize)")}; {preset}; "
                     + $"countdown {(Countdown ? "on" : "off")}, settle {SettleSeconds:0.##} s{(before.Traced ? ", traced lighting" : "")}{(before.Dng ? ", with a DNG" : "")}"
                     + $"{(shot != null ? $", long exposure {shot.Exposure} at {shot.FramesPerSecond} frames a second" : "")}; {bridge}.");
             }
             catch (Exception e)
             {
-                Finish(busy, "Screenshot failed; see the log", $"starting failed: {e}");
+                Finish(busy, $"{What(before)} failed; see the log", $"starting failed: {e}");
             }
         }
 
@@ -290,16 +317,23 @@ namespace CameraTools
             try
             {
                 // Hide UI, opening the settings panel and a camera path's countdown all show the UI again.
-                string stopped = !freecamActive ? "Screenshot cancelled: the free camera is off"
-                    : !uiHidden ? "Screenshot cancelled"
-                    : !ReShade.Connected ? "Screenshot failed: ReShade was unloaded"
+                string what = What(busy.Before);
+                string stopped = !freecamActive ? $"{what} cancelled: the free camera is off"
+                    : !uiHidden ? $"{what} cancelled"
+                    : !ReShade.Connected ? $"{what} failed: ReShade was unloaded"
                     : (busy.Before.Supersampled || busy.Before.Dng || busy.Before.Long != null) && !CameraToolsEnhancements.Enhancements.Connected
                         ? "Screenshot failed: the Enhancements add-on was unloaded"
                     : !busy.Before.Traced ? null
                     : !CameraToolsEnhancements.Enhancements.Connected ? "Screenshot failed: the Enhancements add-on was unloaded"
                     : EnhancementsShot.Unpaused ? "Screenshot cancelled: the game was unpaused"
                     : null;
-                if (stopped != null)
+                // A video keeps the frames it has however it stops, and ffmpeg finishes the file whatever happens on screen.
+                if (stopped != null && ReShade.Connected && busy is ShotState.Filming frames)
+                {
+                    EndFrames(frames, stopped);
+                    return;
+                }
+                if (stopped != null && !(ReShade.Connected && busy is ShotState.Closing))
                 {
                     Finish(busy, stopped);
                     return;
@@ -344,11 +378,17 @@ namespace CameraTools
                     case ShotState.SavingDng saving:
                         SaveDng(saving);
                         break;
+                    case ShotState.Filming filming:
+                        Film(filming);
+                        break;
+                    case ShotState.Closing closing:
+                        Close(closing);
+                        break;
                 }
             }
             catch (Exception e)
             {
-                Finish(busy, "Screenshot failed; see the log", $"failed while {busy.GetType().Name}: {e}");
+                Finish(busy, $"{What(busy.Before)} failed; see the log", $"failed while {busy.GetType().Name}: {e}");
             }
         }
 
@@ -398,6 +438,11 @@ namespace CameraTools
                 return;
             }
             var unmet = Array.Find(Conditions, condition => !condition.Met(settling, bridge));
+            if (unmet == null && settling.Before.Video != null)
+            {
+                StartFilming(settling, bridge);
+                return;
+            }
             if (unmet == null && settling.Before.Long is { } shot)
             {
                 uint generation = CameraToolsEnhancements.Enhancements.Status.AccumGeneration + 1;
@@ -466,7 +511,7 @@ namespace CameraTools
             if (now - since < timeout)
                 return;
             string waited = unmet.Name;
-            Finish(settling, $"Screenshot failed: timed out waiting for {waited}",
+            Finish(settling, $"{What(settling.Before)} failed: timed out waiting for {waited}",
                 $"timed out after {timeout:0} s waiting for {waited}; window {Window}; {bridge}");
         }
 
@@ -669,8 +714,9 @@ namespace CameraTools
                 + $"{status.DngState}; {CameraToolsEnhancements.Enhancements.Describe()}");
         }
 
-        // The one way out of every case. detail is the log's version of the toast, where it says more.
-        private static void Finish(ShotState.Busy busy, string toast, string detail = null)
+        // The one way out of every case. detail is the log's version of the toast, where it says more, and toastDetail a
+        // second line under the toast.
+        private static void Finish(ShotState.Busy busy, string toast, string detail = null, string toastDetail = null)
         {
             State = new ShotState.Idle();
             resize = null;
@@ -689,9 +735,9 @@ namespace CameraTools
                 }
             }
             log.Msg($"Screenshot: {detail ?? toast}.");
-            CameraUi.Toast(toast);
+            CameraUi.Toast(toast, detail: toastDetail);
             if (busy.Resized)
-                WindowFocus.Repair("the screenshot put the resolution back");
+                WindowFocus.Repair($"the {What(busy.Before).ToLowerInvariant()} put the resolution back");
         }
     }
 }

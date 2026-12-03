@@ -13,11 +13,12 @@ namespace CameraTools
 
         // Everything that shapes the flight is fixed when it starts; only the shake follows the settings while it plays.
         // Repause: playback unpaused the game, so stopping pauses it again. Length is how long a path that does not loop
-        // plays: past its last node, the camera holds there until the replays linked to it end.
+        // plays: past its last node, the camera holds there until the replays linked to it end. Filmed: a video renders
+        // the path, so it holds at its end until the video stops it, and path hotkeys do not switch it.
         public sealed record Playing(PathSampler Sampler, int Number, float Duration, float Length, bool Loop,
-            float Started, bool WasHidden, bool Repause) : PlaybackState
+            float Started, bool WasHidden, bool Repause, bool Filmed = false) : PlaybackState
         {
-            public float Elapsed => Time.unscaledTime - Started;
+            public float Elapsed => RealClock.Now - Started;
 
             public float PassTime => PathSampler.PassTime(Elapsed, Duration, Loop);
 
@@ -32,7 +33,8 @@ namespace CameraTools
         }
     }
 
-    // Plays the active camera path through the free camera, on unscaled time so a paused game still plays it.
+    // Plays the active camera path through the free camera, on RealClock so a paused game still plays it and a video
+    // renders it at its own pace.
     internal static class PathPlayback
     {
         private const float CountdownSeconds = 3f;
@@ -115,7 +117,7 @@ namespace CameraTools
             if (State is not PlaybackState.Playing playing)
                 return false;
             Pose(freecam, playing.Sample());
-            if (playing.Finished)
+            if (playing.Finished && !playing.Filmed)
                 Stop("Playback finished");
             return true;
         }
@@ -126,7 +128,7 @@ namespace CameraTools
             var position = WorldShift.Relative(node.Position.ToUnity());
             var rotation = node.Rotation.ToUnity();
             var options = CameraPaths.Options;
-            float now = Time.unscaledTime;
+            float now = RealClock.Now;
             if (options.MoveShakeStrength > 0f)
             {
                 float scale = options.MoveShakeStrength * MoveShake;
@@ -145,6 +147,8 @@ namespace CameraTools
         // During playback, a path hotkey switches playback to that path from its start.
         private static void SelectPath(int number)
         {
+            if (State is PlaybackState.Playing { Filmed: true })
+                return;
             if (number > CameraPaths.Paths.Count)
             {
                 CameraUi.Toast($"There is no path {number}");
@@ -190,8 +194,22 @@ namespace CameraTools
             return true;
         }
 
+        // Plays the active path for a video: at once, with the UI hidden, once and not looping, holding at its end.
+        public static bool PlayForVideo()
+        {
+            if (!CameraPaths.FreecamOn() || !Playable())
+                return false;
+            Stop(null);
+            ReplayPlayer.Stop(null);
+            Begin(uiHidden, filmed: true);
+            return State is PlaybackState.Playing;
+        }
+
+        // How long a video of the active path runs: the path once, and the replays linked to it to their ends.
+        public static float VideoLength(CameraPath path) => Math.Max(path.Duration, ReplayPlayer.LinkedEnd(path));
+
         // The path can change during the countdown, so it is checked again here.
-        private static void Begin(bool wasHidden, float lead = 0f)
+        private static void Begin(bool wasHidden, float lead = 0f, bool filmed = false)
         {
             if (!Playable())
             {
@@ -200,20 +218,20 @@ namespace CameraTools
                 return;
             }
             var options = CameraPaths.Options;
-            SetUiHidden(options.HideUi);
+            SetUiHidden(filmed || options.HideUi);
             bool repause = options.UnpauseGame && Time.timeScale == 0f;
             if (repause)
                 SetPaused(false);
-            State = Start(wasHidden, repause, lead);
+            State = Start(wasHidden, repause, lead, filmed);
             ReplayPlayer.PathStarted(CameraPaths.Current);
         }
 
-        private static PlaybackState.Playing Start(bool wasHidden, bool repause, float lead)
+        private static PlaybackState.Playing Start(bool wasHidden, bool repause, float lead, bool filmed = false)
         {
             var path = CameraPaths.Current;
             var options = CameraPaths.Options;
             return new PlaybackState.Playing(new PathSampler(path.Nodes, options.ConstantSpeed, path.Duration, options.EaseIn, options.EaseOut), CameraPaths.Active + 1, path.Duration,
-                Math.Max(path.Duration, ReplayPlayer.LinkedEnd(path)), options.Loop, Time.unscaledTime + lead, wasHidden, repause);
+                VideoLength(path), options.Loop && !filmed, RealClock.Now + lead, wasHidden, repause, filmed);
         }
 
         private static bool Playable()

@@ -99,7 +99,7 @@ namespace CameraTools
             var eye = camera ? camera.transform.position : Vector3.zero;
             float Priority(Live l) => l.Count / (1f + (l.At - eye).sqrMagnitude / (NearDistance * NearDistance));
             live.Sort((a, b) => Priority(b).CompareTo(Priority(a)));
-            float dt = Math.Max(Time.unscaledDeltaTime, 1e-3f), fade = 1 - MathF.Exp(-dt / Fade), follow = 1 - MathF.Exp(-dt / Follow);
+            float dt = Math.Max(RealClock.Delta, 1e-3f), fade = 1 - MathF.Exp(-dt / Fade), follow = 1 - MathF.Exp(-dt / Follow);
             var taken = new bool[MaxLights];
             foreach (var effect in live.Take(MaxLights))
             {
@@ -120,7 +120,7 @@ namespace CameraTools
                 lamp.Color = fresh ? effect.Hue : Color.Lerp(lamp.Color, effect.Hue, fade);
                 float target = FullIntensity * strength * (1 - MathF.Exp(-effect.Count / ParticleScale));
                 if (effect.Fire)
-                    target *= 0.75f + 0.25f * Mathf.PerlinNoise(Time.unscaledTime * 6f, slot * 7.3f);
+                    target *= 0.75f + 0.25f * Mathf.PerlinNoise(RealClock.Now * 6f, slot * 7.3f);
                 lamp.Intensity += (target - lamp.Intensity) * fade;
                 if (fresh && logged.Add(labels[effect.Root]))
                     Melon<CameraTools>.Logger.Msg($"Skill light: lights {labels[effect.Root]}, {effect.Count} particles, color {lamp.Color}.");

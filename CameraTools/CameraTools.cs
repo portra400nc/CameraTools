@@ -46,6 +46,7 @@ namespace CameraTools
             Screenshot.Load();
             DepthOfField.Load();
             LongExposure.Load();
+            Video.Load();
             FrameGuide.Load();
             pauseInFreecam = MelonPreferences.CreateCategory("CameraTools").CreateEntry("PauseInFreeCamera", false,
                 description: "Pause the game when the free camera starts, and resume it when the free camera ends.");
@@ -61,6 +62,7 @@ namespace CameraTools
         // the camera after it. OnLateUpdate comes from a real LateUpdate, which Unity calls every frame.
         public override void OnLateUpdate()
         {
+            RealClock.Step();
             StartupGate.Update();
             Warmup.Update();
             Gamepad.Poll();
