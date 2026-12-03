@@ -148,10 +148,11 @@ namespace CameraTools
             }
         }
 
-        // The bounce's method until the UI picks it: Physical, a path tracer's from the albedos and the lights, or Hybrid, the
-        // bounce from the game's own pictures of the surfaces (the add-on's before 2026-12-01).
+        // The bounce's method until the UI picks it: Hybrid, the bounce from the game's own pictures of the surfaces, or Physical,
+        // a path tracer's from the albedos and the lights. Hybrid by default since 2026-12-03, whose porches and arches keep the
+        // light and warmth Physical's dark albedos lose.
         public static EnhancementsBounceMethod BounceMethod
-            => Enum.TryParse(bounceMethod.Value, true, out EnhancementsBounceMethod method) && Enum.IsDefined(method) ? method : EnhancementsBounceMethod.Physical;
+            => Enum.TryParse(bounceMethod.Value, true, out EnhancementsBounceMethod method) && Enum.IsDefined(method) ? method : EnhancementsBounceMethod.Hybrid;
 
         public static float BounceStrength
         {
@@ -281,9 +282,9 @@ namespace CameraTools
                 description: "How much smoother surfaces are than the game stores them in a traced shot, from 0 to 1.");
             reflectedLight = MelonPreferences.CreateCategory("CameraToolsEnhancements").CreateEntry("TracedShotReflectedLight", TracedShot.DefaultReflectedLight,
                 description: $"How much brighter windows, lanterns and other light sources appear in reflections, from 1 to {TracedShot.MaxReflectedLight:0}.");
-            bounceMethod = MelonPreferences.CreateCategory("CameraToolsEnhancements").CreateEntry("TracedShotBounceMethod", nameof(EnhancementsBounceMethod.Physical),
-                description: "How a traced shot's bounce lights the surfaces it meets: Physical, from their albedo, the sun, the sky and the lamps, "
-                    + "as a path tracer does; or Hybrid, from the game's own lit pictures of them.");
+            bounceMethod = MelonPreferences.CreateCategory("CameraToolsEnhancements").CreateEntry("TracedShotBounceMethod", nameof(EnhancementsBounceMethod.Hybrid),
+                description: "How a traced shot's bounce lights the surfaces it meets: Hybrid, from the game's own lit pictures of them; "
+                    + "or Physical, from their albedo, the sun, the sky and the lamps, as a path tracer does.");
             saveScene = MelonPreferences.CreateCategory("CameraToolsEnhancements").CreateEntry("TracedShotSaveScene", false,
                 description: "For tests on the Mac: each traced shot captures the scene anew, writes every face's lit HDR picture, depth and albedo "
                     + "beside it, and saves the converged trace.");
