@@ -309,7 +309,7 @@ namespace CameraTools
             Slider(Enhancement.LensFlareRedFringe, Enhancement.LensFlare, "Red fringe", 0f, 4f, 1f, 0.05f, 2),
             Slider(Enhancement.LensFlareTexture, Enhancement.LensFlare, "Texture", 0f, 2f, 1f, 0.05f, 2),
             Switch(Enhancement.PhysicalSky, "Physical sky"),
-            Slider(Enhancement.SkyHaziness, Enhancement.PhysicalSky, "Haziness", 0f, 0.5f, 0.1f, 0.05f, 2),
+            Slider(Enhancement.SkyHaziness, Enhancement.PhysicalSky, "Haziness", 0f, 0.5f, 0.1f, 0.01f, 2),
             Slider(Enhancement.SunsetColor, Enhancement.PhysicalSky, "Sunset color", 0f, 100f, 0f, 5f, 0, "%"),
             Slider(Enhancement.DistanceHaze, Enhancement.PhysicalSky, "Distance haze", 0f, 32f, 8f, 1f, 0, "×"),
             Slider(Enhancement.NightBrightness, Enhancement.PhysicalSky, "Night brightness", 0f, 200f, 85f, 5f, 0, "%"),
