@@ -626,6 +626,34 @@ int main()
         check("the physical bounce at strength 2: the walls reflect their own 0.2, and the apply draw doubles the bounce",
             near(own, 0.2f, 0.002f) && gp.counts[2] == static_cast<uint32_t>(GatherMethod::physical) && gp.ambient[1][3] == 1
             && gather_apply_constants(physical, {}, GatherView::none, 64, 1).apply[0] == 2);
+        // A crease of faintly warm stone, albedo 0.19, 0.16, 0.18, lit by its own neutral glow, at Bounce strength 4 over 15
+        // bounces: later hits brighten in gray, so the light keeps growing past the first bounce while the tint stays near
+        // the stone's own. Carried in full color, 4 times the albedo at every hit made it saturated magenta (2026-11-30).
+        const uint32_t stone = pack_light({ 0.19f, 0.16f, 0.18f }, AlbedoSource::direct);
+        Bvh warm = closed;
+        for (BvhTriangle &t : warm.triangles)
+            t.light = stone;
+        GatherSettings crease;
+        crease.samples = 4096;
+        crease.strength = 4;
+        const auto warm_mean = [&](uint32_t bounces) {
+            GatherConstants g = gather_constants(crease, SunLight {}, AmbientFit {});
+            g.counts[1] = bounces;
+            std::array<float, 4> history {}, hit {}, sky_sum {};
+            const std::vector<float> black = even_sky(0);
+            for (uint32_t i = 0; i < 4096; i++)
+            {
+                const GatherPixel p = gather_pixel(warm, inside.image, view, g, black, 8, 8, history, hit, sky_sum);
+                history = p.history;
+                hit = p.hit;
+                sky_sum = p.sky;
+            }
+            return std::array<float, 3> { hit[0] / 4096, hit[1] / 4096, hit[2] / 4096 };
+        };
+        const std::array<float, 3> one = warm_mean(1), many = warm_mean(15);
+        check("a warm stone crease at Bounce strength 4: 15 bounces bring more than 2.5 times the first's light (the first hit's "
+              "gain alone brought 1.8), and the light's tint stays within the stone's own",
+            many[1] > 2.5f * one[1] && many[0] / many[1] < 0.19f / 0.16f + 0.02f && many[2] / many[1] < 0.18f / 0.16f + 0.02f);
     }
     {
         // The fit's grid: cells of 8 pixels at 4K, covering the last pixels of an odd size, and of 4 at the Deck's own.
