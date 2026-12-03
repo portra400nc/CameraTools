@@ -61,6 +61,19 @@ namespace CameraTools
             return before;
         }
 
+        // Moves the hour on RealClock for a video: the server's time runs on the real clock, which a video's frames do not
+        // keep to, so an hour that follows it is held and moved at the game's own day instead. A lock keeps its speed.
+        public static Held Follow()
+        {
+            var before = new Held(Locked, Speed);
+            if (!Locked)
+            {
+                Speed = 1f;
+                Lock(Hour);
+            }
+            return before;
+        }
+
         public static void Release(Held before)
         {
             Speed = before.Speed;
