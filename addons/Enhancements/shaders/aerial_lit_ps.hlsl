@@ -1,7 +1,9 @@
 // The physical sky's distance haze, its first draw at half size: the share of the air between the camera and a scene
 // pixel that the main light reaches, from the game's sun shadow atlas, as shafts_ps.hlsl marches it. The air past the
 // game's shadow distance counts as lit. sky_ps.hlsl lights only that share of the haze with the sun's or the moon's own
-// light, so a hill with the sun behind it keeps the shade of the air in front of it.
+// light, so a hill with the sun behind it keeps the shade of the air in front of it. Each ray offsets its steps by the 4x4
+// pattern, and sky_ps.hlsl averages a 4x4 window of rays, so the window holds 16 times the steps: with even steps alike
+// on every ray, a shaft's edge drew as a staircase of bands.
 #include "sun.hlsli"
 
 Texture2D<float> atlas : register(t5);              // mirror of the game's sun atlas, copied at its shadow-mask draw
@@ -34,11 +36,12 @@ float main(float4 position : SV_Position) : SV_Target0
         spans[k] = k < int(sun_cascades) && discriminant > 0 ? float2(-b - half_chord, -b + half_chord) : float2(1, 0);
     }
     float lit = 0;
+    float jitter = pattern(q);
     int cascade = -1;
     float4 start = 0, per_meter = 0, tile = 0;
     [loop] for (uint i = 0; i < kSteps; i++)
     {
-        float t = (i + 0.5) / kSteps * shadowed;
+        float t = (i + jitter) / kSteps * shadowed;
         float visibility = 1;
         int c = -1;
         [unroll] for (int j = kMaxCascades - 1; j >= 0; j--)
