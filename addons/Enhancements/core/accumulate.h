@@ -16,6 +16,7 @@ namespace enhancements
         Size render;                        // a sum is only good at the size it was made at
         uint32_t samples = 0;
         std::optional<uint32_t> last_index; // the newest sample added, so a sample marked on two frames adds once
+        uint32_t presented = 0;             // shutter only: the video frames presented in this generation
     };
 
     // What the shell does at one bloom step, in field order, and the sum's state once it did.
@@ -23,14 +24,16 @@ namespace enhancements
     {
         bool clear = false;     // empty the sum
         bool add = false;       // add this frame's HDR scene
-        bool present = false;   // write the sum's average over the HDR scene
+        bool present = false;   // write the sum's average over the HDR scene; the shutter's after it adds
         Accumulator next;
     };
 
     // camera_fresh: a camera push arrived for this frame, so its lens sample is this frame's. The sum empties when the
     // generation or the render size changed, in add mode only. A frame adds when its lens sample is marked, its camera is
     // fresh, and it is not the sample added last. Present mode presents a sum of this generation and size with at least
-    // one frame in it.
+    // one frame in it. Shutter mode adds as add mode does, a video frame's sum at a time: the first sample after a present
+    // empties the sum, and a sample that presents adds and presents in the one tick and counts the video frame in
+    // next.presented. A new generation or size starts again from no video frame.
     AccumulateTick accumulate_tick(const Accumulator &state, const AccumulateSettings &settings, const LensSample &lens, bool camera_fresh,
         Size render);
 

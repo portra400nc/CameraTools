@@ -137,6 +137,8 @@ namespace enhancements
         DepthAsk depth_ask;
         // presents since the add-on loaded, for the C# thread's calls.
         std::atomic<uint64_t> presents { 0 };
+        // video frames the shutter presented since the add-on loaded, for EnhancementsShutterPresents.
+        std::atomic<uint64_t> shutter_presents { 0 };
 
         // Variants of the comparison capture not yet saved. EnhancementsCompare raises it from 0, and the worker lowers it
         // as it saves each variant's files, or to 0 when a stopped capture's note is written, so while it is not 0 no
@@ -909,7 +911,8 @@ namespace enhancements
             const bool traced_view = !anchored || (trace_wrote && trace_lens_index == camera.lens.index);
             const AccumulateTick tick = accumulate_tick(accumulator, accumulate, camera.lens, camera_age == 0 && traced_view, map.render);
             // Which marked frames a sum passes by, and which samples it skips, for a shot that adds fewer samples than it shows.
-            if (accumulate.mode == AccumulateMode::add && camera.lens.mark && !tick.add && tick.next.last_index != camera.lens.index && accumulate_notes < 12)
+            const bool adds = accumulate.mode == AccumulateMode::add || accumulate.mode == AccumulateMode::shutter;
+            if (adds && camera.lens.mark && !tick.add && tick.next.last_index != camera.lens.index && accumulate_notes < 12)
             {
                 accumulate_notes++;
                 log(reshade::log::level::info, "the accumulator passes by sample " + std::to_string(camera.lens.index) + "'s marked frame: its camera is "
@@ -921,7 +924,8 @@ namespace enhancements
                 log(reshade::log::level::info, "the accumulator adds sample " + std::to_string(camera.lens.index) + " after sample "
                     + std::to_string(*accumulator.last_index) + ".");
             }
-            if (tick.clear)
+            // A shutter's sum empties every video frame, so its notes count for the whole video.
+            if (tick.clear && accumulate.mode != AccumulateMode::shutter)
                 accumulate_notes = 0;
             if (tick.add && tick.next.samples == 1)
                 accumulate_first = camera.lens.index;
@@ -947,6 +951,8 @@ namespace enhancements
             {
                 accumulator = tick.next;
                 accum_presented = tick.present;
+                if (tick.present && accumulate.mode == AccumulateMode::shutter)
+                    shutter_presents++;
             }
         }
 
@@ -1276,6 +1282,9 @@ namespace enhancements
                 camera_taken = true;
                 if (camera_box.take(camera, camera_seen))
                     camera_age = 0;
+                // A video renders frame by frame, so what moves over time steps by the time each frame stands for.
+                if (camera_age == 0 && camera.frame_seconds > 0)
+                    frame_seconds = camera.frame_seconds;
             }
             const FrameMap &map = tracker.map();
             // The plug-ins draw into the G-buffer when its pass ends, before anything reads it, and read it whole once the
@@ -1447,7 +1456,7 @@ namespace enhancements
                     }
                         break;
                     case PassId::depth_of_field:
-                        switch (dof_at_bloom(settings.depth_of_field.place, accumulate.mode))
+                        switch (dof_at_bloom(settings.depth_of_field.place, accumulate.mode, camera_age == 0 && camera.lens.present))
                         {
                         case DofAtBloom::blur:
                             call = gpu.run_depth_of_field(map, settings.depth_of_field, camera, settings.flip, frame_seconds, frames);
@@ -2920,6 +2929,8 @@ namespace enhancements
             s.dof_focus_meters = dof_focus;
             s.flare_visibility = flare_visibility;
             s.trace_lens_index = trace_lens_index;
+            s.shutter_window = gpu.shutter_window();
+            s.shutter_presents = shutter_presents.load();
             {
                 std::lock_guard lock(dng_mutex);
                 s.dng_id = dng.id;
@@ -3231,6 +3242,8 @@ namespace enhancements
             if (camera_age != UINT32_MAX)
                 camera_age++;
             accumulate_box.take(accumulate, accumulate_seen);
+            if (accumulate.mode != AccumulateMode::shutter && gpu.ready())
+                gpu.release_trails();
             celestial_box.take(celestial, celestial_seen);
             tick_sky();
             frame_error = ENHANCEMENTS_ERROR_NONE;
@@ -3450,6 +3463,11 @@ extern "C" void EnhancementsSetAccumulate(const EnhancementsAccumulate *raw)
     EnhancementsAccumulate copy {};
     std::memcpy(&copy, raw, std::min<size_t>(raw->size, sizeof copy));
     accumulate_box.put(parse_accumulate(copy));
+}
+
+extern "C" uint64_t EnhancementsShutterPresents(void)
+{
+    return shutter_presents.load();
 }
 
 extern "C" void EnhancementsSetKeepRect(float left, float top, float right, float bottom)

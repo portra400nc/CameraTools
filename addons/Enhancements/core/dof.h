@@ -185,7 +185,8 @@ namespace enhancements
         focus,      // the autofocus only: the display place while the accumulator adds, whose frames are never shown
         defer,      // the autofocus and a copy of the main depth, for the display's chain later in the frame
     };
-    DofAtBloom dof_at_bloom(DofPlace place, AccumulateMode accumulate);
+    // shutter_presents: the frame's lens sample presents the shutter's average, the only shutter frame shown.
+    DofAtBloom dof_at_bloom(DofPlace place, AccumulateMode accumulate, bool shutter_presents);
 
     // Where in ReShade's effects a deferred depth of field runs, given whether each enabled technique, in the order ReShade
     // renders them, reads the depth buffer: after the last that does, or, empty, before the first.

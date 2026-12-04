@@ -19,7 +19,7 @@
 | **Composition** | Hide UI for clean shots; frame guide for any crop ratio, such as 7:5 or 21:9 |
 | **Graphics** | Game settings and resolution from the free camera, with two presets you can make your own |
 | **Enhancements** | Ambient light, contact shadows, soft sun shadows, haze, light shafts, wet surfaces, a tone map and a vintage lens flare, through CameraTools' ReShade add-on |
-| **Camera paths** | Record views as nodes and fly the camera through them in one shot |
+| **Camera paths** | Record views as nodes and fly the camera through them in one shot, or render the flight as an MP4 with motion blur |
 | **Replays** | Record the party, their skills and the enemies near them, and play it back alone or along a camera path to film the moment again |
 | **Lights** | Point, spot and soft sphere lights, for the world or only characters |
 | **Posing** | Freeze the active character, move and turn them, turn their joints, shape hands and face, save poses |
@@ -82,6 +82,7 @@ This mod requires a [custom build of MelonLoader](https://github.com/portra400nc
 1. Download the latest release from the [Releases](https://github.com/portra400nc/CameraTools/releases) page.
 2. Copy `CameraTools.dll` into MelonLoader's `Mods` folder.
 3. Optional, with ReShade: copy `CameraToolsReShadeBridge.addon64` and `CameraToolsEnhancements.addon64` into the folder ReShade loads add-ons from: `reshade-shaders/Addons`, or the folder that `AddonPath` in `ReShade.ini` names.
+   To render videos, also copy `ffmpeg.exe` into `Mods/CameraTools`.
 4. Start the game, load into the world, and press <kbd>Insert</kbd> or <kbd>L3</kbd>+<kbd>R3</kbd>. See [Getting started](#getting-started).
 
 Take all three files from the same release. CameraTools checks each add-on's version, and if one does not match, the tab that needs it says which version it found and which it needs. Without ReShade and the add-ons, the free camera, paths, replays, lights and posing still work.
@@ -100,7 +101,7 @@ While the free camera is on, the game ignores the keyboard, mouse and controller
 
 | Guide | What it covers |
 |--|--|
-| [Camera paths](docs/camera-paths.md) | Record camera positions as nodes and fly the free camera through them |
+| [Camera paths](docs/camera-paths.md) | Record camera positions as nodes, fly the free camera through them, and render the flight as a video |
 | [Lights](docs/lights.md) | Add point, spot and sphere lights, place them by looking through them, attach them to the camera or the character, and shade characters from a light as from the sun |
 | [Pose](docs/pose.md) | Move the character, turn joints, shape hands, set expression and gaze, save poses |
 | [ReShade](docs/reshade.md) | Depth of field, one-button screenshots, long exposure shots, DNG raw files |
@@ -300,13 +301,14 @@ One entry per switch and value of the Enhancements category, under the names the
 
 ## Building
 
-CameraTools has three parts. The mod checks each add-on's version, so build and install them together:
+CameraTools has four parts. The mod checks each add-on's version, so build and install them together:
 
 | Part | File | Needed for |
 |--|--|--|
 | The mod | `CameraTools.dll` | Everything |
-| The ReShade add-on | `CameraToolsReShadeBridge.addon64` | The ReShade tab and sphere lights |
-| The Enhancements add-on | `CameraToolsEnhancements.addon64` | The Graphics tab's Enhancements, long exposures and DNG files |
+| The ReShade add-on | `CameraToolsReShadeBridge.addon64` | The ReShade tab, sphere lights and videos |
+| The Enhancements add-on | `CameraToolsEnhancements.addon64` | The Graphics tab's Enhancements, long exposures, DNG files and a video's shutter speed |
+| ffmpeg | `ffmpeg.exe` | Videos |
 
 ### The mod
 
@@ -357,6 +359,16 @@ The add-on lands in `addons/Enhancements/bin/`. Copy it next to the ReShade add-
 ```sh
 addons/Enhancements/tests/run.sh
 ```
+
+### ffmpeg
+
+`tools/ffmpeg/build.py` builds a small Windows `ffmpeg.exe` that only encodes H.264 into MP4. It runs on macOS and downloads its pinned sources and toolchain.
+
+```sh
+python3 tools/ffmpeg/build.py --work <scratch folder> --toolchain <toolchain folder> --out-dir <folder>
+```
+
+Copy `ffmpeg.exe` to `Mods/CameraTools`. It is GPL, like x264, and the output folder gets its licenses and a `SOURCES.txt` naming its sources.
 
 ## Credits
 

@@ -9,8 +9,9 @@ internal static class BindingTests
     public static void Run(Action<string, bool> check)
     {
         // The binding: what enhancements.h's static_asserts say of version 19.
-        check("the binding's status is enhancements.h's 176 bytes with the trace's lens index at 168, with the restarts at 132, their reason at 136, the shot at 140, the saved frames at 144, the focus at 148, the flare's visibility at 152 and the DNG's id, state and failure at 156, 160 and 164",
-            Marshal.SizeOf<EnhancementsStatus>() == 176 && Offset<EnhancementsStatus>(nameof(EnhancementsStatus.TraceLensIndex)) == 168
+        check("the binding's status is enhancements.h's 184 bytes with the shutter's window at 172 and presents at 176, the trace's lens index at 168, with the restarts at 132, their reason at 136, the shot at 140, the saved frames at 144, the focus at 148, the flare's visibility at 152 and the DNG's id, state and failure at 156, 160 and 164",
+            Marshal.SizeOf<EnhancementsStatus>() == 184 && Offset<EnhancementsStatus>(nameof(EnhancementsStatus.ShutterWindow)) == 172
+            && Offset<EnhancementsStatus>(nameof(EnhancementsStatus.ShutterPresents)) == 176 && Offset<EnhancementsStatus>(nameof(EnhancementsStatus.TraceLensIndex)) == 168
             && Offset<EnhancementsStatus>(nameof(EnhancementsStatus.DngId)) == 156
             && Offset<EnhancementsStatus>(nameof(EnhancementsStatus.DngState)) == 160 && Offset<EnhancementsStatus>(nameof(EnhancementsStatus.DngFailure)) == 164
             && Offset<EnhancementsStatus>(nameof(EnhancementsStatus.FlareVisibility)) == 152 && Offset<EnhancementsStatus>(nameof(EnhancementsStatus.TraceTarget)) == 116
@@ -41,8 +42,8 @@ internal static class BindingTests
         check("the binding's DNG camera is enhancements.h's 44 bytes, with its date at 16, its shutter time at 36 and its ISO at 40",
             Marshal.SizeOf<EnhancementsDngInfo>() == 44 && Offset<EnhancementsDngInfo>(nameof(EnhancementsDngInfo.DateTime)) == 16
             && Offset<EnhancementsDngInfo>(nameof(EnhancementsDngInfo.ExposureTimeS)) == 36 && Offset<EnhancementsDngInfo>(nameof(EnhancementsDngInfo.Iso)) == 40);
-        check("the binding's accumulation is enhancements.h's 52 bytes, with its gain at 20, its chromatic aberration at 24, its swirl at 32, its highlight lift at 36 and its CoC at 44",
-            Marshal.SizeOf<EnhancementsAccumulate>() == 52 && Offset<EnhancementsAccumulate>(nameof(EnhancementsAccumulate.Lift)) == 36
+        check("the binding's accumulation is enhancements.h's 56 bytes, with its gain at 20, its chromatic aberration at 24, its swirl at 32, its highlight lift at 36, its CoC at 44 and the shutter's window at 52",
+            Marshal.SizeOf<EnhancementsAccumulate>() == 56 && Offset<EnhancementsAccumulate>(nameof(EnhancementsAccumulate.Window)) == 52 && Offset<EnhancementsAccumulate>(nameof(EnhancementsAccumulate.Lift)) == 36
             && Offset<EnhancementsAccumulate>(nameof(EnhancementsAccumulate.LiftCocPerDiopter)) == 44 && Offset<EnhancementsAccumulate>(nameof(EnhancementsAccumulate.Gain)) == 20
             && Offset<EnhancementsAccumulate>(nameof(EnhancementsAccumulate.ChromaticRed)) == 24 && Offset<EnhancementsAccumulate>(nameof(EnhancementsAccumulate.Swirl)) == 32);
         check("the restart reasons and the scene states count as enhancements.h's", (uint)EnhancementsTraceRestart.Scene == 1 && (uint)EnhancementsTraceRestart.Camera == 4

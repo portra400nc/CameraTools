@@ -24,7 +24,7 @@ namespace CameraTools
                 return;
             var sky = EnviroSky.Instance;
             bool raining = Weather.Raining ?? (sky && sky.isWet);
-            wetness = Mathf.MoveTowards(wetness, raining ? 1 : 0, Time.unscaledDeltaTime / WetnessSeconds);
+            wetness = Mathf.MoveTowards(wetness, raining ? 1 : 0, RealClock.Delta / WetnessSeconds);
             // The sun light shines along its forward axis, so the sun lies the other way.
             var sun = sky ? sky.MainLight : null;
             Vector3 towardSun = sun ? -sun.transform.forward : Vector3.zero;
@@ -33,7 +33,7 @@ namespace CameraTools
             Light = new SkyLight(new Vec3(towardSun.x, towardSun.y, towardSun.z), new Vec3(sunColor.r, sunColor.g, sunColor.b),
                 new Vec3(skyColor.r, skyColor.g, skyColor.b), wetness);
             Enhancements.SetCamera(camera.worldToCameraMatrix, GL.GetGPUProjectionMatrix(camera.nonJitteredProjectionMatrix, false), towardSun,
-                sunColor, skyColor, Supersampling.Sample, wetness, sky ? SkySun(sky) : Vector3.zero);
+                sunColor, skyColor, Supersampling.Sample, wetness, sky ? SkySun(sky) : Vector3.zero, RealClock.VideoDelta);
         }
 
         // The sun disc the sky draws: the game's own sun direction over the sky profile's sun angles, which differ from the

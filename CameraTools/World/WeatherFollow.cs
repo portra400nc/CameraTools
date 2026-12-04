@@ -59,7 +59,7 @@ namespace CameraTools
                 share = 0f;
             }
             if (share < 1f)
-                share = Math.Min(share + Time.unscaledDeltaTime / BlendSeconds, 1f);
+                share = Math.Min(share + RealClock.Delta / BlendSeconds, 1f);
             var look = WeatherLooks.Look(target, values);
             Current = from != null && share < 1f ? WeatherLooks.Between(from, look, share) : look;
             Changed = Current != before;

@@ -13,7 +13,7 @@ namespace CameraTools
 
         public sealed record Solo(Replay Replay, float Started, float? RestoreScale) : Playing(new[] { Replay }, RestoreScale)
         {
-            public float Elapsed => Time.unscaledTime - Started;
+            public float Elapsed => RealClock.Now - Started;
         }
 
         public sealed record Linked(Replay[] All, float? RestoreScale) : Playing(All, RestoreScale);
@@ -49,7 +49,7 @@ namespace CameraTools
         public static void PlaySolo(Replay replay)
         {
             Stop(null);
-            Begin(scale => new PlayState.Solo(replay, Time.unscaledTime, scale), new[] { replay });
+            Begin(scale => new PlayState.Solo(replay, RealClock.Now, scale), new[] { replay });
         }
 
         // Holds a replay at its start for Edit replay, the same way playback shows it.

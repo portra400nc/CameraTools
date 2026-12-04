@@ -45,6 +45,21 @@ A node is one saved camera position. It keeps where the camera is, where it look
 5. To add a handheld look, set **Movement strength** and **Rotation strength** to 0.5.
 6. Close the panel with B, and play the path again.
 
+## Render a video
+
+Render video saves the path as an MP4. CameraTools draws each frame at its own moment in the video, so the video plays smoothly even when the game draws slowly. It needs the ReShade add-on and `ffmpeg.exe` in `Mods/CameraTools`.
+
+1. In the **Paths** tab, under **Video**, pick a **Frame rate** and type a **Resolution**, such as 3840x2160.
+2. Select **Render video**.
+
+   A card shows the progress. Hold B or press Esc to stop and keep the frames rendered so far.
+
+3. The video lands in the `Videos` folder inside ReShade's screenshot folder.
+
+The world moves at the current game speed, so a paused game stays frozen. The time of day moves at the game's usual pace of one hour a minute of video. A time of day you locked in the World tab stays locked.
+
+**Shutter speed** adds motion blur. It needs the Enhancements add-on. The 180° rule, open for half of each frame, looks like film. A shutter longer than a frame leaves trails. **Smoothness** sets how many moments go into each frame, and the render takes about that many times longer. The screen flickers while a shutter renders, but the video does not.
+
 ## Next steps
 
 - **Loop** plays the path over and over.

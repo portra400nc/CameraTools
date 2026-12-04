@@ -34,6 +34,7 @@
     <Compile Include="../CameraTools/Replays/ReplayModel.cs" Link="ReplayModel.cs" />
     <Compile Include="../CameraTools/Capture/SupersamplingModel.cs" Link="SupersamplingModel.cs" />
     <Compile Include="../CameraTools/Capture/ScreenshotModel.cs" Link="ScreenshotModel.cs" />
+    <Compile Include="../CameraTools/Capture/VideoModel.cs" Link="VideoModel.cs" />
     <Compile Include="../CameraTools/Controls/ControlsModel.cs" Link="ControlsModel.cs" />
     <Compile Include="../CameraTools/Controls/PadBinding.cs" Link="PadBinding.cs" />
     <Compile Include="../CameraTools/Core/WindowFocusModel.cs" Link="WindowFocusModel.cs" />

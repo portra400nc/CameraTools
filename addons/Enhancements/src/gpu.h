@@ -577,8 +577,13 @@ namespace enhancements
         // times the cat's-eye weight of lens, with the weight in alpha, additively into sum_; present draws sum.rgb / sum.a
         // where sum.a > 0, and the scene elsewhere, and copies it over the game's HDR scene. Empty when a texture of ours
         // failed; then the sum is not to be trusted.
+        // In shutter mode with a window above 1, present averages the window's video frames instead (present_trails).
         std::optional<GameCall> run_accumulate(const FrameMap &map, const AccumulateTick &tick, const AccumulateSettings &settings,
             const LensSample &lens, bool flip);
+        // The video frames the shutter's last present averaged: below its window when the ring could not be made.
+        uint32_t shutter_window() const { return shutter_window_; }
+        // Frees the shutter's ring, up to 2 GB at 4K, once no shutter runs.
+        void release_trails();
         // The highlight lift over a lens sample's HDR scene (shaders/lift.hlsli), before its gap fill and the sum.
         std::optional<GameCall> run_lift(const FrameMap &map, const AccumulateSettings &settings, const Camera &camera);
 
@@ -657,6 +662,10 @@ namespace enhancements
         void draw_fullscreen(ID3D11PixelShader *shader, ID3D11ShaderResourceView *const *srvs, UINT srv_count, ID3D11RenderTargetView *const *targets,
             UINT target_count, Size size, ID3D11BlendState *blend = nullptr);
         void upload(const struct Constants &constants);
+        // The shutter's trails: the sum's average of video frame `frame` of the generation goes into the ring of the last
+        // whole + 1, the window's running sum takes it in and lets the frame whole before it out, and the sum's average,
+        // with that frame at the window's fraction, is drawn into scene_out_. false when a texture failed: the ring is freed.
+        bool present_trails(const FrameMap &map, struct Constants &constants, uint32_t frame, float window);
         // Copies the normals and depth into their mirrors and syncs scratch, the pass's raw result, to the render size.
         // false when a texture of ours failed.
         bool mirror_gbuffer(const FrameMap &map, Scratch &scratch);
@@ -693,7 +702,7 @@ namespace enhancements
         bool sync_sky_tables(const std::shared_ptr<const Atmosphere> &atmosphere);
         ComPtr<ID3D11ComputeShader> dof_scatter_cs_, cloud_shape_cs_, cloud_sky_cs_;
         ComPtr<ID3D11PixelShader> ao_ps_, ambient_ps_, ambient_specular_ps_, contact_ps_, contact_shadows_ps_, sun_ps_, sun_shadows_ps_, atmosphere_ps_, cloud_map_ps_, clouds_ps_, cloud_sky_ps_, cloud_shadows_ps_, clouds_apply_ps_, clouds_resolve_ps_, clouds_painted_ps_,
-            tonemap_ps_, view_ps_, accumulate_ps_, present_ps_, lift_ps_, wetness_ps_, shafts_ps_, light_shafts_ps_, traced_lights_ps_, character_light_ps_, character_pool_ps_, character_pool_coarse_ps_, character_shadow_ps_, character_sun_ps_, grass_capture_ps_, grass_ps_, grass_apply_ps_, character_balance_ps_, character_balance_adapt_ps_, sky_dome_view_ps_, game_clouds_ps_, game_cloud_layer_ps_, sky_direction_ps_, apply_trace_ps_, gather_average_ps_, gather_filter_ps_, gather_noise_ps_, gather_fit_ps_, gather_refine_ps_,
+            tonemap_ps_, view_ps_, accumulate_ps_, present_ps_, trails_delta_ps_, trails_ps_, lift_ps_, wetness_ps_, shafts_ps_, light_shafts_ps_, traced_lights_ps_, character_light_ps_, character_pool_ps_, character_pool_coarse_ps_, character_shadow_ps_, character_sun_ps_, grass_capture_ps_, grass_ps_, grass_apply_ps_, character_balance_ps_, character_balance_adapt_ps_, sky_dome_view_ps_, game_clouds_ps_, game_cloud_layer_ps_, sky_direction_ps_, apply_trace_ps_, gather_average_ps_, gather_filter_ps_, gather_noise_ps_, gather_fit_ps_, gather_refine_ps_,
             apply_gather_ps_, reflect_apply_ps_, dof_focus_ps_, dof_prefilter_ps_, dof_tiles_ps_, dof_dilate_ps_, dof_gather_ps_, dof_post_ps_, dof_composite_ps_, dof_soften_ps_, dof_behind_ps_,
             dof_sprite_ps_, dof_lift_ps_, dof_display_in_ps_, dof_display_out_ps_, dof_near_ps_, dof_near_mask_ps_, dof_near_fill_ps_, flare_visibility_ps_, flare_ps_,
             dng_ps_, dng_flare_ps_, exposure_meter_ps_, exposure_adapt_ps_;
@@ -801,6 +810,9 @@ namespace enhancements
         Scratch contact_;           // R8_UNORM raw sun visibility, 1 = lit
         Scratch sun_;               // R8_UNORM raw soft sun visibility, 1 = lit
         Scratch sum_;               // R32G32B32A32_FLOAT: rgb the weighted HDR sum, a the weight sum
+        std::vector<Scratch> trails_ring_;  // R11G11B10_FLOAT: the shutter's last video frames' averages, by frame number
+        Scratch trails_window_;     // R32G32B32A32_FLOAT: rgb the sum of the window's whole frames' averages, a their count
+        uint32_t shutter_window_ = 0;
         Scratch aerial_lit_;        // half size, R16_FLOAT: aerial_lit_ps.hlsl's share of lit air
         Scratch shafts_;            // half size, R16G16B16A16_FLOAT: rgb the mist's raw in-scatter, a its transmittance
         Scratch shafts_meters_;     // half size, R16_FLOAT: the meters each ray marched

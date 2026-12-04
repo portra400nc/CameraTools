@@ -7,7 +7,7 @@
 
 #include <stdint.h>
 
-#define ENHANCEMENTS_VERSION 63
+#define ENHANCEMENTS_VERSION 64
 
 // The native tests compile this header on macOS, where there is nothing to export.
 #ifdef _WIN32
@@ -125,6 +125,10 @@ enum
     ENHANCEMENTS_ACCUMULATE_OFF = 0,   // nothing; the sum is kept
     ENHANCEMENTS_ACCUMULATE_ADD,       // adds each marked frame's HDR scene into the sum
     ENHANCEMENTS_ACCUMULATE_PRESENT,   // writes the sum's average over the HDR scene every frame
+    ENHANCEMENTS_ACCUMULATE_SHUTTER,   // a video's shutter: adds each marked frame into the sum like ADD, and on a frame whose
+                                       // lens sample presents, writes the sum's average over the HDR scene and empties the sum
+                                       // for the next video frame; with window above 1, the average of that many video
+                                       // frames' sums. Version 64 added it.
     ENHANCEMENTS_ACCUMULATE_COUNT,
 };
 
@@ -789,6 +793,9 @@ typedef struct EnhancementsAccumulate
     float lift_coc[2];          // the lens's CoC radius in render pixels per diopter, the aperture radius times the focal length
                                 // in render pixels, and the focus's diopters, 1 / its meters: the lift fades in with the CoC
                                 // they give each pixel's depth. Version 60 added it.
+    float window;               // SHUTTER only: how many video frames each presented frame averages, the shutter time
+                                // times the frame rate, so motion leaves trails past 1; a fraction weighs the oldest frame
+                                // by it. Default 1, clamped to 1..64. Version 64 added it.
 } EnhancementsAccumulate;
 
 // A traced shot: while active, every frame runs the trace pass with the gather on over whatever settings are applied,
@@ -945,13 +952,16 @@ typedef struct EnhancementsCamera
     float view_to_clip[16];
     float sun_direction[4];     // xyz: the direction toward the sun in world space, such as minus the sun light's
                                 // forward; any length. Zero or non-finite means no sun: contact shadows add nothing.
-                                // w is unused.
+                                // w: the seconds this frame stands for, while a video renders frame by frame, which the
+                                // passes that move over time step by in place of the time between presents; 0 for those.
+                                // Version 64 added it.
     float sun_color[4];         // rgb: the sun light's color in linear RGB times its intensity; w is unused
     float sky_color[4];         // rgb: the sky's ambient light in linear RGB; w: the weather's wetness, 0 dry to 1 soaked,
                                 // clamped to 0..1, which the wetness pass follows while EnhancementsWetness.wetness is 0
     float lens_sample[4];       // xy: the point in the unit aperture disk the camera was moved to, x right and y up, clamped
                                 // to -1..1; z: the sample's index, a whole number; w: 1 on the one frame of the sample the
-                                // accumulator adds, else 0. All zero when no depth of field is being sampled.
+                                // accumulator adds, 2 when the shutter also presents on it, else 0. All zero when no depth of
+                                // field is being sampled.
     float sky_sun[4];           // xyz: the direction toward the sun disc the sky draws, which Genshin places apart from the sun
                                 // light that casts the shadows; any length, and zero or non-finite means the sky draws it along
                                 // sun_direction. Only the lens flare follows it. w is unused. Version 17 added it, so a binding
@@ -1031,7 +1041,10 @@ typedef struct EnhancementsStatus
     uint32_t trace_lens_index;  // the camera's lens sample index on the last frame the trace pass wrote from its samples, every
                                 // pixel with one, else 0xffffffff: after an anchored shot's move, the frame of that move once
                                 // the pixels the anchor did not see are traced. Version 57 added it.
-    uint32_t reserved_172;
+    uint32_t shutter_window;    // the video frames the shutter's last presented frame averaged, the partly weighted one
+                                // among them, 0 before the first; 1 when the add-on could not hold the window's frames.
+                                // Version 64 added it and shutter_presents, in place of 4 bytes of padding.
+    uint64_t shutter_presents;  // frames the shutter has presented since the add-on loaded, EnhancementsShutterPresents' count
 } EnhancementsStatus;
 
 ENHANCEMENTS_EXPORT uint32_t EnhancementsVersion(void);
@@ -1163,6 +1176,11 @@ ENHANCEMENTS_EXPORT void EnhancementsSetKeepRect(float left, float top, float ri
 // Copies the accumulation's state; it takes effect at the next frame boundary, like EnhancementsApply. A null pointer, or a
 // size too small to hold mode, changes nothing. It works whether settings.enabled is on or not.
 ENHANCEMENTS_EXPORT void EnhancementsSetAccumulate(const EnhancementsAccumulate *accumulate);
+
+// The frames the shutter has presented since the add-on loaded. It rises at the bloom step of each frame the shutter
+// presents, on the render thread, so a ReShade add-on reading it at that frame's present knows whether to keep the frame.
+// Version 64 added it.
+ENHANCEMENTS_EXPORT uint64_t EnhancementsShutterPresents(void);
 
 // Copies the shot's state; it takes effect at the next frame boundary, like EnhancementsApply, and EnhancementsStatus.shot_active
 // follows a frame later. A null pointer, a size too small to hold active, or active 0 ends the shot, and the applied

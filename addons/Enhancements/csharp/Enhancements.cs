@@ -502,7 +502,7 @@ namespace CameraToolsEnhancements
     }
 
     // ENHANCEMENTS_ACCUMULATE_* in enhancements.h, in order.
-    internal enum EnhancementsAccumulateMode : uint { Off, Add, Present }
+    internal enum EnhancementsAccumulateMode : uint { Off, Add, Present, Shutter }
 
     // EnhancementsAccumulate in enhancements.h, field for field.
     [StructLayout(LayoutKind.Sequential)]
@@ -521,11 +521,12 @@ namespace CameraToolsEnhancements
         public float LiftThreshold;     // how far above its surroundings out-of-focus light starts to lift
         public float LiftCocPerDiopter; // the lens's CoC radius in render pixels per diopter from focus
         public float LiftFocusDiopters; // 1 / the focus distance in meters
+        public float Window;            // Shutter only: the video frames each presented frame averages, 0 reads as 1
     }
 
     // EnhancementsCamera.lens_sample in enhancements.h: the aperture point the camera was moved to, x right and y up in the unit
-    // disk, the sample's index, and whether the accumulator adds this frame.
-    internal readonly record struct LensSample(float X, float Y, uint Index, bool Mark);
+    // disk, the sample's index, whether the accumulator adds this frame, and whether the shutter presents on it.
+    internal readonly record struct LensSample(float X, float Y, uint Index, bool Mark, bool Present = false);
 
     // EnhancementsVariant in enhancements.h: a 32-byte UTF-8 name, then the settings.
     [StructLayout(LayoutKind.Sequential)]
@@ -737,14 +738,15 @@ namespace CameraToolsEnhancements
         public EnhancementsDngState DngState;
         public EnhancementsDngFailure DngFailure;   // while DngState is Failed
         public uint TraceLensIndex;     // the lens sample of the last frame the trace wrote from its samples, every pixel with one
-        public uint Reserved172;
+        public uint ShutterWindow;      // the video frames the shutter's last presented frame averaged, 0 before the first
+        public ulong ShutterPresents;   // video frames the shutter has presented since the add-on loaded
     }
 
     // The only class that knows CameraToolsEnhancements.addon64.
     internal static class Enhancements
     {
         private const string ModuleName = "CameraToolsEnhancements.addon64";
-        private const uint Version = 63;
+        private const uint Version = 64;
         private const float LookInterval = 1f;
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -823,7 +825,8 @@ namespace CameraToolsEnhancements
         private sealed record AddOn(IntPtr Module, ApplyCall Apply, SetCameraCall SetCamera, GetStatusCall GetStatus, DescribeCall Describe, CompareCall Compare,
             SetAccumulateCall SetAccumulate, DepthAtCall DepthAt, CaptureSceneCall CaptureScene, SaveTraceCall SaveTrace, SetShotCall SetShot, SaveFrameCall SaveFrame,
             DevelopDngCall DevelopDng, WriteDngCall WriteDng, SetShotLightsCall SetShotLights, SetGameLightsCall SetGameLights,
-            SetCharacterLightsCall SetCharacterLights, SetCelestialCall SetCelestial, GetWorldLightCall GetWorldLight, SetKeepRectCall SetKeepRect);
+            SetCharacterLightsCall SetCharacterLights, SetCelestialCall SetCelestial, GetWorldLightCall GetWorldLight, SetKeepRectCall SetKeepRect,
+            IntPtr ShutterPresents);
 
         private static readonly float[] camera = new float[52];
         private static readonly byte[] line = new byte[512];
@@ -874,8 +877,10 @@ namespace CameraToolsEnhancements
         // being sampled. wetness is the weather's, 0 dry to 1 soaked, which the wetness pass follows while
         // Settings.Wetness.Wetness is 0. towardSkySun is the direction toward the sun disc the sky draws, which Genshin places
         // apart from the shadows' sun light; only the lens flare follows it, and Vector3.zero means along towardSun.
+        // frameSeconds is the time this frame stands for while a video renders frame by frame, which the add-on's clouds,
+        // autofocus and exposure step by, and 0 otherwise.
         public static void SetCamera(Matrix4x4 worldToView, Matrix4x4 viewToClip, Vector3 towardSun, Color sunColor, Color skyColor, LensSample lens,
-            float wetness, Vector3 towardSkySun)
+            float wetness, Vector3 towardSkySun, float frameSeconds)
         {
             if (addOn == null)
                 return;
@@ -884,7 +889,7 @@ namespace CameraToolsEnhancements
             camera[32] = towardSun.x;
             camera[33] = towardSun.y;
             camera[34] = towardSun.z;
-            camera[35] = 0;
+            camera[35] = frameSeconds;
             camera[36] = sunColor.r;
             camera[37] = sunColor.g;
             camera[38] = sunColor.b;
@@ -896,7 +901,7 @@ namespace CameraToolsEnhancements
             camera[44] = lens.X;
             camera[45] = lens.Y;
             camera[46] = lens.Index;
-            camera[47] = lens.Mark ? 1 : 0;
+            camera[47] = lens.Present ? 2 : lens.Mark ? 1 : 0;
             camera[48] = towardSkySun.x;
             camera[49] = towardSkySun.y;
             camera[50] = towardSkySun.z;
@@ -945,6 +950,10 @@ namespace CameraToolsEnhancements
         // Mode is Add, each frame whose camera came with a marked lens sample is added into the sum, which a new Generation
         // empties first; Status.AccumGeneration and AccumSamples follow. While Mode is Present, the sum's average times Gain
         // replaces the HDR scene before the game's bloom and tone map.
+        // EnhancementsShutterPresents' address, for a ReShade add-on that keeps only the frames the shutter presents, or zero
+        // while the add-on is not connected. It stays valid while the add-on stays loaded, its stub forwarding across reloads.
+        public static IntPtr ShutterPresentsAddress => addOn?.ShutterPresents ?? IntPtr.Zero;
+
         public static void SetAccumulate(EnhancementsAccumulate accumulate)
         {
             if (addOn == null)
@@ -1183,14 +1192,15 @@ namespace CameraToolsEnhancements
                 || !TryExport<SetCharacterLightsCall>(module, "EnhancementsSetCharacterLights", out var setCharacterLights)
                 || !TryExport<SetCelestialCall>(module, "EnhancementsSetCelestial", out var setCelestial)
                 || !TryExport<GetWorldLightCall>(module, "EnhancementsGetWorldLight", out var getWorldLight)
-                || !TryExport<SetKeepRectCall>(module, "EnhancementsSetKeepRect", out var setKeepRect))
+                || !TryExport<SetKeepRectCall>(module, "EnhancementsSetKeepRect", out var setKeepRect)
+                || !NativeLibrary.TryGetExport(module, "EnhancementsShutterPresents", out IntPtr shutterPresents))
             {
                 MelonLogger.Warning($"Enhancements: {ModuleName} version {found} is missing an export.");
                 return;
             }
             rejected = IntPtr.Zero;
             addOn = new AddOn(module, apply, setCamera, getStatus, describe, compare, setAccumulate, depthAt, captureScene, saveTrace, setShot, saveFrame,
-                developDng, writeDng, setShotLights, setGameLights, setCharacterLights, setCelestial, getWorldLight, setKeepRect);
+                developDng, writeDng, setShotLights, setGameLights, setCharacterLights, setCelestial, getWorldLight, setKeepRect, shutterPresents);
             kept = null;
             Connections++;
             MelonLogger.Msg($"Enhancements: connected to {ModuleName} version {found}.");

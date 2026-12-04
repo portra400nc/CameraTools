@@ -22,6 +22,7 @@ ScreenshotTests.Run(Check);
 CelestialTests.Run(Check);
 LensSamplerTests.Run(Check);
 LimbTests.Run(Check);
+VideoTests.Run(Check);
 
 Console.WriteLine($"CameraTools tests: {failures} failed");
 return failures == 0 ? 0 : 1;
