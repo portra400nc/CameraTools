@@ -21,7 +21,7 @@ namespace CameraTools
             if (Time.unscaledTime < nextLook)
                 return;
             nextLook = Time.unscaledTime + 0.5f;
-            var pool = GameObject.Find("EffectPool");
+            var pool = ScenePath.Find("/EffectPool");
             if (pool == null)
                 return;
             var root = pool.transform;

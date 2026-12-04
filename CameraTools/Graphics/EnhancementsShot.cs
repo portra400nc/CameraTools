@@ -571,10 +571,16 @@ namespace CameraTools
         // The game's own point and spot lights within GameLightReach of eye, nearest first, at most the add-on's count, without
         // the far lights.
         internal static EnhancementsShotLight[] GameLightsNear(Vector3 eye)
+            => Nearest(eye, UnityEngine.Object.FindObjectsOfType(Il2CppType.Of<Light>()).Select(o => o.Cast<Light>())
+                .Where(light => light.isActiveAndEnabled && light.type is LightType.Point or LightType.Spot && !Lights.IsOurs(light) && !IsFarLight(light)));
+
+        // The same from SceneLights' last pass, which is up to a few seconds old, without a scene-wide search.
+        internal static EnhancementsShotLight[] GameLightsNear(Vector3 eye, IReadOnlyList<SceneLights.Found> known)
+            => Nearest(eye, known.Where(lamp => Vector3.Distance(lamp.Position, eye) <= GameLightReach + 1f && lamp.Light != null).Select(lamp => lamp.Light));
+
+        private static EnhancementsShotLight[] Nearest(Vector3 eye, IEnumerable<Light> lights)
         {
-            return UnityEngine.Object.FindObjectsOfType(Il2CppType.Of<Light>()).Select(o => o.Cast<Light>())
-                .Where(light => light.isActiveAndEnabled && !Lights.IsOurs(light) && !SkillLight.IsTwin(light) && light.intensity > 0 && light.type is LightType.Point or LightType.Spot
-                    && !IsFarLight(light))
+            return lights.Where(light => light.isActiveAndEnabled && !SkillLight.IsTwin(light) && light.intensity > 0)
                 .Select(light => (light, distance: Vector3.Distance(light.transform.position, eye)))
                 .Where(l => l.distance <= GameLightReach).OrderBy(l => l.distance).Take(EnhancementsShotLight.MaxGame)
                 .Select(l => ToShotLight(l.light, l.light.shadows != LightShadows.None ? EnhancementsShotLight.Shadows : 0)).ToArray();

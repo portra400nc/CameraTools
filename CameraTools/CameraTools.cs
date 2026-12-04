@@ -147,6 +147,7 @@ namespace CameraTools
             Graphics.Update();
             TimeOfDay.Update();
             Weather.Update();
+            SceneLights.Update();
             NightSky.Update(CameraToolsEnhancements.Enhancements.Connected && EnhancementsModel.SkyDrawn(EnhancementsControl.RunningValues));
 
             if (freecamActive && !camera)

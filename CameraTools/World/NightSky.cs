@@ -240,7 +240,7 @@ namespace CameraTools
             if (Time.unscaledTime < lampsAt || !camera)
                 return;
             lampsAt = Time.unscaledTime + LampsEvery;
-            Enhancements.SetGameLights(EnhancementsShot.GameLightsNear(camera.transform.position));
+            Enhancements.SetGameLights(EnhancementsShot.GameLightsNear(camera.transform.position, SceneLights.Current));
         }
 
         // The ambient pass's multiple this frame, for the probe.
@@ -474,7 +474,7 @@ namespace CameraTools
         }
     }
 
-    // The game's own lamps near the active character (point and spot Lights), found again each second, and their light on
+    // The game's own lamps near the active character (point and spot Lights of SceneLights), picked again each second, and their light on
     // it as Genshin lights a surface facing them (shaders/local_light.hlsli): color times intensity to the power 2.2, over
     // 1 + 25 x^2 with x the distance over the range, faded over the last fifth of the range, a spot's cone ramped.
     internal static class Lamps
@@ -493,13 +493,10 @@ namespace CameraTools
             {
                 findAt = Time.unscaledTime + FindEvery;
                 near.Clear();
-                foreach (var o in UnityEngine.Object.FindObjectsOfType(Il2CppType.Of<Light>()))
-                {
-                    var light = o.Cast<Light>();
-                    if (light.type is LightType.Point or LightType.Spot && !Lights.IsOurs(light) && !SkillLight.IsOurs(light) && !EnhancementsShot.IsFarLight(light)
-                        && Vector3.Distance(light.transform.position, at) <= Math.Max(light.range, 0f) + 1f && light.range <= Reach * 4)
-                        near.Add(light);
-                }
+                foreach (var lamp in SceneLights.Current)
+                    if (Vector3.Distance(lamp.Position, at) <= Math.Max(lamp.Range, 0f) + 1f && lamp.Range <= Reach * 4 && lamp.Light != null
+                        && !SkillLight.IsOurs(lamp.Light))
+                        near.Add(lamp.Light);
             }
             float sum = 0f;
             foreach (var light in near)

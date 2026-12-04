@@ -11,8 +11,9 @@ namespace CameraTools
         private const float BoardScanInterval = 0.25f;
         private const string BoardRoot = "AvatarBoardCanvasV2(Clone)";
 
-        // The pages photo mode hides (both carry the game's MonoSpecificUIHide). Their Animators write the same CanvasGroup,
-        // so the fade is applied every frame and the group's own values are put back when the HUD shows again.
+        // The pages photo mode hides (both carry the game's MonoSpecificUIHide), and the group's own values are put back when
+        // the HUD shows again. The main page's UI effects stayed in view under a group of CameraTools' own on its parent, so
+        // the page's own group is faded.
         private static readonly Faded[] Pages =
         {
             new("/Canvas/Pages/InLevelMainPage/GrpMainPage", KeepDamageNumbers),
@@ -79,7 +80,8 @@ namespace CameraTools
             private readonly string path;
             private readonly Action<GameObject> found;
             private CanvasGroup group;
-            private (float Alpha, bool Raycasts)? saved;
+            private Animator animator;
+            private (float Alpha, bool Raycasts, bool Animating)? saved;
             private float nextLook;
 
             public Faded(string path, Action<GameObject> found)
@@ -96,23 +98,35 @@ namespace CameraTools
                     if (!hidden || Time.unscaledTime < nextLook)
                         return;
                     nextLook = Time.unscaledTime + LookInterval;
-                    var target = GameObject.Find(path);
+                    var target = ScenePath.Find(path);
                     group = target ? target.GetComponent<CanvasGroup>() : null;
                     if (!group)
                         return;
+                    animator = target.GetComponent<Animator>();
                     CameraTools.LogOnce($"HUD: hiding {path}.");
                     found?.Invoke(target);
                 }
                 if (hidden)
                 {
-                    saved ??= (group.alpha, group.blocksRaycasts);
-                    group.alpha = 0f;
-                    group.blocksRaycasts = false;
+                    if (saved == null)
+                    {
+                        // The page's Animator wrote the group back every frame, and each write passed down the whole page,
+                        // 3 ms a frame on the Deck, so it rests while the page is hidden.
+                        saved = (group.alpha, group.blocksRaycasts, animator && animator.enabled);
+                        if (animator)
+                            animator.enabled = false;
+                    }
+                    if (group.alpha != 0f)
+                        group.alpha = 0f;
+                    if (group.blocksRaycasts)
+                        group.blocksRaycasts = false;
                 }
-                else if (saved is var (alpha, raycasts))
+                else if (saved is var (alpha, raycasts, animating))
                 {
                     group.alpha = alpha;
                     group.blocksRaycasts = raycasts;
+                    if (animating && animator)
+                        animator.enabled = true;
                     saved = null;
                 }
             }
