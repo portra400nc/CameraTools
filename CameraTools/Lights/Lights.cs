@@ -408,7 +408,19 @@ namespace CameraTools
             return (point, ScreenPoint.Of(camera, aim.ToUnity()));
         }
 
-        public static Camera Camera() => CameraTools.maincam ? CameraTools.maincam : UnityEngine.Camera.main;
+        // Before the free camera first finds the game's camera, Camera.main, which searches the scene's tagged objects on every
+        // call: 3 ms on the Deck, paid three times a frame by the light markers, the lights and Skill light. The camera it
+        // gives is kept while it lives and stays enabled.
+        public static Camera Camera()
+        {
+            if (CameraTools.maincam)
+                return CameraTools.maincam;
+            if (!tagged || !tagged.isActiveAndEnabled)
+                tagged = UnityEngine.Camera.main;
+            return tagged;
+        }
+
+        private static Camera tagged;
 
         // After the free camera has moved, so lights that follow the camera are where it is this frame.
         public static void Update()

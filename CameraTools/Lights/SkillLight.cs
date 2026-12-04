@@ -44,6 +44,13 @@ namespace CameraTools
         private static readonly Dictionary<string, Color> characterHues = new();
         private static readonly Lamp[] lamps = new Lamp[MaxLights];
         private static Il2CppStructArray<ParticleSystem.Particle> particles;
+        // The skill objects among the gadgets, with their characters, and when the gadgets are walked for them next.
+        private const float GadgetScan = 0.25f;
+        private static readonly List<(Transform Root, string Owner)> skillObjects = new();
+        private static float gadgetsAt;
+        // Gadgets whose names held no character's, by pointer, with how many characters had shown effects then: those the
+        // last walk met, and those this one has.
+        private static Dictionary<IntPtr, int> strangers = new(), strangersNext = new();
         // What has been lit, logged once each.
         private static readonly HashSet<string> logged = new();
 
@@ -74,7 +81,7 @@ namespace CameraTools
             }
             if (!pool)
             {
-                var found = GameObject.Find("/EffectPool");
+                var found = ScenePath.Find("/EffectPool");
                 if (!found)
                 {
                     Clear();
@@ -88,9 +95,14 @@ namespace CameraTools
                 systems.Clear();
                 renderers.Clear();
                 colors.Clear();
+                strangers.Clear();
             }
             if (!gadgets)
-                gadgets = GameObject.Find("/EntityRoot/OtherGadgetRoot")?.transform;
+            {
+                gadgets = ScenePath.Find("/EntityRoot/OtherGadgetRoot")?.transform;
+                skillObjects.Clear();
+                gadgetsAt = 0f;
+            }
             var live = new List<Live>();
             FindEffects(live, Time.frameCount % 4 == 0);
             if (gadgets)
@@ -302,13 +314,27 @@ namespace CameraTools
         }
 
         // The objects the party's skills leave in the world, by a name that holds a character's name from their effects
-        // (SkillObj_Mitya_Partner_Enhance), lit steadily at the center of what they draw, in that character's hue.
+        // (SkillObj_Mitya_Partner_Enhance), lit steadily at the center of what they draw, in that character's hue. Each gadget
+        // the walk touches costs an interop object, which walking them all every frame turned into 22 KB of garbage a frame
+        // and a collection every few seconds on the Deck, so they are walked every GadgetScan seconds for the skill objects.
         private static void FindObjects(List<Live> live)
         {
-            for (int i = 0; i < gadgets.childCount; i++)
+            if (Time.unscaledTime >= gadgetsAt)
             {
-                var root = gadgets.GetChild(i);
-                if (!root.gameObject.activeInHierarchy || ObjectOwner(root) is not { } owner || !characterHues.TryGetValue(owner, out var hue))
+                gadgetsAt = Time.unscaledTime + GadgetScan;
+                skillObjects.Clear();
+                strangersNext.Clear();
+                for (int i = 0; i < gadgets.childCount; i++)
+                {
+                    var gadget = gadgets.GetChild(i);
+                    if (ObjectOwner(gadget) is { } found)
+                        skillObjects.Add((gadget, found));
+                }
+                (strangers, strangersNext) = (strangersNext, strangers);
+            }
+            foreach (var (root, owner) in skillObjects)
+            {
+                if (!root || !root.gameObject.activeInHierarchy || !characterHues.TryGetValue(owner, out var hue))
                     continue;
                 if (!renderers.TryGetValue(root.Pointer, out var list))
                     renderers[root.Pointer] = list = root.GetComponentsInChildren<Renderer>(true).ToArray();
@@ -350,11 +376,19 @@ namespace CameraTools
         {
             if (!owners.TryGetValue(root.Pointer, out string owner))
             {
+                if (strangers.TryGetValue(root.Pointer, out int known) && known == characterHues.Count)
+                {
+                    strangersNext[root.Pointer] = known;
+                    return null;
+                }
                 string name = root.name;
                 owner = name.Split('_', '(', ')').FirstOrDefault(characterHues.ContainsKey);
-                // Not cached while no character matches: the character's first effect may still come.
+                // Asked again once another character's effects have shown: the character's first effect may still come.
                 if (owner == null)
+                {
+                    strangersNext[root.Pointer] = characterHues.Count;
                     return null;
+                }
                 owners[root.Pointer] = owner;
                 labels[root.Pointer] = name;
             }
