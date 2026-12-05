@@ -4,7 +4,10 @@
 // and, by Fresnel's law, what the surface mirrors on small waves: the scene in front of it where the frame shows it,
 // else the physical sky and the clouds in it, and the sun's and the moon's glints. The glints and the sunlight in the
 // water's own color take the shadow mask's light at the pixel: the bed's under it, which a traced shot's mask holds
-// traced. Everything is in the physical sky's units, so the water darkens with the night as the sky does.
+// traced. In a traced shot the sky's light in the water's own color, and the sky the surface mirrors where the frame
+// shows nothing, take the share of the sky the bed under the pixel sees, so water under a deck or a bridge darkens with
+// it instead of glowing as open water. Everything is in the physical sky's units, so the water darkens with the night as
+// the sky does.
 #include "common.hlsli"
 #include "sky.hlsli"
 #include "sky_octahedron.hlsli"
@@ -19,6 +22,7 @@ Texture2D<float4> view_moon_mie : register(t20);
 Texture2D<float4> view_rest : register(t21);
 Texture2D<float4> cloud_sky : register(t22);        // cloud_sky_ps.hlsl's: the clouds' light and opacity by direction
 Texture2D<float2> shadow_mask : register(t23);      // the game's shadow mask as the first water draw found it: .x the light
+Texture2D<float> traced_sky : register(t24);        // apply_trace_ps.hlsl's share of the sky each pixel sees, in a traced shot
 SamplerState linear_wrap : register(s3);
 
 static const float kWaterF0 = 0.02;                 // Fresnel at normal incidence, water against air
@@ -235,7 +239,11 @@ float4 main(float4 position : SV_Position) : SV_Target0
     float3 r = sky_view_from_world(r_world);
     float3 toward_sky = normalize(float3(r_world.x, max(r_world.y, 0.01), r_world.z));
     float4 clouds = cloud_sky.SampleLevel(linear_wrap, octahedron_uv(toward_sky), 0);
-    float3 sky = air_light(toward_sky) * sky_scale * (1 - saturate(clouds.a)) + max(clouds.rgb, 0);
+    // The share of the sky the bed under the pixel sees; 1 outside a traced shot.
+    uint2 sky_size;
+    traced_sky.GetDimensions(sky_size.x, sky_size.y);
+    float sky_seen = sky_size.x > 0 ? traced_sky.Load(int3(pixel, 0)) : 1;
+    float3 sky = (air_light(toward_sky) * sky_scale * (1 - saturate(clouds.a)) + max(clouds.rgb, 0)) * sky_seen;
     float4 met = reflected_scene(at, r);
     float3 mirrored = lerp(sky, met.rgb, met.a);
 
@@ -267,7 +275,7 @@ float4 main(float4 position : SV_Position) : SV_Target0
     shadow_mask.GetDimensions(mask_size.x, mask_size.y);
     float lit = mask_size.x > 0 ? shadow_mask.Load(int3(pixel, 0)).x : 1;
     // The water's own color: the sky's and the sun's light scattered back by the water it lies in.
-    float3 lit_by = (air_light(float3(0, 1, 0)) * kSkyPi + lit * (sky_light_at(sky_viewer_radius(), sky_toward_sun.y) * max(sky_toward_sun.y, 0)
+    float3 lit_by = (air_light(float3(0, 1, 0)) * kSkyPi * sky_seen + lit * (sky_light_at(sky_viewer_radius(), sky_toward_sun.y) * max(sky_toward_sun.y, 0)
         + sky_light_at(sky_viewer_radius(), sky_toward_moon.y) * sky_moon_illuminance * max(sky_toward_moon.y, 0))) * sky_scale;
     float3 body = lit_by * float3(0.004, 0.012, 0.014) * (1 - through);
     float3 bed = scene.Load(int3(pixel, 0));

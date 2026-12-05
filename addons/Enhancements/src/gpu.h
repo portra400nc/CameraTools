@@ -651,7 +651,7 @@ namespace enhancements
 
     private:
         // The pixel shader resource slots a draw of the game's binds, which draw_in_place saves and puts back.
-        static constexpr UINT kGameSlots = 24;
+        static constexpr UINT kGameSlots = 25;
         // The stops the last tone map added, or null when it metered none.
         ID3D11ShaderResourceView *last_auto_exposure() const { return exposure_kept_ ? exposure_[exposure_at_ ^ 1].srv() : nullptr; }
         // Draws the game's draw with ps and srvs (kGameSlots of them) and our samplers and constants, at blend, or at the
@@ -767,6 +767,7 @@ namespace enhancements
             back_buffer_, sun_atlas_, albedo_, material_id_, albedo_out_, specular_in_, specular_out_, reflection_in_, reflection_out_, smoothness_in_, smoothness_out_;
         Scratch ao_;                // R8_UNORM raw occlusion, 1 = open
         Scratch traced_foliage_;    // R8_UNORM the trace's shade on grass and leaves, 1 elsewhere
+        Scratch traced_sky_;        // R8_UNORM the trace's occlusion, the share of the sky each pixel sees, for the water
         Scratch leaves_;            // RGBA8 the leaves' copy: a leaf's albedo as stored and its sunlight, zero elsewhere
         Scratch leaf_normals_;      // RGBA8 the leaves' world normals, and a mark for trees' and bushes' leaves
         Scratch leaf_light_;        // RGBA16F the diffuse irradiance on the leaves
@@ -806,6 +807,7 @@ namespace enhancements
         ComPtr<ID3D11ComputeShader> grass_copy_vertices_cs_, grass_copy_indices_cs_;
         bool grass_fresh_ = false;  // capture_grass wrote grass_ this frame and the grass pass has not used it
         bool leaves_fresh_ = false; // capture_leaves wrote leaves_ this frame and the transmission pass has not used it
+        uint64_t traced_sky_frame_ = UINT64_MAX;   // the frame whose trace apply draw wrote traced_sky_
         bool traced_foliage_fresh_ = false; // the trace's apply draw wrote traced_foliage_ this frame and bloom has not used it
         Scratch contact_;           // R8_UNORM raw sun visibility, 1 = lit
         Scratch sun_;               // R8_UNORM raw soft sun visibility, 1 = lit

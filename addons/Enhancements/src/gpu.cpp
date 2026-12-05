@@ -1157,13 +1157,16 @@ namespace enhancements
         c->PSSetConstantBuffers(1, 1, traced);
         // Grass's and leaves' shade for the traced foliage pass at bloom.
         traced_foliage_fresh_ = frame.traced && (settings.ao || settings.sun) && traced_foliage_.sync(d, map.render, DXGI_FORMAT_R8G8_UNORM);
-        if (write_mask || write_ao || view == View::trace || traced_foliage_fresh_)
+        // The share of the sky each pixel sees, for the water drawn over it later in the frame.
+        const bool write_sky = frame.traced && settings.ao && traced_sky_.sync(d, map.render, DXGI_FORMAT_R8_UNORM);
+        traced_sky_frame_ = write_sky ? frame_ : UINT64_MAX;
+        if (write_mask || write_ao || view == View::trace || traced_foliage_fresh_ || write_sky)
         {
             ID3D11ShaderResourceView *const srvs[] = { mask ? shadow_mask_in_.srv() : nullptr, normals_.srv(), depth_.srv(), depth_.stencil_srv(), nullptr, trace.history_srv(),
                 irradiance_in_.srv(), materials ? material_id_.srv() : nullptr };
             ID3D11RenderTargetView *const targets[] = { write_mask ? shadow_mask_out_.rtv() : nullptr, write_ao ? irradiance_out_.rtv() : nullptr,
-                view == View::trace ? trace_view_.rtv() : nullptr, traced_foliage_fresh_ ? traced_foliage_.rtv() : nullptr };
-            draw_fullscreen(apply_trace_ps_.Get(), srvs, 8, targets, 4, map.render);
+                view == View::trace ? trace_view_.rtv() : nullptr, traced_foliage_fresh_ ? traced_foliage_.rtv() : nullptr, write_sky ? traced_sky_.rtv() : nullptr };
+            draw_fullscreen(apply_trace_ps_.Get(), srvs, 8, targets, 5, map.render);
         }
         if (write_gather || shown != GatherView::none)
         {
@@ -3451,6 +3454,7 @@ namespace enhancements
         ours[21] = sky_view_[4].srv();
         ours[22] = cloud_sky_frame_ + 8 >= frame && cloud_sky_frame_ != 0 ? cloud_sky_.srv() : nullptr;
         ours[23] = water_mask_copied_ ? water_mask_.srv() : nullptr;
+        ours[24] = traced_sky_frame_ == frame_ ? traced_sky_.srv() : nullptr;
         // The game draws some water in overlapping meshes, and the change added twice drew a straight, deeper blue strip
         // where two met (2026-11-24, Inazuma's harbor): the marks let each surface's water into a pixel once a frame. The
         // UAV takes the last slot, after any render target the game's water draw binds.
