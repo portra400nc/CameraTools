@@ -148,11 +148,18 @@ namespace CameraTools
             }
         }
 
-        // The bounce's method until the UI picks it: Hybrid, the bounce from the game's own pictures of the surfaces, or Physical,
-        // a path tracer's from the albedos and the lights. Hybrid by default since 2026-12-03, whose porches and arches keep the
-        // light and warmth Physical's dark albedos lose.
+        // The Bounce method row: Hybrid, the bounce from the game's own pictures of the surfaces, or Physical, a path tracer's
+        // from the albedos and the lights. Hybrid by default since 2026-12-03, whose porches and arches keep the light and
+        // warmth Physical's dark albedos lose.
         public static EnhancementsBounceMethod BounceMethod
-            => Enum.TryParse(bounceMethod.Value, true, out EnhancementsBounceMethod method) && Enum.IsDefined(method) ? method : EnhancementsBounceMethod.Hybrid;
+        {
+            get => Enum.TryParse(bounceMethod.Value, true, out EnhancementsBounceMethod method) && Enum.IsDefined(method) ? method : EnhancementsBounceMethod.Hybrid;
+            set
+            {
+                bounceMethod.Value = value.ToString();
+                MelonPreferences.Save();
+            }
+        }
 
         public static float BounceStrength
         {

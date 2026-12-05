@@ -29,7 +29,6 @@ namespace CameraTools
         public static float NightStops { get; set; } = 30f;
 
         private static MelonPreferences_Entry<int> savedDays;
-        private static MelonPreferences_Entry<bool> gammaFix;
         private static int days;
         private static float? lastHour;
 
@@ -42,7 +41,6 @@ namespace CameraTools
         private static Quaternion gameRotation, ourRotation;
         private static Color gameColor, ourColor;
         private static float gameIntensity, ourIntensity;
-        private static float dayLight = MeasuredDayLight;
         private static Color dayColor;
         private static float dayIntensity = -1f;
         private static float dayAmbient = AmbientLuminance(MeasuredDayAmbientSky, MeasuredDayAmbientGround);
@@ -62,25 +60,18 @@ namespace CameraTools
             savedDays = MelonPreferences.CreateCategory("CameraToolsEnhancements").CreateEntry("SkyDays", 0,
                 description: "The physical sky's day count, which the moon's phase follows. It gains a day each time the sky's hour passes midnight.");
             days = savedDays.Value;
-            gammaFix = MelonPreferences.CreateCategory("CameraToolsEnhancements").CreateEntry("LightGammaFix", true,
-                description: "Whether the main light is read and written through the game's 2.2 gamma; off is the bright sun of before 2026-11-27. The probe toggles it.");
         }
 
-        // The A/B test of the main light's gamma: off, the sun and the moon light the world as before 2026-11-27.
+        // The Sunlight row: Physical reads and writes the main light through the game's 2.2 gamma, and Bright is the sun of
+        // before 2026-11-27, about three times as strong against the sky. The probe's A/B switch sets the row.
         public static bool LightGammaFix
         {
-            get => gammaFix?.Value ?? true;
-            set
-            {
-                if (gammaFix == null)
-                    return;
-                gammaFix.Value = value;
-                MelonPreferences.Save();
-                if (dayIntensity >= 0f)
-                    dayLight = DayLightOf(dayColor, dayIntensity);
-                Log($"the main light's gamma fix is {(value ? "on" : "off")}; the game's day light {dayLight:0.###}.");
-            }
+            get => (int)EnhancementsControl.RunningValues[Enhancement.Sunlight] == EnhancementsModel.SunPhysical;
+            set => EnhancementsControl.SetSunlight(value ? EnhancementsModel.SunPhysical : EnhancementsModel.SunBright);
         }
+
+        // The game's day light, from its main light by day, in the Sunlight row's terms.
+        private static float DayLight => dayIntensity >= 0f ? DayLightOf(dayColor, dayIntensity) : MeasuredDayLight;
 
         // Before the gamma fix the moon lit the world three times its real light, which made up for the gamma it lacked.
         private const float MoonBoostWithoutGammaFix = 3f;
@@ -367,13 +358,12 @@ namespace CameraTools
                 {
                     dayColor = main.color;
                     dayIntensity = main.intensity;
-                    dayLight = DayLightOf(dayColor, dayIntensity);
                 }
             }
             if (towardSun.Y > DaySun)
                 dayAmbient = AmbientLuminance(RenderSettings.ambientSkyColor, RenderSettings.ambientGroundColor);
             if (fresh)
-                Log($"the main light follows the sky's bodies; the game's day light {dayLight:0.###}, its day ambient {dayAmbient:0.###}.");
+                Log($"the main light follows the sky's bodies; the game's day light {DayLight:0.###}, its day ambient {dayAmbient:0.###}.");
             held = main;
         }
 
@@ -411,7 +401,7 @@ namespace CameraTools
             var c = new EnhancementsCelestial
             {
                 SunX = towardSun.X, SunY = towardSun.Y, SunZ = towardSun.Z,
-                DayLight = dayLight, TwilightPower = TwilightPower, NightStops = NightStops, Days = (float)Days, AmbientScale = 1f, VegetationScale = 1f,
+                DayLight = DayLight, TwilightPower = TwilightPower, NightStops = NightStops, Days = (float)Days, AmbientScale = 1f, VegetationScale = 1f,
             };
             if (placed is { } p)
             {

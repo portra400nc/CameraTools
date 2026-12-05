@@ -139,6 +139,14 @@ namespace CameraTools
             var readers = new Func<float?>[writers.Length];
             foreach (var field in EnhancementsModel.Fields)
                 (readers[(int)field.Id], writers[(int)field.Id]) = Entry(category, field);
+            // The hidden LightGammaFix preference became the Sunlight row: off was the bright sun.
+            var gammaFix = category.CreateEntry("LightGammaFix", true, is_hidden: true);
+            if (!gammaFix.Value)
+            {
+                writers[(int)Enhancement.Sunlight](EnhancementsModel.SunBright);
+                Log("LightGammaFix was off, so Sunlight is Bright.");
+            }
+            category.DeleteEntry("LightGammaFix");
             if (oldPhysical && readers[(int)Enhancement.AmbientLight]() == 1f)
             {
                 writers[(int)Enhancement.PhysicalSky](1f);
@@ -247,6 +255,9 @@ namespace CameraTools
         }
 
         private static void Change(Enhancement id, float value) => Set(EnhancementsModel.Edit(Values, id, value));
+
+        // The Sunlight row from the probe's A/B switch.
+        public static void SetSunlight(int choice) => Change(Enhancement.Sunlight, choice);
 
         // Every switch and value of the category back to its default: everything off. The depth of field has no row here
         // and stays.
