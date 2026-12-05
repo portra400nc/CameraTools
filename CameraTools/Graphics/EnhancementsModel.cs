@@ -23,7 +23,7 @@ namespace CameraTools
         ToneMap, ToneMapCurve, ToneMapExposure, ToneMapAutoExposure, ToneMapBloom, ToneMapSaturation, ToneMapContrast, ToneMapShadows, ToneMapHighlights,
         LensFlare, LensFlareSource, LensFlareX, LensFlareY, LensFlareStrength, LensFlareArcs, LensFlareRainbow, LensFlareFilledArcs, LensFlareGhosts, LensFlareStreaks,
         LensFlareGlare, LensFlareSize, LensFlareWarmth, LensFlareRedFringe, LensFlareTexture,
-        PhysicalSky, SkyHaziness, SunsetColor, DistanceHaze, NightBrightness, HideGameMist,
+        PhysicalSky, Sunlight, SkyHaziness, SunsetColor, DistanceHaze, NightBrightness, HideGameMist,
         PhysicalWater, WaterClarity, WaterWaves, WaterSize,
         Clouds, CloudType, CloudCoverage, CloudHeight, CloudThickness, CloudSize, CloudDensity, CloudEdgeDetail, CloudSunlight, CloudSkyLight,
         CloudWind, CloudWindDirection, CloudQuality, CloudKind,
@@ -230,6 +230,8 @@ namespace CameraTools
         private static readonly float[] WetnessLevels = { 0f, 0.25f, 0.5f, 0.75f, 1f };
         // The lens flare's Source: the sun disc the sky draws, or a light at Position X and Y.
         public const int FlareSun = 0, FlareManual = 1;
+        // The Sunlight row's choices: the sun's real strength against the sky, or the about threefold one of before 2026-11-27.
+        public const int SunPhysical = 0, SunBright = 1;
 
         // Ambient light's Sky: the game's own sky light, or the physical sky's.
         // Haze's Density row counts in multiples of this, the add-on's default.
@@ -309,6 +311,7 @@ namespace CameraTools
             Slider(Enhancement.LensFlareRedFringe, Enhancement.LensFlare, "Red fringe", 0f, 4f, 1f, 0.05f, 2),
             Slider(Enhancement.LensFlareTexture, Enhancement.LensFlare, "Texture", 0f, 2f, 1f, 0.05f, 2),
             Switch(Enhancement.PhysicalSky, "Physical sky"),
+            Choice(Enhancement.Sunlight, Enhancement.PhysicalSky, "Sunlight", SunPhysical, "Physical", "Bright"),
             Slider(Enhancement.SkyHaziness, Enhancement.PhysicalSky, "Haziness", 0f, 0.5f, 0.1f, 0.01f, 2),
             Slider(Enhancement.SunsetColor, Enhancement.PhysicalSky, "Sunset color", 0f, 100f, 0f, 5f, 0, "%"),
             Slider(Enhancement.DistanceHaze, Enhancement.PhysicalSky, "Distance haze", 0f, 32f, 8f, 1f, 0, "×"),
