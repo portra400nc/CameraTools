@@ -15,6 +15,7 @@
 #include "sky_octahedron.hlsli"
 #include "sky_camera.hlsli"
 #include "water_surface.hlsli"
+#include "caustics.hlsli"
 
 Texture2D<float> game_depth : register(t0);         // the game's own copy of the opaque scene's depth, which its water reads
 Texture2D<float3> scene : register(t16);            // the HDR scene as the first water draw found it
@@ -26,7 +27,7 @@ Texture2D<float4> view_rest : register(t21);
 Texture2D<float4> cloud_sky : register(t22);        // cloud_sky_ps.hlsl's: the clouds' light and opacity by direction
 Texture2D<float2> shadow_mask : register(t23);      // the game's shadow mask as the first water draw found it: .x the light
 Texture2D<float> traced_sky : register(t24);        // apply_trace_ps.hlsl's share of the sky each pixel sees, in a traced shot
-Texture2D<float2> caustic_light : register(t25);    // caustics_ps.hlsl's light on the bed through the waves, and through flat water, of the frame before
+Texture2D<float4> caustic_map : register(t25);      // caustics.hlsli's map of the frame before
 Texture2D<float4> bed_albedo : register(t26);       // the game's albedo as the first water draw found it, as stored
 Texture2D<float3> bed_irradiance : register(t27);   // the game's diffuse irradiance as the first water draw found it
 SamplerState linear_wrap : register(s3);
@@ -153,6 +154,8 @@ float mask_at(float3 at, float3 offset, float tolerance, float fallback)
 
 // Something no more than this many meters above the water's level floats on it.
 static const float kFloating = 0.1;
+// The part of the light's share of a bed the game's shade keeps, against that share in full light (see the bed's relight).
+static const float kGameShade = 0.1;
 
 // Whether something floating on the water, as a petal or a leaf, lies on the light's way down to the bed point bed
 // (world meters from the camera), down the light's direction through flat water, below the water's level at world height
@@ -184,8 +187,64 @@ float3 frame_point(int2 pixel, out bool bed, float level)
     return f;
 }
 
-// The bed the frame hides behind something floating on the water at world height level, around pixel: filled from the
-// nearest bed the frame shows to its four sides, up to 64 pixels off, each by the inverse of its distance. The scene's
+// Whether the frame's point f (world meters from the camera) at the water's level lies on something thin floating on it,
+// as a petal: the frame shows nothing as near a quarter meter above it. A rock or a bank standing out of the water there
+// was taken for one, and the sand around was filled in over the rock's face.
+bool afloat(float3 f)
+{
+    float3 above = sky_view_from_world(f + float3(0, 0.25, 0));
+    float2 a_uv = stored_of(above);
+    if (above.z > -0.05 || any(a_uv <= 0) || any(a_uv >= 1))
+        return true;
+    float d = game_depth.Load(int3(int2(a_uv * render_size.xy), 0));
+    return !(d > 0) || length(view_position(a_uv, d)) > length(above) + 0.15;
+}
+
+// The frame's pixel at view point q, seen from the water pixel at uv. Off the frame the bent ray's bed is not drawn:
+// within twice its reach of the frame's edge the shift from uv shrinks to half the room left, so the bed there is drawn
+// stretched by two and meets the straight view at the edge. Falling back to a less bent ray jumped from one bend to the
+// next in rows near the edge, which drew the bed's shade in stair steps, and holding the read at the edge smeared its
+// last row down.
+int2 squeezed_pixel(float2 uv, float3 q)
+{
+    float2 off = stored_of(q) - uv, edge = 0.5 * render_size.zw;
+    float room = 1;
+    if (off.x > 0) room = min(room, (1 - edge.x - uv.x) / off.x);
+    if (off.x < 0) room = min(room, (uv.x - edge.x) / -off.x);
+    if (off.y > 0) room = min(room, (1 - edge.y - uv.y) / off.y);
+    if (off.y < 0) room = min(room, (uv.y - edge.y) / -off.y);
+    return clamp(int2((uv + off * saturate(0.5 * room)) * render_size.xy), int2(0, 0), int2(render_size.xy) - 1);
+}
+
+static const uint kMetNothing = 0, kMetSolid = 1, kMetFloater = 2, kMetHidden = 3;
+
+// What the ray from the surface point at (view space) along dv (view space, per meter) has met t meters in, the frame's
+// pixel there in pixel: nothing while the frame's surface there lies beyond the ray's point; hidden where it lies more
+// than thick meters before it, as a leg standing in the water the ray passes behind, which the ray took for a hit and
+// drew smeared around the leg; else a solid, or something floating on the water at world height level that the ray
+// passes under.
+uint bent_meets(float3 at, float3 dv, float t, float thick, float2 uv, float level, out int2 pixel)
+{
+    float3 q = at + dv * t;
+    pixel = squeezed_pixel(uv, q);
+    float d = game_depth.Load(int3(pixel, 0));
+    if (!(d > 0))
+        return kMetNothing;
+    float3 s = view_position((float2(pixel) + 0.5) * render_size.zw, d);
+    if (length(s) > length(q))
+        return kMetNothing;
+    if (length(s) < length(q) - thick)
+        return kMetHidden;
+    // Under the water the ray meets nothing above it: a character's body standing in the water at the depth of the
+    // ray's point behind it showed a second time above the character's head.
+    float3 f = sky_world_from_view(s);
+    if (f.y > level + kFloating)
+        return kMetHidden;
+    return abs(f.y - level) <= kFloating && afloat(f) ? kMetFloater : kMetSolid;
+}
+
+// The bed the frame hides behind something floating on the water at world height level or standing in it, around pixel:
+// filled from the nearest bed the frame shows to its four sides, up to 64 pixels off, each by the inverse of its distance. The scene's
 // color and its light apart from the sun (unlit_scene) are filled alike; nearest is the closest of them. False where no
 // side shows bed.
 bool hidden_bed(int2 pixel, float level, out float3 color, out float3 unlit, out int2 nearest)
@@ -217,8 +276,6 @@ bool hidden_bed(int2 pixel, float level, out float3 color, out float3 unlit, out
                 }
                 break;
             }
-            if (!(abs(f.y - level) <= kFloating))
-                break;
         }
     }
     if (weights == 0)
@@ -325,16 +382,13 @@ float4 main(float4 position : SV_Position) : SV_Target0
     float tolerance = max(0.15, 0.3 * depth_m);
     float lit_surface = shallow && mask_size.x > 0 && toward_light.y > 0.05 ? mask_at(at, flat * (depth_m / max(-flat.y, 0.05)), tolerance, lit) : lit;
 
-    // The bed is seen along the view ray bent by the surface, so ripples wobble it and still water lifts it. Where the
-    // bent ray meets the bed is solved in a few steps: the frame's point where it reaches the depth under the pixel gives
-    // the bed's depth there, and so on. Only a point under the water's level is bed: the bank beyond the water, which a
-    // bent ray reaches past a slope, drew panes of bank in the water, and a petal floating on it, a little under the
-    // drawn level, showed again under the water beside its shadow. Where the bent ray finds no bed, as at a post
-    // standing in the water, a petal floating on it or off the frame, the frame shows no bed: three quarters of the bend
-    // are tried, then half and a quarter, then the straight view. Behind a petal the frame holds no bed, and the straight
-    // view's bed showed there in the petal's shape, a second image beside its shadow: the bed hidden there is filled
-    // from the bed around it (hidden_bed).
-    // The view crosses the water to the bed along the bent ray.
+    // The bed is seen along the view ray bent by the surface, so ripples wobble it and still water lifts it. The bent ray
+    // is marched through the frame (bent_meets) to the first surface it passes behind, bed, a bank's slope or a rock's
+    // face, and the crossing found by halving the last step. A solve that took only the bed under the water's level and
+    // fell back to less bent rays elsewhere drew the rocks along the bank in blocks of sand. A ray passing under
+    // something floating keeps going; where it meets the bed just past one, the bed it met lay under it, which the frame
+    // does not hold: it is filled from the bed around (hidden_bed), as the bed's image beside the floater showed again in
+    // its shape.
     float level = sky_world_from_view(at).y;
     int2 bed_pixel = pixel;
     bool filled = false;
@@ -342,37 +396,73 @@ float4 main(float4 position : SV_Position) : SV_Target0
     if (bed_depth > 0 && path < 30)
     {
         float3 bent = refract(v_down, n_world, 1 / kWaterIor);
-        bool found = false;
-        [loop] for (uint attempt = 0; attempt < 4 && !found && !filled; attempt++)
+        float3 dv = sky_view_from_world(bent);
+        float reach = min(3 * max(depth_m, 0.1) / max(-bent.y, 0.05), 30);
+        // A surface the ray crossed in a step lies no nearer than the ray's distance from the eye at the step's start.
+        float t0 = 0, t1 = 0, thick = 0.05;
+        bool met = false, under = false, hidden = false;
+        int2 floater_pixel = pixel;
+        [loop] for (uint k = 1; k <= 12 && !met; k++)
         {
-            float3 dir = normalize(lerp(bent, v_down, attempt * 0.25));
-            float d = depth_m;
-            // Each step that finds bed is kept; a later one that finds none, as past a step in the bed, stops there.
-            [unroll] for (uint k = 0; k < 3; k++)
+            float t = reach * k / 12;
+            if ((at + dv * t).z > -0.05)
+                break;
+            thick = max(length(at + dv * t) - length(at + dv * (t - reach / 12)), 0) + 0.05;
+            int2 q;
+            uint m = bent_meets(at, dv, t, thick, uv, level, q);
+            // A ray that meets nothing ends at the last bed the frame shows it: one that passed behind a character
+            // standing in the water to its end drew the character's body there, a second one above its head.
+            if (m == kMetNothing || m == kMetSolid)
+                bed_pixel = q;
+            hidden = m == kMetHidden;
+            if (m == kMetSolid)
             {
-                float3 q = at + sky_view_from_world(dir * (d / max(-dir.y, 0.05)));
-                float2 q_uv = stored_of(q);
-                if (q.z > -0.05 || any(q_uv <= 0) || any(q_uv >= 1))
-                    break;
-                int2 q_pixel = int2(q_uv * render_size.xy);
-                bool is_bed;
-                float3 f = frame_point(q_pixel, is_bed, level);
-                if (!is_bed)
+                met = true;
+                t1 = t;
+            }
+            else
+            {
+                t0 = t;
+                under = m == kMetFloater;
+                if (under)
+                    floater_pixel = q;
+            }
+        }
+        if (met)
+        {
+            [unroll] for (uint b = 0; b < 4; b++)
+            {
+                float t = 0.5 * (t0 + t1);
+                int2 q;
+                uint m = bent_meets(at, dv, t, thick, uv, level, q);
+                if (m == kMetSolid)
                 {
-                    if (attempt == 0 && abs(f.y - level) <= kFloating)
-                        filled = hidden_bed(q_pixel, level, filled_color, filled_unlit, bed_pixel);
-                    break;
+                    t1 = t;
+                    bed_pixel = q;
                 }
-                found = true;
-                bed_pixel = q_pixel;
-                d = level - f.y;
+                else
+                {
+                    t0 = t;
+                    under = m == kMetFloater;
+                    if (under)
+                        floater_pixel = q;
+                }
             }
-            if (found || filled)
-            {
-                float3 f = sky_world_from_view(view_position((float2(bed_pixel) + 0.5) * render_size.zw, game_depth.Load(int3(bed_pixel, 0))));
-                depth_m = level - f.y;
-                through = exp(-absorb * length(f - sky_world_from_view(at)));
-            }
+            if (under)
+                filled = hidden_bed(floater_pixel, level, filled_color, filled_unlit, bed_pixel);
+        }
+        // A ray that ends behind something standing in the water, as a character, meets a bed the frame does not hold
+        // there: it is filled around the bed under the straight view's depth. The last bed the frame showed the ray,
+        // drawn over the rest of its way, streaked the water behind the character in a column.
+        else if (hidden)
+            filled = hidden_bed(squeezed_pixel(uv, at + dv * (depth_m / max(-bent.y, 0.05))), level, filled_color, filled_unlit, bed_pixel);
+        // A ray that met nothing keeps the straight view's water: the bed it ends at lies nearer than the one it would
+        // meet, and the water behind a character standing in it drew a pale column.
+        if (met)
+        {
+            float3 f = sky_world_from_view(view_position((float2(bed_pixel) + 0.5) * render_size.zw, game_depth.Load(int3(bed_pixel, 0))));
+            depth_m = max(level - f.y, 0);
+            through = exp(-absorb * length(f - sky_world_from_view(at)));
         }
     }
     float3 here = scene.Load(int3(pixel, 0));
@@ -394,40 +484,55 @@ float4 main(float4 position : SV_Position) : SV_Target0
         float light_factor = 0;
         if (toward_light.y > 0.05)
         {
-            // The caustics caustics_ps.hlsl drew on the bed through this surface, against flat water's: 1 where it drew none.
-            uint2 caustic_size;
-            caustic_light.GetDimensions(caustic_size.x, caustic_size.y);
-            // The sun's half-degree disc blurs the light by 0.93% of the depth; the live view's coarse grid draws its
-            // folds as straight runs a cell long, so there it is blurred over half a cell at least.
+            // The caustics' map (caustics.hlsli) at the point where the light reaching this bed point entered flat
+            // water, between the two depths around the bed's: 1 off the map or with none.
             float bed_at = game_depth.Load(int3(bed_pixel, 0));
-            float3 bed_rel = sky_world_from_view(view_position((float2(bed_pixel) + 0.5) * render_size.zw, bed_at));
-            float blur = max(depth_m * 0.0093 / max(length(bed_rel) / max(projection_scale, 1), 1e-4),
-                water_caustic_step > 1.5 ? 0.5 * water_caustic_step : 0);
-            float2 drawn = float2(1, 1);
-            if (caustic_size.x > 0)
+            float3 bed_view = view_position((float2(bed_pixel) + 0.5) * render_size.zw, bed_at);
+            float3 bed_rel = sky_world_from_view(bed_view);
+            float focus = 1;
+            uint2 map_size;
+            caustic_map.GetDimensions(map_size.x, map_size.y);
+            if (map_size.x > 0 && water_caustic_area.w > 0)
             {
-                float2 c = (float2(bed_pixel) + 0.5) / float2(caustic_size);
-                if (blur < 0.75)
-                    drawn = caustic_light.Load(int3(bed_pixel, 0));
-                else
+                float2 entry = water_world_of(bed_view).xz - flat_run(toward_light) * depth_m;
+                float2 map_uv = (entry - water_caustic_area.xy) / (water_caustic_area.z * water_caustic_area.w);
+                float4 layers = caustic_map.SampleLevel(linear_clamp, map_uv, 0);
+                float4 depths = water_caustic_depths;
+                float on_map = depth_m < depths.x ? lerp(1, layers.x, saturate(depth_m / depths.x))
+                    : depth_m < depths.y ? lerp(layers.x, layers.y, (depth_m - depths.x) / (depths.y - depths.x))
+                    : depth_m < depths.z ? lerp(layers.y, layers.z, (depth_m - depths.y) / (depths.z - depths.y))
+                    : depth_m < depths.w ? lerp(layers.z, layers.w, (depth_m - depths.z) / (depths.w - depths.z)) : layers.w;
+                float2 inside = saturate(min(map_uv, 1 - map_uv) * 20);
+                focus = lerp(1, on_map, inside.x * inside.y);
+            }
+            float enter = 1 - (kWaterF0 + (1 - kWaterF0) * pow(1 - toward_light.y, 5));
+            // What floats overhead holds the light back, tested at four points over the pixel's patch of bed, so a shadow's
+            // edge takes the share of the patch it covers instead of a staircase of whole pixels.
+            float held = 0;
+            if (bed_at > 0)
+            {
+                float quarter = 0.25 * length(bed_rel) / max(projection_scale, 1);
+                [unroll] for (uint h = 0; h < 4; h++)
                 {
-                    float2 o = min(blur, 8) * 0.7 / float2(caustic_size);
-                    drawn = 0.25 * (caustic_light.SampleLevel(linear_clamp, c + float2(o.x, o.y), 0) + caustic_light.SampleLevel(linear_clamp, c + float2(-o.x, o.y), 0)
-                        + caustic_light.SampleLevel(linear_clamp, c + float2(o.x, -o.y), 0) + caustic_light.SampleLevel(linear_clamp, c - o, 0));
+                    float2 o = float2(h & 1 ? quarter : -quarter, h & 2 ? quarter : -quarter);
+                    held += floater_over(bed_rel + float3(o.x, 0, o.y), level, flat) ? 0.25 : 0;
                 }
             }
-            float focus = drawn.y > 0.25 ? drawn.x / drawn.y : 1;
-            float enter = 1 - (kWaterF0 + (1 - kWaterF0) * pow(1 - toward_light.y, 5));
-            bool held = bed_at > 0 && floater_over(bed_rel, sky_world_from_view(at).y, flat);
-            light_factor = held ? 0 : focus * enter;
+            light_factor = (1 - held) * focus * enter;
         }
         float3 light_through = light_factor * exp(-absorb * depth_m / max(-flat.y, 0.05));
         uint2 albedo_size;
         bed_albedo.GetDimensions(albedo_size.x, albedo_size.y);
         if (albedo_size.x > 0)
         {
+            // The game's shade keeps a share of the light's: on the shrine pond's sand in the morning the bed in
+            // shade showed some 0.45 times its rest besides the rest, the sunlit bed some 4 times, and at dusk, with
+            // the sun low, neither showed any. That share is all a bed under a floater keeps, as under a cliff: cut
+            // too, a petal's shadow came out darker than the cliff's shade and darkened that shade again. It reaches
+            // the bed like the rest, from every side.
             float3 rest = min(filled ? filled_unlit : unlit_scene(bed_pixel), bed);
-            bed = rest * rest_factor + (bed - rest) * light_through;
+            float3 shade = (bed - rest) * kGameShade / lerp(kGameShade, 1, bed_mask.x);
+            bed = (rest + shade) * rest_factor + (bed - rest - shade) * light_through;
         }
         else
         {

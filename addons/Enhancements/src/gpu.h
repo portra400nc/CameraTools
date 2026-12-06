@@ -36,7 +36,6 @@ namespace enhancements
     // Our shaders declare registers only inside these ranges, and StateGuard saves and restores exactly these.
     constexpr UINT kSrvSlots = 15;      // t0..t14; the trace kernel uses t0..t6, the gather kernel t0..t8, the reflection kernel all, and all three t11
     constexpr UINT kSamplerSlots = 5;   // s0..s4
-    constexpr UINT kLiveCausticStep = 4;    // the live view's caustics grid against a traced shot's (Gpu::draw_caustics)
     constexpr UINT kCbSlots = 5;        // b0..b4
     constexpr UINT kUavSlots = 6;       // u0..u5, u5 the reflection kernel's sums; before it u0..u4, compute only: the trace kernels' history and counters, the gather's two buffers, and
                                         // the traced lights' visibility
@@ -757,18 +756,18 @@ namespace enhancements
         Mirror water_albedo_, water_irradiance_;
         bool water_bed_copied_ = false;         // water_albedo_ and water_irradiance_ hold water_frame_'s albedo and diffuse irradiance
         Scratch water_marks_;
-        // caustics_cs.hlsl's landings, two texels a grid point, and caustics_vs.hlsl's light on the bed (R16G16_FLOAT),
-        // landed in caustics_frame_'s sky pass for the next frame's water. caustic_step_ holds caustics.hlsli's grid step.
-        Scratch caustic_landings_, caustic_light_;
-        ComPtr<ID3D11Buffer> caustic_step_;
+        // The caustics' map (caustics.hlsli): caustic_runs_ps.hlsl's runs, a texel a grid point, and caustics_vs.hlsl's
+        // light at four depths (R16G16B16A16_FLOAT), drawn in caustics_frame_'s sky pass for the next frame's water, over
+        // caustic_area_ (the map's first grid point's world x and z, the meters between points, the points a side).
+        Scratch caustic_runs_, caustic_map_;
         std::shared_ptr<struct Constants> caustic_constants_;  // the water's constants of water_frame_, for run_sky's caustics
         bool caustics_fine_ = false;
-        UINT caustic_step_drawn_ = 1;           // the grid step of caustic_light_, in render pixels
+        float caustic_area_[4] = {};
         uint64_t caustics_frame_ = ~0ull;
-        ComPtr<ID3D11ComputeShader> caustics_cs_;
+        ComPtr<ID3D11PixelShader> caustic_runs_ps_;
         ComPtr<ID3D11VertexShader> caustics_vs_;
         ComPtr<ID3D11PixelShader> caustics_ps_;
-        void draw_caustics(const FrameMap &map, const struct Constants &water, ID3D11ShaderResourceView *game_depth, uint64_t frame, bool fine);
+        void draw_caustics(const struct Constants &water, uint64_t frame, bool fine);
         uint64_t leaves_missed_ = 0;                // leaf passes that found no leaves of their frame
     public:
         uint64_t leaves_missed() const { return leaves_missed_; }
