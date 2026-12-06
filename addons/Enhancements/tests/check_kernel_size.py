@@ -42,7 +42,11 @@ MAX_GROUP_SHARED = 64 * 24 * 4 + 32 * 4
 # to that point, a pass of its own in the loop over the rays, which lets what stands in the water shade the bed, took the
 # trace kernel to 1,824 instructions; at the pond its GPU time rose from 0.07 to 0.12 ms a tile to 0.19, and the whole 4K
 # shot took 104.2 s against 102.9 s.
-KERNELS = (("trace_cs", 50, 1830), ("gather_cs", 52, 2220), ("reflect_cs", 51, 2040))
+# Bounce rays that travel through the water (gather.hlsli's wet rays: its absorption, Snell's window, Fresnel's coin at the
+# surface and the light at a hit coming down through the water) took the gather kernel to 58 temporaries and 2,411
+# instructions; at the pond its GPU time rose from 1.95 to 1.99 ms a tile, and the 4K shot took 105 s against 104.2 s. The
+# reflection kernel's rays start in the air, and it compiles the water's code out (ENHANCEMENTS_GATHER_WATER): 2,031.
+KERNELS = (("trace_cs", 50, 1830), ("gather_cs", 58, 2420), ("reflect_cs", 51, 2040))
 
 
 def measure(asm):

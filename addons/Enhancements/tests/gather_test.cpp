@@ -716,6 +716,88 @@ int main()
         check("reflections that change start the samples again", trace_reset(plain, trace_key(1, { 8, 8 }, side, sun, TraceSettings {}, &dark, {}, mirror))
             && !trace_reset(plain, trace_key(1, { 8, 8 }, side, sun, TraceSettings {}, &dark, {}, half)));
     }
+    {
+        // A pond 1 m deep over ground 2 km wide, its marks over every pixel, under an even sky of 1 and water of clarity 3. A
+        // bed ray in the water leaves through Snell's window with Fresnel's transmission and n^2 its radiance: what a sample
+        // brings is 2 x the integral over the air's angles of T x the water's absorption along the bent climb x cos x sin,
+        // the irradiance the bed gets as a share of the air's (n^2 cancels the window's narrowing). A sample outside it, or
+        // reflected, meets the bed again, 2 climbs of water away: with no sky, the bed's own ambient light times the reflected
+        // share. Within 3 standard errors over 4 pixels.
+        std::vector<TraceTriangle> bed;
+        quad(bed, { -1000, 0, -1000 }, { -1000, 0, 1000 }, { 1000, 0, 1000 }, { 1000, 0, -1000 }, half);
+        const Bvh pond = build_bvh(bed);
+        const Vec3 eye = { 0.3f, 3, 0.2f };
+        Frame f = cast(pond, eye, unit({ 0.1f, -1, 0.05f }), unit({ 0, 0.05f, 1 }), { 8, 8 });
+        const uint32_t stamp = 7;
+        f.image.water.assign(f.image.depth.size(), 0);
+        for (size_t i = 0; i < f.image.depth.size(); i++)
+            if (f.image.depth[i] > 0)
+                f.image.water[i] = stamp << 24 | uint32_t(std::lround(f.image.depth[i] * eye[1] / (eye[1] - 1) * 16777215.0));
+        TraceConstants c = *trace_constants(TraceSettings {}, 1, f.camera, false, f.image.size, { 0, 0, 0 }, { 0, 1, 0 }, 5);
+        c.trace_counts[3] |= stamp << 8;
+        const float clarity = 3, n = 1.333f;
+        const float absorb[3] = { 0.45f * 6 / clarity + 0.01f, 0.07f * 6 / clarity + 0.01f, 0.035f * 6 / clarity + 0.01f };
+        const auto fresnel = [](double air_cos) { const double m = 1 - air_cos; return 0.02 + 0.98 * m * m * m * m * m; };
+        double window[3] = {}, reflected[3] = {};
+        const int steps = 20000;
+        for (int i = 0; i < steps; i++)
+        {
+            const double t = (i + 0.5) / steps * 1.5707963267948966, dt = 1.5707963267948966 / steps;
+            // t is the angle in the air for the window, and in the water for the reflection.
+            const double cos_sin = std::cos(t) * std::sin(t) * dt * 2, out_sin = std::sin(t) * n;
+            const double bent_cos = std::sqrt(1 - std::sin(t) * std::sin(t) / (n * n));
+            const double r = out_sin < 1 ? fresnel(std::sqrt(1 - out_sin * out_sin)) : 1;
+            for (int k = 0; k < 3; k++)
+            {
+                window[k] += (1 - fresnel(std::cos(t))) * std::exp(-absorb[k] / bent_cos) * cos_sin;
+                reflected[k] += r * std::exp(-2 * absorb[k] / std::cos(t)) * cos_sin;
+            }
+        }
+        const auto mean = [&](const GatherConstants &g, const std::vector<float> &sky, double &deviation) {
+            std::array<double, 3> sum {};
+            double squares = 0;
+            uint32_t count = 0;
+            for (uint32_t y = 2; y < 6; y += 2)
+                for (uint32_t x = 2; x < 6; x += 2)
+                    for (std::array<float, 4> history {}; history[2] < 4096;)
+                    {
+                        const GatherPixel p = gather_pixel(pond, f.image, c, g, sky, x, y, history, {}, {});
+                        history = p.history;
+                        for (int k = 0; k < 3; k++)
+                            sum[k] += p.light[k];
+                        squares += double(p.light[1]) * p.light[1];
+                        count++;
+                    }
+            for (double &v : sum)
+                v /= count;
+            deviation = std::sqrt(std::max(squares / count - sum[1] * sum[1], 0.0) / count);
+            return sum;
+        };
+        GatherConstants g = constants({ 0, 0, 0 }, { 0, 1, 0 }, 0, 1 << 20);
+        g.counts[1] = 1;
+        std::memcpy(&g.counts[3], &clarity, sizeof clarity);
+        double error = 0;
+        const std::array<double, 3> seen = mean(g, even_sky(1), error);
+        std::printf("INFO under 1 m of water: the window brings %.4f %.4f %.4f (want %.4f %.4f %.4f, error %.4f)\n", seen[0], seen[1], seen[2], window[0],
+            window[1], window[2], error);
+        bool through = true;
+        for (int k = 0; k < 3; k++)
+            through &= std::abs(seen[k] - window[k]) < 3 * error + 1e-3;
+        check("a bed under 1 m of water sees the even sky through Snell's window: Fresnel's transmission times the water's absorption, each channel",
+            through && seen[0] < seen[1] && seen[1] < seen[2]);
+        GatherConstants own = g;
+        for (int k = 0; k < 3; k++)
+            own.ambient[0][k] = 1;
+        const std::array<double, 3> back = mean(own, even_sky(0), error);
+        bool returned = true;
+        for (int k = 0; k < 3; k++)
+        {
+            const double want = reflected[k] * a * std::exp(-absorb[k]) * (1 - 0.02);
+            returned &= std::abs(back[k] - want) < 3 * error + 1e-3;
+            std::printf("INFO channel %d: the surface returns the bed's light %.4f (want %.4f)\n", k, back[k], want);
+        }
+        check("with no sky, the surface returns the bed's own light: past the critical angle all of it, inside Fresnel's share, 2 climbs absorbed", returned);
+    }
     std::printf("%s: %d failed\n", __FILE__, failures);
     return failures == 0 ? 0 : 1;
 }

@@ -185,12 +185,14 @@ namespace enhancements
         float cloud_shadow_map[4];  // cloud_shadows_ps.hlsl's map: center x and z, span, mode
         float water_caustic_area[4];
         float water_caustic_depths[4];
+        float water_bed_traced;     // 1: the trace's gather carried the bed's light other than the sun's through the water
+        float water_pad[3];
     };
     // The caustics' map's four depths, in meters below the water (caustics.hlsli): a pond's shallows to its deep middle.
     // A bed between two takes their light by its depth; past the last, the last's.
     constexpr float kCausticDepths[4] = { 0.15f, 0.4f, 0.9f, 2.0f };
 
-    static_assert(sizeof(Constants) == 1120 && offsetof(Constants, water_caustic_area) == 1088 && offsetof(Constants, cloud_shadow_map) == 1072 && offsetof(Constants, accum_lift) == 1020 && offsetof(Constants, accum_lift_depth) == 1040 && offsetof(Constants, accum_chromatic) == 1008 && offsetof(Constants, cloud_mid_coverage) == 960 && offsetof(Constants, water_clarity) == 864 && offsetof(Constants, sky_aerial) == 848 && offsetof(Constants, sky_vegetation) == 852 && offsetof(Constants, sky_toward_sun) == 736 && offsetof(Constants, sky_cloud_illuminance) == 844 && offsetof(Constants, cloud_prev_world_to_view) == 576 && offsetof(Constants, cloud_phase) == 704
+    static_assert(sizeof(Constants) == 1136 && offsetof(Constants, water_bed_traced) == 1120 && offsetof(Constants, water_caustic_area) == 1088 && offsetof(Constants, cloud_shadow_map) == 1072 && offsetof(Constants, accum_lift) == 1020 && offsetof(Constants, accum_lift_depth) == 1040 && offsetof(Constants, accum_chromatic) == 1008 && offsetof(Constants, cloud_mid_coverage) == 960 && offsetof(Constants, water_clarity) == 864 && offsetof(Constants, sky_aerial) == 848 && offsetof(Constants, sky_vegetation) == 852 && offsetof(Constants, sky_toward_sun) == 736 && offsetof(Constants, sky_cloud_illuminance) == 844 && offsetof(Constants, cloud_prev_world_to_view) == 576 && offsetof(Constants, cloud_phase) == 704
         && sizeof(Constants) % 16 == 0 && offsetof(Constants, cloud_coverage) == 496 && offsetof(Constants, cloud_map_center) == 528
         && offsetof(Constants, cloud_toward_sun) == 560 && offsetof(Constants, tone_shadows) == 480 && offsetof(Constants, accum_gain) == 488 && offsetof(Constants, flare_sun_uv) == 456 && offsetof(Constants, wetness) == 408 && offsetof(Constants, shafts_anisotropy) == 432 && offsetof(Constants, label) == 272 && offsetof(Constants, sun_color) == 304
         && offsetof(Constants, sky_color) == 320 && offsetof(Constants, bloom_strength) == 352 && offsetof(Constants, sun_cascades) == 368
@@ -1189,7 +1191,10 @@ namespace enhancements
             const uint32_t passes = write_gather ? gather_filter_passes(gather, samples) : 0;
             const std::array<Vec3f, 9> harmonics = trace.light() ? trace.light()->sky.harmonics : std::array<Vec3f, 9> {};
             const auto apply = [&](uint32_t step) {
-                const GatherApplyConstants g = gather_apply_constants(gather, harmonics, shown, samples, step);
+                GatherApplyConstants g = gather_apply_constants(gather, harmonics, shown, samples, step);
+                // The water's marks' stamp this frame: the trace's constants keep the last dispatch's, older once a
+                // shot's passes stop.
+                g.apply[2] = water_marked ? static_cast<float>(marks_frame_ % 255 + 1) : 0.0f;
                 D3D11_MAPPED_SUBRESOURCE mapped;
                 if (FAILED(c->Map(gather_apply_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
                     return false;
@@ -1232,7 +1237,17 @@ namespace enhancements
                     from[1]->srv(), irradiance_in_.srv() };
                 for (int k = 0; k < 7 && fitted; k++)
                     srvs[8 + k] = k < 2 ? gather_refined_[k].srv() : gather_fit_[k].srv();
+                // The water's marks at t15, past the slots StateGuard keeps, for the pixels under it; the game's own
+                // view there is put back after.
+                ID3D11ShaderResourceView *game_t15 = nullptr;
+                c->PSGetShaderResources(15, 1, &game_t15);
+                ID3D11ShaderResourceView *const marks[] = { water_marked ? water_marks_.srv() : nullptr };
+                c->PSSetShaderResources(15, 1, marks);
                 draw_fullscreen(apply_gather_ps_.Get(), srvs, kSrvSlots, target, map.render);
+                c->PSSetShaderResources(15, 1, &game_t15);
+                if (game_t15)
+                    game_t15->Release();
+                gathered_frame_ = frame_;
             }
             // The gather's buffers leave the pixel shader's slots before the next dispatch binds them for writing.
             ID3D11ShaderResourceView *const none[kSrvSlots] = {};
@@ -3454,6 +3469,7 @@ namespace enhancements
         k.water_stamp = static_cast<uint32_t>(frame % 255) + 1;
         std::memcpy(k.water_caustic_area, caustic_area_, sizeof k.water_caustic_area);
         std::memcpy(k.water_caustic_depths, kCausticDepths, sizeof k.water_caustic_depths);
+        k.water_bed_traced = gathered_frame_ == frame_ ? 1.0f : 0.0f;
         if (!water_marks_.sync(device_.Get(), map.render, DXGI_FORMAT_R32_UINT, false, true))
             return false;
         // run_sky lands the caustics after the frame's last water draw with these constants, for the next frame's water.

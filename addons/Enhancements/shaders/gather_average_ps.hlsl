@@ -23,14 +23,6 @@ struct Targets
 
 float luminance_of(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
 
-// core/light.h's sky_irradiance: the harmonics' polynomial at a unit normal.
-float3 sky_light(float3 n)
-{
-    return sky_harmonics[0].rgb + sky_harmonics[1].rgb * n.y + sky_harmonics[2].rgb * n.z + sky_harmonics[3].rgb * n.x + sky_harmonics[4].rgb * (n.x * n.y)
-        + sky_harmonics[5].rgb * (n.y * n.z) + sky_harmonics[6].rgb * (3 * n.z * n.z - 1) + sky_harmonics[7].rgb * (n.x * n.z)
-        + sky_harmonics[8].rgb * (n.x * n.x - n.y * n.y);
-}
-
 Targets main(float4 position : SV_Position)
 {
     int2 pixel = int2(position.xy);

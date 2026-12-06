@@ -824,6 +824,7 @@ namespace enhancements
         bool grass_fresh_ = false;  // capture_grass wrote grass_ this frame and the grass pass has not used it
         bool leaves_fresh_ = false; // capture_leaves wrote leaves_ this frame and the transmission pass has not used it
         uint64_t traced_sky_frame_ = UINT64_MAX;   // the frame whose trace apply draw wrote traced_sky_
+        uint64_t gathered_frame_ = UINT64_MAX;     // the frame whose irradiance the gather wrote, for the water's bed
         bool traced_foliage_fresh_ = false; // the trace's apply draw wrote traced_foliage_ this frame and bloom has not used it
         Scratch contact_;           // R8_UNORM raw sun visibility, 1 = lit
         Scratch sun_;               // R8_UNORM raw soft sun visibility, 1 = lit

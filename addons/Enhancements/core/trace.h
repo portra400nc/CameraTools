@@ -123,7 +123,7 @@ namespace enhancements
         float ambient[4][4];        // rgb: the ambient light at a hit of normal n, rows[0] + rows[1] n.x + rows[2] n.y + rows[3] n.z,
                                     // the game's times hit_ambient. rows[0]'s a: how many of these the faces' pictures hold;
                                     // rows[1]'s a: how many times more light a hit surface reflects, strength above 1
-        uint32_t counts[4];         // samples a pixel, the bounces, then 0, 0
+        uint32_t counts[4];         // samples a pixel, the bounces, the method, then the physical water's clarity as a float's bits, 0 without it
     };
     static_assert(sizeof(GatherConstants) == 112);
 
@@ -148,7 +148,7 @@ namespace enhancements
     // shaders/gather.cbuffer.hlsli's GatherApply at b2, which the gather's draws read: 176 bytes.
     struct GatherApplyConstants
     {
-        float apply[4];             // strength, the filter's step in pixels, 0, 0
+        float apply[4];             // strength, the filter's step in pixels, the water marks' stamp (set by the Deck's apply), 0
         uint32_t modes[4];          // the sky mode, the view (GatherView), 1 while the pixels have under 16 samples, 1 with the fit
         float harmonics[9][4];      // rgb: the sky map's harmonics
     };
@@ -358,6 +358,7 @@ namespace enhancements
         std::vector<uint32_t> normals;
         std::vector<uint8_t> stencil;
         std::vector<uint8_t> smoothness, material;  // for reflect_pixel: G-buffer rt4 and rt3 as stored
+        std::vector<uint32_t> water;                // the water marks as gpu.cpp writes them, stamp << 24 | depth; empty: none
     };
 
     // One pixel's work in one dispatch, as the compute shader does it: on a world pixel with depth, one occlusion ray when

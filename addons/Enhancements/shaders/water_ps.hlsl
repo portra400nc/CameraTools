@@ -539,7 +539,9 @@ float4 main(float4 position : SV_Position) : SV_Target0
             // the bed like the rest, from every side.
             float3 rest = min(filled ? filled_unlit : unlit_scene(bed_pixel), bed);
             float3 shade = (bed - rest) * kGameShade / lerp(kGameShade, 1, bed_mask.x);
-            bed = (rest + shade) * rest_factor + (bed - rest - shade) * light_through;
+            // A traced shot's gather carried the rest through the water already, path by path (gather.hlsli).
+            float3 rest_through = water_bed_traced > 0.5 ? 1 : rest_factor;
+            bed = rest * rest_through + shade * rest_factor + (bed - rest - shade) * light_through;
         }
         else
         {

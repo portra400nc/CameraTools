@@ -67,8 +67,7 @@ namespace enhancements::shader
         size_t texel(int2 pixel) { return size_t(pixel.y) * image->size.width + size_t(pixel.x); }
         float load_depth(int2 pixel) { return image->depth[texel(pixel)]; }
         uint load_stencil(int2 pixel) { return image->stencil[texel(pixel)]; }
-        // A TraceImage holds no water: a stamp never matches.
-        uint load_water_mark(int2) { return 0u; }
+        uint load_water_mark(int2 pixel) { return image->water.empty() ? 0u : image->water[texel(pixel)]; }
         float load_smoothness(int2 pixel) { return float(image->smoothness[texel(pixel)]) / 255.0f; }
         uint load_material(int2 pixel) { return uint(image->material[texel(pixel)]) & 0x3Fu; }
         // R10G10B10A2_UNORM as the SRV reads it, then * 2 - 1.

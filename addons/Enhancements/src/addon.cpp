@@ -1086,6 +1086,9 @@ namespace enhancements
                 }
                 gather = gather_constants(settings.gather, sun, trace_gpu.light()->ambient, settings.ambient.level);
                 gather->sun[3] = kSourceOverMean * trace_gpu.light()->view_mean;
+                // The physical water's clarity, for the light the gather carries under water.
+                if (settings.water.enabled)
+                    std::memcpy(&gather->counts[3], &settings.water.clarity, sizeof(float));
             }
             const GatherConstants *gathered = gather ? &*gather : nullptr;
             // A shot's traced lights, in the scene's frame; none outside a shot.

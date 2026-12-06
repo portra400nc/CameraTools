@@ -134,8 +134,8 @@ float water_level_of(int2 pixel, float bed)
 // Where a ray from o under water at level, leaving the surface along d, meets the surface: its start in place of o. Light
 // bends toward the vertical as it enters the water, so under it the ray climbs steeper, its level part shorter by the
 // index of refraction (Snell's law turned around), and enters the air where it meets the surface taken as flat: a deck's
-// shadow lies closer under the deck, and the bed sees the whole sky through a cone 49 degrees wide. What stands wholly
-// under water is not tested on the way up. Above the water, or for a ray not climbing, o.
+// shadow lies closer under the deck, and the bed sees the whole sky through a cone 49 degrees wide. trace.hlsli tests the
+// climb to it for what stands in the water. Above the water, or for a ray not climbing, o.
 float3 water_entry_of(float3 o, float3 d, float level)
 {
     if (!(d.y > 0.0f) || !(o.y < level))

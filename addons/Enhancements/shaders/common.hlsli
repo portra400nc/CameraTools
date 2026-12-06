@@ -157,6 +157,8 @@ cbuffer Constants : register(b0)
     float4 water_caustic_area;  // the caustics' map (caustics.hlsli): its first grid point's world x and z, the meters
                                 // between grid points, and the points a side
     float4 water_caustic_depths;// the meters below the water of the map's four channels
+    float water_bed_traced;     // 1: the trace's gather carried the bed's light other than the sun's through the water
+    float3 water_pad;
 };
 
 SamplerState point_clamp : register(s0);

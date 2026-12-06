@@ -16,6 +16,17 @@ StructuredBuffer<float4> history : register(t0);    // the trace's: occlusion su
 Texture2D<float4> bounce_in : register(t5);         // B, f
 Texture2D<float4> sky_in : register(t6);            // K, occlusion
 Texture2D<float3> irradiance : register(t7);        // mirror of the game's diffuse irradiance
+Texture2D<uint> water_marks : register(t15);        // water_ps.hlsl's marks of the frame before, which gather_apply.z stamps
+
+// Whether the pixel's surface lay under the physical water the frame before: its mark is that frame's and lies in front.
+bool under_water(int2 pixel)
+{
+    uint stamp = uint(gather_apply.z);
+    if (stamp == 0u)
+        return false;
+    uint mark = water_marks.Load(int3(pixel, 0));
+    return (mark >> 24u) == stamp && float(mark & 0xFFFFFFu) * (1.0 / 16777215.0) > depth.Load(int3(pixel, 0));
+}
 
 float3 main(float4 position : SV_Position) : SV_Target0
 {
@@ -45,6 +56,17 @@ float3 main(float4 position : SV_Position) : SV_Target0
         return game * (level * lerp(1, h.x / h.z, trace_params.y)) + lit;
     if (gather_modes.x == kSkyMap)
         return level * sky.rgb + lit;
+    // Under the water the sky's share is the light its rays brought against the open sky's on the normal, channel by
+    // channel: what came through Snell's window, by Fresnel's transmission and the n^2 the radiance gains under the
+    // surface, less what the water absorbed on the way and what stands in it (gather.hlsli). The share of rays that met
+    // the sky counted those the surface reflected back down as blocked and lost the water's color, and the bed came out
+    // darker than with no gather. Without the sky map's harmonics there is no open sky to measure against.
+    if (under_water(pixel))
+    {
+        float3 open = sky_light(normalize(normals.Load(int3(pixel, 0)).xyz * 2 - 1));
+        if (min(open.x, min(open.y, open.z)) > 1e-4)
+            return game * (level * (sky.rgb / open)) + lit;
+    }
     float share = gather_modes.x == kSkyOcclusion ? own : own * bounce.w / max(sky.w, 1e-3);
     return game * (level * lerp(1, share, trace_params.y)) + lit;
 }
