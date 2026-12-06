@@ -1948,7 +1948,7 @@ namespace enhancements
                 // The game's own time, so the waves stand still while it is paused.
                 const float seconds = celestial ? celestial->water_seconds : 0.0f;
                 return gpu.draw_water(draw, tracker.map(), *sky_draw, settings.water, camera, settings.flip, frames, seconds,
-                    settings.clouds.wind_direction * 0.01745329f);
+                    settings.clouds.wind_direction * 0.01745329f, shot_frame);
             }
             default:
                 water_scene_stale = true;
@@ -3245,7 +3245,9 @@ namespace enhancements
             if (accumulate.mode != AccumulateMode::shutter && gpu.ready())
                 gpu.release_trails();
             celestial_box.take(celestial, celestial_seen);
-            tick_sky();
+            // With its setup failed the GPU side has no device to put the skies up with.
+            if (gpu.ready())
+                tick_sky();
             frame_error = ENHANCEMENTS_ERROR_NONE;
             sun_frame = SunCheck::unread;
             if (!wants_sun(settings))
