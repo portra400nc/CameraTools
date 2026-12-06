@@ -119,7 +119,8 @@ namespace enhancements
     struct GatherConstants
     {
         float sun[4];               // rgb: the sun's color, what a white surface facing it shows
-        float shade[4];             // xyz: toward the sun as the game shades with it, unit length
+        float shade[4];             // xyz: toward the sun as the game shades with it, unit length; w: the physical water's mean
+                                    // square slope, GGX's alpha^2, 0 without it
         float ambient[4][4];        // rgb: the ambient light at a hit of normal n, rows[0] + rows[1] n.x + rows[2] n.y + rows[3] n.z,
                                     // the game's times hit_ambient. rows[0]'s a: how many of these the faces' pictures hold;
                                     // rows[1]'s a: how many times more light a hit surface reflects, strength above 1
@@ -405,6 +406,8 @@ namespace enhancements
     // How much a light source must outshine the view's mean luminance before it counts as one: windows and lanterns at the
     // indoor test spot reach 6 to 20 times its mean, and sunlit snow by day 1.5 times.
     constexpr float kSourceOverMean = 6;
+    // The physical water's mean square slope at Waves 1 (GatherConstants::shade[3]): Cox and Munk's for a 2 m/s breeze.
+    constexpr float kWaterSlopes = 0.003f + 0.00512f * 2;
 
     // One sample of a pixel's reflection, as the reflection kernel takes it; sum is its light summed and its samples, and
     // comes back with this sample added. world is false for a pixel that keeps the game's reflections.

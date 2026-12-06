@@ -17,7 +17,7 @@ cbuffer Trace : register(b0)
 cbuffer Gather : register(b1)
 {
     float4 gather_sun;          // rgb: the sun's color, what a white surface facing it shows
-    float4 gather_shade;        // xyz: toward the sun as the game shades with it, unit length
+    float4 gather_shade;        // xyz: toward the sun as the game shades with it, unit length; w: the water's mean square slope
     float4 gather_ambient[4];   // the ambient light at a hit of normal n: [0] + [1] n.x + [2] n.y + [3] n.z, rgb
     uint4 gather_counts;        // x: samples a pixel
 };

@@ -84,6 +84,7 @@ namespace enhancements
         uint32_t first_instance = 0;
         ID3D11Buffer *args = nullptr;                   // indirect calls: the game's argument buffer and offset
         uint32_t args_offset = 0;
+        bool water = false;                             // one of the game's water draws, in the forward pass
     };
 
     // What read() found.

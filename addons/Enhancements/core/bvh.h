@@ -75,7 +75,8 @@ namespace enhancements
     Bvh build_bvh(const std::vector<TraceTriangle> &triangles, const BvhOptions &options = {});
 
     // Classes as bits 1 << TraceClass, for the casters a ray sees.
-    constexpr uint32_t kAllClasses = (1u << static_cast<uint32_t>(TraceClass::count)) - 1;
+    // Every class that stands in the scene: the water is a surface only the gather's rays cross.
+    constexpr uint32_t kAllClasses = ((1u << static_cast<uint32_t>(TraceClass::count)) - 1) & ~(1u << static_cast<uint32_t>(TraceClass::water));
     // With the classes: a triangle with an alpha record counts only where its coverage mask (core/alpha_bake.h) keeps the
     // hit. Without this bit, or without a mask buffer, every triangle is whole.
     constexpr uint32_t kAlphaTests = 0x80000000u;

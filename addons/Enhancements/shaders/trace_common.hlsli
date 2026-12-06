@@ -96,6 +96,8 @@ bool is_world_stencil(uint s) { return (s & 0x84u) == 0x80u; }
 // Characters (stencil 133 and 165) are traced too, for the character light pass, but their own class casts nothing on
 // them: the game's toon shading already shades a body by itself, and a sun ray from an arm would meet the arm.
 static const uint kCharacterClass = 16u;    // core/trace_scene.h's TraceClass::character
+// The game's water (TraceClass::water): a surface the gather's own rays cross (gather.hlsli), which casts nothing.
+static const uint kWaterClassIndex = 5u, kWaterClass = 32u;
 bool is_character_stencil(uint s) { return (s & 0x84u) == 0x84u; }
 bool is_traced_stencil(uint s) { return is_world_stencil(s) || is_character_stencil(s); }
 

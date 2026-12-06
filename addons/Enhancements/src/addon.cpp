@@ -1088,7 +1088,12 @@ namespace enhancements
                 gather->sun[3] = kSourceOverMean * trace_gpu.light()->view_mean;
                 // The physical water's clarity, for the light the gather carries under water.
                 if (settings.water.enabled)
+                {
                     std::memcpy(&gather->counts[3], &settings.water.clarity, sizeof(float));
+                    // Its ripples' mean square slope, which the sun's light off it spreads by: Cox and Munk's for a breeze of
+                    // 2 m/s over open water, 0.003 + 0.00512 x 2, its slopes scaled by Waves as water_surface.hlsli's are.
+                    gather->shade[3] = kWaterSlopes * settings.water.waves * settings.water.waves;
+                }
             }
             const GatherConstants *gathered = gather ? &*gather : nullptr;
             // A shot's traced lights, in the scene's frame; none outside a shot.
@@ -1636,6 +1641,9 @@ namespace enhancements
 
         // The G-buffer is bound now, in a frame the scene capture replays.
         bool in_gbuffer = false;
+        // The main camera's scene and depth are bound after the combine step, in a frame the scene capture replays: its water
+        // draws, which the gather's rays meet in a traced shot, are replayed then.
+        bool in_scene_forward = false;
         // The G-buffer is bound now, in any frame.
         bool in_game_gbuffer = false;
 
@@ -1809,6 +1817,7 @@ namespace enhancements
             const FrameMap &map = tracker.map();
             in_gbuffer = tracker.matched().has(Step::gbuffer) && !tracker.matched().has(Step::combine) && bind.targets.count == 6 && bind.targets.depth
                 && bind.targets.color[0].id == map[Entry::normals]->id && bind.targets.depth->id == map[Entry::depth]->id;
+            in_scene_forward = tracker.matched().has(Step::combine) && bind.targets.depth && bind.targets.depth->id == map[Entry::depth]->id;
         }
 
         bool on_clear_rtv(command_list *cmd_list, resource_view rtv, const float color[4], uint32_t, const rect *)
@@ -1879,6 +1888,12 @@ namespace enhancements
                 vertex_water = code && std::find(std::begin(kWaterVertexShaders), std::end(kWaterVertexShaders), code->hash) != std::end(kWaterVertexShaders);
             }
             return vertex_water ? GameShader::water : GameShader::other;
+        }
+
+        // A water draw of the main camera's, in a frame the scene capture replays, with Physical water on.
+        bool scene_water()
+        {
+            return scene_frame && in_scene_forward && settings.water.enabled && bound_shader() == GameShader::water;
         }
 
         // Whether the bound vertex shader is the game's sky dome's with the direction in TEXCOORD8 (core/dxbc.h), by object.
@@ -2051,8 +2066,8 @@ namespace enhancements
         // draws nothing to replay.
         bool on_draw(command_list *cmd_list, uint32_t vertices, uint32_t instances, uint32_t first_vertex, uint32_t first_instance)
         {
-            if (armed.load(std::memory_order_relaxed) && cmd_list == immediate && scene_frame && in_gbuffer && vertices != 0)
-                replay_scene({ ReplayKind::draw, vertices, instances, first_vertex, 0, first_instance, nullptr, 0 });
+            if (armed.load(std::memory_order_relaxed) && cmd_list == immediate && scene_frame && vertices != 0 && (in_gbuffer || scene_water()))
+                replay_scene({ ReplayKind::draw, vertices, instances, first_vertex, 0, first_instance, nullptr, 0, !in_gbuffer });
             const bool skip = on_draw_any(cmd_list);
             if (!skip && skip_see_through(cmd_list, uint64_t { vertices } * instances))
                 return true;
@@ -2081,8 +2096,8 @@ namespace enhancements
         {
             if (cmd_list == immediate)
                 note_record_shaders(uint64_t { indices } * instances);
-            if (armed.load(std::memory_order_relaxed) && cmd_list == immediate && scene_frame && in_gbuffer)
-                replay_scene({ ReplayKind::indexed, indices, instances, first_index, vertex_offset, first_instance, nullptr, 0 });
+            if (armed.load(std::memory_order_relaxed) && cmd_list == immediate && scene_frame && (in_gbuffer || scene_water()))
+                replay_scene({ ReplayKind::indexed, indices, instances, first_index, vertex_offset, first_instance, nullptr, 0, !in_gbuffer });
             const bool skip = on_draw_any(cmd_list);
             if (!skip && skip_see_through(cmd_list, uint64_t { indices } * instances))
                 return true;
@@ -3276,6 +3291,7 @@ namespace enhancements
             scene_light &= scene_frame;
             scene_first &= scene_frame;
             in_gbuffer = false;
+            in_scene_forward = false;
             if (scene_frame)
                 scene_gpu.begin_frame();
             gpu.end_frame(arm && settings.enabled ? settings.view : View::off);

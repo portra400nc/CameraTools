@@ -417,7 +417,9 @@ namespace enhancements
             const size_t cls = static_cast<size_t>(info_class(t.info));
             if (cls < class_means.size())
                 class_means[cls].add(albedo, areas[i]);
-            scene_mean.add(albedo, areas[i]);
+            // The water's pictures show its reflections and its bed, no albedo of a surface that stands.
+            if (cls != static_cast<size_t>(TraceClass::water))
+                scene_mean.add(albedo, areas[i]);
         }
         AlbedoCounts counts;
         for (size_t i = 0; i < triangles.size(); i++)

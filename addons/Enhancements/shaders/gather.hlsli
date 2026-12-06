@@ -30,8 +30,10 @@ static const uint kGatherSunSalt = 0x3C6EF372u;
 static const float kBrightestSource = 20.0f;
 static const uint kGatherLightSalt = 0xA54FF53Au;
 static const uint kGatherBounceSalt = 0x510E527Fu;
-// A ray under water meeting the surface from below takes Fresnel's reflection or the way out by its own hash.
+// A ray under water meeting the surface from below takes Fresnel's reflection or the way out by its own hash, and one
+// from above meeting the water's triangles Fresnel's reflection or the way in by another.
 static const uint kGatherSurfaceSalt = 0x9B05688Cu;
+static const uint kGatherWaterSalt = 0x1F83D9ABu;
 // The sky map's side: an octahedral map of kSkySide x kSkySide texels (core/light.h).
 static const uint kSkySide = 128u;
 // The bounce's methods, gather_counts.z (core/plan.h's GatherMethod): the hybrid's hits take their light from the faces'
@@ -192,7 +194,12 @@ float source_gain_of(float seen, float2 source)
 // n^2 is kept across the surface), or is reflected back down, always past the critical angle of 48.6 degrees. So a bed
 // under water sees the sky and the shore through Snell's window and, outside it, the water's other beds, slopes and what
 // stands in it. A hit under water is lit through the water above it, along the sun's bent path, less what Fresnel
-// reflects. A ray that starts dry travels as in air.
+// reflects. A ray that starts dry travels as in air until it meets the water's triangles (kWaterClass, which the
+// includer's classes hold while the physical water is on): it reflects with Fresnel's share or enters, its radiance 1/n^2
+// of what it brings from the water, and goes on in it as one that started there, neither a bounce. Where it meets the
+// water the sun's light off the ripples comes in by their slopes, GGX with gather_shade.w's mean square slope, behind a
+// sun ray: what a bridge's underside or a bank takes from the sunlit water beside it. Sun rays, and rays in the water,
+// pass the water's triangles.
 // reflect.hlsli's rays start in the air: its kernel leaves the water's code out, which vkd3d keeps for a wet that is
 // false at every pass, and which cost reflect_cs 222 instructions.
 #ifndef ENHANCEMENTS_GATHER_WATER
@@ -210,15 +217,19 @@ GatherData gather_ray_of(GatherData r, float3 o, float3 d, float3 eye, uint seed
     float3 hn = float3(0.0f, 0.0f, 0.0f);       // the side of the last hit the next bounce leaves from
     float from = 2.0f;
     uint bounce = 0u;
+    bool crossing = false;  // the next ray goes on from the water's surface along hn, after the sun ray
     // One traversal in a loop over the sample's rays, so the shader holds one copy of it. Every pass but a sun ray's takes the
     // next bounce or ends.
     LOOP for (;;)
     {
-        // A ray under water climbing toward the surface goes as far as the surface.
+        // A ray under water climbing toward the surface goes as far as the surface, which one leaving a hit just under it,
+        // a post standing in the water, starts above: a negative way through the water amplified its light, red the most
+        // (2026-12-06, a red smear under the stairs at the shrine pond).
         float reach = t_max;
         if (kGatherWater && !any_hit && wet && d.y > 0.0f)
-            reach = min(t_max, (level - o.y) / d.y);
-        BvhHit h = trace_bvh(o, d, reach, any_hit, classes, lane);
+            reach = min(t_max, max(level - o.y, 0.0f) / d.y);
+        uint mask = any_hit || wet ? classes & ~kWaterClass : classes;
+        BvhHit h = trace_bvh(o, d, reach, any_hit, mask, lane);
         r.rays++;
         r.guard += h.guard;
         r.overflow += h.overflow;
@@ -288,6 +299,46 @@ GatherData gather_ray_of(GatherData r, float3 o, float3 d, float3 eye, uint seed
                 hn = -hn;
             float3 q = o + d * h.t;
             o = q + hn * (0.02f + 1.0e-4f * length(q - eye));
+            if (kGatherWater && ((r0.w >> 24) & 15u) == kWaterClassIndex)
+            {
+                // The water's surface from above, its normal up on average. The sun off the ripples: Fresnel's share of
+                // GGX's lobe of slopes a2, with Smith's shadowing of both ways, over 4 cosines. A dry ray from below, which
+                // only a mesh drawn under the level can give, passes.
+                float c = -d.y;
+                if (!(c > 1.0e-3f))
+                {
+                    o = q + d * 0.01f;
+                    t_max = kSunReach;
+                    continue;
+                }
+                float3 sunward = XYZ(sun_cone);
+                float3 m = normalize(sunward - d);
+                float a2 = max(gather_shade.w, 1.0e-4f);
+                float spread = m.y * m.y * (a2 - 1.0f) + 1.0f;
+                float seen_way = 2.0f * c / (c + sqrt(a2 + (1.0f - a2) * c * c));
+                float lit_way = 2.0f * max(sunward.y, 0.0f) / (max(sunward.y, 0.0f) + sqrt(a2 + (1.0f - a2) * sunward.y * sunward.y));
+                float glint = water_fresnel_of(dot(m, sunward)) * a2 * seen_way * lit_way / (4.0f * c * spread * spread);
+                direct = through * XYZ(gather_sun) * (sun_cone.w > 0.0f && sunward.y > 0.0f ? glint : 0.0f);
+                // On: reflected with Fresnel's share, else into the water, bent by Snell's law.
+                hn = float3(d.x, c, d.z);
+                o = q + float3(0.0f, 0.01f, 0.0f);
+                if (float(hash32(mixed ^ kGatherWaterSalt) >> 8) * (1.0f / 16777216.0f) >= water_fresnel_of(c))
+                {
+                    hn = float3(d.x * (1.0f / kWaterIor), -sqrt(max(1.0f - (1.0f - c * c) * (1.0f / (kWaterIor * kWaterIor)), 0.0f)), d.z * (1.0f / kWaterIor));
+                    through = through * (1.0f / (kWaterIor * kWaterIor));
+                    wet = true;
+                    level = q.y;
+                }
+                // Toward the sun's middle: the slopes spread its light far wider than its disc. Without its light, straight
+                // on: a wet ray toward the sun would start above the level it climbs to.
+                bool sunny = direct.x + direct.y + direct.z > 0.0f;
+                crossing = sunny;
+                any_hit = sunny;
+                t_max = kSunReach;
+                d = sunny ? sunward : hn;
+                o.y = !sunny && wet ? q.y : o.y;
+                continue;
+            }
             // The light reaching a hit under the water comes down through it: the sun's along its bent path, less what
             // Fresnel reflects. The rest takes the same, where it crosses about 1.15 depths and loses some 7%: within a
             // few percent at a bounce, and a second factor cost the kernel temporaries.
@@ -420,6 +471,17 @@ GatherData gather_ray_of(GatherData r, float3 o, float3 d, float3 eye, uint seed
                 }
             }
         }
+        // On from the water's surface, past its sun ray. A wet ray starts on it, for it passes the water's triangles: from
+        // a centimeter under it, clear water's red came back 1% bright.
+        if (kGatherWater && crossing)
+        {
+            crossing = false;
+            d = hn;
+            o.y = wet ? o.y - 0.01f : o.y;
+            t_max = kSunReach;
+            any_hit = false;
+            continue;
+        }
         if (last)
             break;
         // The next hit.
@@ -498,7 +560,7 @@ GatherData gather_pixel_of(int2 pixel, uint index, uint lane)
         return r;
     r.world = 1u;
     float level = water_level_of(pixel, depth);
-    uint classes = is_character_stencil(s) ? trace_counts.z & ~kCharacterClass : trace_counts.z;
+    uint classes = (is_character_stencil(s) ? trace_counts.z & ~kCharacterClass : trace_counts.z) | (asfloat(gather_counts.w) > 0.0f ? kWaterClass : 0u);
     float3 eye = XYZ(eye_position);
     float3 p = scene_position(pixel, depth);
     float dist = length(p - eye);

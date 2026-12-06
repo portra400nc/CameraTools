@@ -94,6 +94,7 @@ static_assert(kGatherHybrid == uint(enhancements::GatherMethod::hybrid) && kGath
 #undef LOOP
 
     static_assert(kStackSize == sizeof stack / sizeof stack[0] && kLeafLink == kLeafBit && kNoLink == kEmptyLink);
+    static_assert(kCharacterClass == 1u << uint32_t(TraceClass::character) && kWaterClassIndex == uint32_t(TraceClass::water) && kWaterClass == 1u << kWaterClassIndex);
     static_assert(kOpaqueRecord == kOpaque && kAlphaTests == enhancements::kAlphaTests && kMaskHeaderWords == enhancements::kMaskHeaderWords
         && kMaskRecordWords == enhancements::kMaskRecordWords && kMaskSide == kAtlasTile);
     static_assert(kTraceCounterCount == kTraceCounters && kGridCounters == static_cast<uint32_t>(TraceCounter::grid) && kGridSlots == enhancements::kGridSlots

@@ -533,6 +533,7 @@ namespace enhancements
         r.base_vertex = call.base_vertex;
         r.first_instance = call.first_instance;
         r.args_offset = call.args_offset;
+        r.water = call.water;
 
         ComPtr<ID3D11VertexShader> vs;
         ComPtr<ID3D11DomainShader> ds;

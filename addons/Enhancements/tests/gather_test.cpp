@@ -849,6 +849,119 @@ int main()
         }
         check("the mirrored rays pack into 32 bits and back within a few thousandths of a degree", round);
     }
+    {
+        // The water's triangles from above: a ceiling 1.6 m wide, 3 m over water that reaches 1 km out, seen from below. Its
+        // rays down meet the water. The sun 45 degrees up comes off the ripples by their slopes: what a sample brings is the
+        // sun's color times the lobe's glint along it, whose mean over the cosine is the integral below (about Fresnel's
+        // share times the sun's cosine, as off a mirror). With no sun, a bed 1 m under the water of ambient light 1 shows
+        // through the surface: Fresnel's transmission times 1/n^2 times the water's absorption both ways.
+        const float clarity = 3, n = 1.333f, a2 = 0.05f;
+        const float absorb[3] = { 0.45f * 6 / clarity + 0.01f, 0.07f * 6 / clarity + 0.01f, 0.035f * 6 / clarity + 0.01f };
+        const auto fresnel = [](double air_cos) { const double m = 1 - std::min(std::max(air_cos, 0.0), 1.0); return 0.02 + 0.98 * m * m * m * m * m; };
+        const Vec3 sunward = unit({ 1, 1, 0.2f });
+        std::vector<TraceTriangle> base;
+        quad(base, { -1000, 0, -1000 }, { -1000, 0, 1000 }, { 1000, 0, 1000 }, { 1000, 0, -1000 }, white, TraceClass::water);
+        quad(base, { -0.8f, 3, -0.8f }, { 0.8f, 3, -0.8f }, { 0.8f, 3, 0.8f }, { -0.8f, 3, 0.8f }, half);
+        std::vector<TraceTriangle> bedded = base;
+        quad(bedded, { -1000, -1, -1000 }, { -1000, -1, 1000 }, { 1000, -1, 1000 }, { 1000, -1, -1000 }, half);
+        const Bvh open_water = build_bvh(base), over_bed = build_bvh(bedded);
+        const Frame f = cast(open_water, { 0.05f, 1, 0.03f }, { 0, 1, 0 }, { 0, 0, 1 }, { 8, 8 });
+        const std::vector<float> black = even_sky(0);
+        double peak = 0;    // the brightest sample's red
+        const auto mean = [&](const Bvh &bvh, const TraceConstants &c, const GatherConstants &g, double &error) {
+            std::array<double, 3> sum {};
+            double squares = 0;
+            uint32_t count = 0;
+            for (uint32_t y = 3; y < 5; y++)
+                for (uint32_t x = 3; x < 5; x++)
+                    for (std::array<float, 4> history {}; history[2] < 16384;)
+                    {
+                        const GatherPixel p = gather_pixel(bvh, f.image, c, g, black, x, y, history, {}, {});
+                        if (!p.world)
+                            return std::array<double, 3> { -1, -1, -1 };
+                        history = p.history;
+                        for (int k = 0; k < 3; k++)
+                            sum[k] += p.light[k];
+                        squares += double(p.light[0]) * p.light[0];
+                        peak = std::max(peak, double(p.light[0]));
+                        count++;
+                    }
+            for (double &v : sum)
+                v /= count;
+            error = std::sqrt(std::max(squares / count - sum[0] * sum[0], 0.0) / count);
+            return sum;
+        };
+        // The glint's mean, by the kernel's own formula, over cosine-weighted directions down: 2 x the integral over the
+        // hemisphere of glint x cos / pi, in angles about the vertical.
+        double glint_mean = 0;
+        const int rings = 1500, spokes = 720;
+        for (int i = 0; i < rings; i++)
+            for (int j = 0; j < spokes; j++)
+            {
+                const double t = (i + 0.5) / rings * 1.5707963267948966, p = (j + 0.5) / spokes * 6.283185307179586;
+                const double c = std::cos(t), d[3] = { std::sin(t) * std::cos(p), -c, std::sin(t) * std::sin(p) };
+                double m[3] = { sunward[0] - d[0], sunward[1] - d[1], sunward[2] - d[2] };
+                const double ml = std::sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]);
+                for (double &v : m)
+                    v /= ml;
+                const double spread = m[1] * m[1] * (a2 - 1) + 1;
+                const double seen = 2 * c / (c + std::sqrt(a2 + (1 - a2) * c * c)), lit = 2 * sunward[1] / (sunward[1] + std::sqrt(a2 + (1 - a2) * sunward[1] * sunward[1]));
+                const double glint = fresnel(m[0] * sunward[0] + m[1] * sunward[1] + m[2] * sunward[2]) * a2 * seen * lit / (4 * c * spread * spread);
+                glint_mean += glint * c * std::sin(t) * (1.5707963267948966 / rings) * (6.283185307179586 / spokes) / 3.141592653589793;
+            }
+        TraceConstants sunny = *trace_constants(TraceSettings {}, 1, f.camera, false, f.image.size, { 0, 0, 0 }, sunward, 5);
+        GatherConstants g = constants({ 1, 1, 1 }, sunward, 0, 1 << 20);
+        g.counts[1] = 1;
+        std::memcpy(&g.counts[3], &clarity, sizeof clarity);
+        g.shade[3] = a2;
+        double error = 0;
+        const std::array<double, 3> glints = mean(open_water, sunny, g, error);
+        std::printf("INFO the sun off the water onto a ceiling: %.5f (want %.5f, error %.5f; a mirror's Fresnel x cos %.5f)\n", glints[0], glint_mean, error,
+            fresnel(sunward[1]) * sunward[1]);
+        check("a ceiling over sunlit water takes the sun off its ripples, Fresnel's share of GGX's lobe, near a mirror's Fresnel x cos",
+            std::abs(glints[0] - glint_mean) < 3 * error + 1e-5 && std::abs(glint_mean / (fresnel(sunward[1]) * sunward[1]) - 1) < 0.15);
+        GatherConstants without = g;
+        without.counts[3] = 0;
+        check("without the physical water the ceiling's rays pass its triangles and bring nothing", mean(open_water, sunny, without, error)[0] == 0);
+        // The bed: no sun, ambient 1, the sun's direction straight up for the light coming down through the water.
+        TraceConstants c = *trace_constants(TraceSettings {}, 1, f.camera, false, f.image.size, { 0, 0, 0 }, { 0, 1, 0 }, 5);
+        GatherConstants lit = constants({ 0, 0, 0 }, { 0, 1, 0 }, 1, 1 << 20);
+        lit.counts[1] = 1;
+        std::memcpy(&lit.counts[3], &clarity, sizeof clarity);
+        lit.shade[3] = a2;
+        // Less what the open water alone brings: its Fresnel reflection of the lit ceiling.
+        const std::array<double, 3> mirrored = mean(open_water, c, lit, error), bed = mean(over_bed, c, lit, error);
+        bool through = true;
+        for (int k = 0; k < 3; k++)
+        {
+            double want = 0;
+            const int steps = 20000;
+            for (int i = 0; i < steps; i++)
+            {
+                const double t = (i + 0.5) / steps * 1.5707963267948966;
+                const double bent = std::sqrt(1 - std::sin(t) * std::sin(t) / (n * n));
+                want += (1 - fresnel(std::cos(t))) / (n * n) * std::exp(-absorb[k] / bent) * std::cos(t) * std::sin(t) * 2 * (1.5707963267948966 / steps);
+            }
+            want *= a * std::exp(-absorb[k]) * (1 - 0.02);
+            std::printf("INFO channel %d: the bed through the water from above %.5f (want %.5f)\n", k, bed[k] - mirrored[k], want);
+            through &= std::abs(bed[k] - mirrored[k] - want) < 3 * error * std::max(want / std::max(bed[0], 1e-9), 1.0) + 2e-4;
+        }
+        check("from above, a bed 1 m under the water shows through it: Fresnel's transmission, 1/n^2 and the absorption", through);
+        // A bed 1 cm under the surface, as where a post stands in the water: a hit's next ray leaves from 2 cm above the hit,
+        // above the level, and climbs no water. Its 2 bounces' samples bring at most what the ambient light could: a negative
+        // way through the water grew rays' red, grazing ones' without bound.
+        std::vector<TraceTriangle> under = base;
+        quad(under, { -1000, -0.01f, -1000 }, { -1000, -0.01f, 1000 }, { 1000, -0.01f, 1000 }, { 1000, -0.01f, -1000 }, half);
+        // In murky water, where any negative way shows: red absorbed 54 times a meter.
+        GatherConstants two = lit;
+        two.counts[1] = 2;
+        const float murky = 0.05f;
+        std::memcpy(&two.counts[3], &murky, sizeof murky);
+        peak = 0;
+        mean(build_bvh(under), c, two, error);
+        std::printf("INFO a bed 1 cm under the water: its brightest sample %.3f\n", peak);
+        check("a bed 1 cm under the water brings no sample brighter than its ambient light, its rays climbing no negative way", peak <= 1);
+    }
     std::printf("%s: %d failed\n", __FILE__, failures);
     return failures == 0 ? 0 : 1;
 }

@@ -164,6 +164,7 @@ namespace enhancements
         uint32_t stencil_ref = 0;
         uint32_t depth_func = 0;            // D3D11_COMPARISON_FUNC, 0 while the depth test is off
         bool depth_write = false;
+        bool water = false;                 // one of the game's water draws, replayed in the forward pass
         std::array<Texture, 8> ps_inputs {};    // t0 to t7, as NativeDraw reads them
         DrawSkip skip = DrawSkip::none;
         uint32_t query = 0;                 // its stream-output statistics query, for the shell
