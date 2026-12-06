@@ -654,7 +654,7 @@ namespace enhancements
 
     private:
         // The pixel shader resource slots a draw of the game's binds, which draw_in_place saves and puts back.
-        static constexpr UINT kGameSlots = 26;
+        static constexpr UINT kGameSlots = 28;
         // The stops the last tone map added, or null when it metered none.
         ID3D11ShaderResourceView *last_auto_exposure() const { return exposure_kept_ ? exposure_[exposure_at_ ^ 1].srv() : nullptr; }
         // Draws the game's draw with ps and srvs (kGameSlots of them) and our samplers and constants, at blend, or at the
@@ -754,6 +754,8 @@ namespace enhancements
         Mirror water_scene_;
         Mirror water_mask_;
         bool water_mask_copied_ = false;        // water_mask_ holds water_frame_'s shadow mask
+        Mirror water_albedo_, water_irradiance_;
+        bool water_bed_copied_ = false;         // water_albedo_ and water_irradiance_ hold water_frame_'s albedo and diffuse irradiance
         Scratch water_marks_;
         // caustics_cs.hlsl's landings, two texels a grid point, and caustics_vs.hlsl's light on the bed (R16G16_FLOAT),
         // landed in caustics_frame_'s sky pass for the next frame's water. caustic_step_ holds caustics.hlsli's grid step.
@@ -761,6 +763,7 @@ namespace enhancements
         ComPtr<ID3D11Buffer> caustic_step_;
         std::shared_ptr<struct Constants> caustic_constants_;  // the water's constants of water_frame_, for run_sky's caustics
         bool caustics_fine_ = false;
+        UINT caustic_step_drawn_ = 1;           // the grid step of caustic_light_, in render pixels
         uint64_t caustics_frame_ = ~0ull;
         ComPtr<ID3D11ComputeShader> caustics_cs_;
         ComPtr<ID3D11VertexShader> caustics_vs_;

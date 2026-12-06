@@ -3,34 +3,34 @@
 // the bed is below. caustics_vs.hlsl then lands each grid cell's patch of light on the bed and draws it as bright as it
 // shrank. Light from the sun, or from the moon while the sun is down: whichever the game's shadows follow.
 //
-// The surface is where water_ps.hlsl drew it this frame, from its marks, which water_stamp stamps: this runs in the
-// sky pass, after the frame's last water draw, and the next frame's water reads its light. The bed's depth is the opaque
-// scene's behind the entry, taken as straight below it. Reading it again where the light lands moved neighboring points'
-// depths apart at every step in the bed, and the patches between them tore.
+// The surface is where water_ps.hlsl drew it the frame before, from its marks, which water_stamp stamps: this runs at a
+// frame's first water draw, before that draw marks the frame's own. The bed's depth is the opaque scene's behind the
+// entry, taken as straight below it. Reading it again where the light lands moved neighboring points' depths apart at
+// every step in the bed, and the patches between them tore.
 #include "common.hlsli"
 #include "sky_camera.hlsli"
 #include "water_surface.hlsli"
 #include "caustics.hlsli"
 
-Texture2D<float> game_depth : register(t0);         // a copy of the game's depth, which the water does not write: the bed
-Texture2D<uint> water_marks : register(t1);         // water_ps.hlsl's marks of this frame
+Texture2D<float> game_depth : register(t0);         // the game's opaque depth: the bed under the water
+Texture2D<uint> water_marks : register(t1);         // water_ps.hlsl's marks of the frame before
 // Two a grid point, side by side: the entry's world offset from the camera in meters and the bed's depth below it (0: no
-// light lands here; negative: something floating there holds the light back), then the light's sideways run per meter down, in world x and z, through the drawn surface and through
-// flat water.
+// light lands here), then the light's sideways run per meter down, in world x and z, through the drawn surface and
+// through flat water. What floats on the water, as a petal, water_ps.hlsl shades pixel by pixel.
 RWTexture2D<float4> landings : register(u0);
 
 // Past this many meters of water the caustics are not drawn: the sun's half-degree disc blurs lines a centimeter wide
 // over 4 cm there, and the water's haze hides the bed.
 static const float kDeepest = 8;
 
+// Something no more than this many meters off the water's level floats on it.
+static const float kFloating = 0.1;
+
 // How far around, in grid steps, a point with no water drawn, or no bed behind it, looks for water and bed: this far
 // and two and a half times as far.
 static const float kAround = 12;
 
-// Something no more than this many meters off the water's level floats on it.
-static const float kFloating = 0.1;
-
-// The reversed depth of the water water_ps.hlsl drew at pixel: 0 where it drew none.
+// The reversed depth of the water water_ps.hlsl drew at pixel the frame before: 0 where it drew none.
 float water_at(int2 pixel)
 {
     if (any(pixel < 0) || any(pixel >= int2(render_size.xy)))
@@ -69,15 +69,17 @@ void main(uint3 id : SV_DispatchThreadID)
     float2 uv = (float2(pixel) + 0.5) * render_size.zw;
     float3 at = 0;
     float depth_m = 0;
-    bool blocked = false;
     float water = water_at(pixel);
     if (water > 0)
     {
         at = view_position(uv, water);
         depth_m = bed_depth(pixel, sky_world_from_view(at).y);
     }
-    // No water drawn here: something in front of it, or no water at all. With water around it, two rings of points out,
-    // the water runs on under it at the level around, over the bed around.
+    // No water drawn here: something floating on it or standing in front of it, or no water at all. With water around
+    // it, two rings of points out, water under something floating, as a petal, runs on at the level around, over the bed
+    // around. Behind something standing in it, as a passer-by, the water's entries taken from the level around did not
+    // quite meet the ones drawn beside them, and their patches tore and overlapped around it: no light lands from there,
+    // and the bed the frame shows around it takes the light flat water lets through.
     float level = 0, bed_sum = 0, found = 0, beds = 0;
     if (water == 0 || !(depth_m > 0))
     {
@@ -105,11 +107,10 @@ void main(uint3 id : SV_DispatchThreadID)
             if (!(ray.y < 0))
                 return;
             at = sky_view_from_world(ray * (level / ray.y));
-            // What hides the water: floating on it, as a petal or a leaf, it holds the light back; standing in front of
-            // it, as a post or a passer-by, it does not.
             float front = game_depth.Load(int3(pixel, 0));
             float3 hider = sky_world_from_view(view_position(uv, front));
-            blocked = front > 0 && abs(hider.y - level) < kFloating && length(hider) > length(at) - 2 * kFloating;
+            if (!(front > 0) || abs(hider.y - level) > kFloating || length(hider) < length(at) - 2 * kFloating)
+                return;
         }
         depth_m = bed_sum / beds;
     }
@@ -122,11 +123,12 @@ void main(uint3 id : SV_DispatchThreadID)
     WaveField field = wave_field(world.xz);
     float hidden;
     // The ripples this grid is too coarse to follow are left out, as the drawn surface leaves out those its grid is too
-    // coarse for: followed only every few of their waves, they would focus into noise.
-    float coarser = float(step) / water_grid_pixels();
+    // coarse for: followed only every few of their waves, they would focus into noise. A grid coarser than the drawn
+    // surface's, the live view's, follows a wave only over two of its cells, so it leaves out twice as much.
+    float coarser = step > uint(water_grid_pixels()) ? 2.0 * float(step) / water_grid_pixels() : float(step) / water_grid_pixels();
     float2 slope = surface_slope(world.xz, pixel_m * coarser, water_footprint(at, v_world) * coarser, field, hidden);
     float3 through = refract(-toward_light, normalize(float3(-slope.x, 1, -slope.y)), 1 / kWaterIor);
     float3 flat = refract(-toward_light, float3(0, 1, 0), 1 / kWaterIor);
-    landings[out_at] = float4(rel, blocked ? -depth_m : depth_m);
+    landings[out_at] = float4(rel, depth_m);
     landings[out_at + int2(1, 0)] = float4(through.xz / max(-through.y, 0.05), flat.xz / max(-flat.y, 0.05));
 }

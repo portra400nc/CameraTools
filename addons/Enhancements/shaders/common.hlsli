@@ -154,6 +154,8 @@ cbuffer Constants : register(b0)
     float accum_partial;        // trails_ps.hlsl's weight of the frame before the window's whole frames
     float4 cloud_shadow_map;    // cloud_shadows_ps.hlsl's map: its center's world x and z, the meters it spans, and 0 none,
                                 // 1 the mask reads it, 2 this draw fills it
+    float water_caustic_step;   // the render pixels between caustics_cs.hlsl's points of the light water_ps.hlsl reads
+    float3 water_pad;
 };
 
 SamplerState point_clamp : register(s0);

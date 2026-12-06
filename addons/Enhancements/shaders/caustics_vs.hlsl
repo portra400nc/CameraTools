@@ -20,15 +20,18 @@ struct Corner
     float4 position : SV_Position;
     float light : LIGHT;
     float flat : FLAT;
+    float3 at : AT;         // the corner where it lands, in view space
+    float depth_m : DEPTH;  // the cell's mean depth below the water
 };
 
 // A patch more than this much brighter than through flat water is taken at this: the sun's disc and the bed's own
 // roughness spread a focus over a few millimeters.
 static const float kBrightest = 200;
 
-// A cell whose corners' bed depths differ by more than this part of the deepest spans a step in the bed, where its patch
-// through the waves would stretch down the step: it draws the light flat water lets through in both instances instead, so
-// the bed by the step is lit as through flat water, and the cells beside it still meet it.
+// A cell whose corners' bed depths differ by more than this, in meters and a part of the deepest, spans a step in the
+// bed: it is no one patch of bed, and landed it stretches down the light's way over the cells beside it. Neither
+// instance draws it, so the bed there takes the light flat water lets through, as where no cell lands.
+static const float kStepMeters = 0.03;
 static const float kStep = 0.1;
 
 float area_of(float2 a, float2 b, float2 c)
@@ -48,20 +51,18 @@ Corner main(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
     uint2 c2 = at + uint2(0, 1);
     float4 e0 = landings.Load(int3(c0.x * 2, c0.y, 0)), e1 = landings.Load(int3(c1.x * 2, c1.y, 0)), e2 = landings.Load(int3(c2.x * 2, c2.y, 0));
     float4 r0 = landings.Load(int3(c0.x * 2 + 1, c0.y, 0)), r1 = landings.Load(int3(c1.x * 2 + 1, c1.y, 0)), r2 = landings.Load(int3(c2.x * 2 + 1, c2.y, 0));
-    // A corner something floats over holds its light back; its depth is stored negative.
-    bool held = (corner % 3 == 0 ? e0.w : corner % 3 == 1 ? e1.w : e2.w) < 0;
-    e0.w = abs(e0.w);
-    e1.w = abs(e1.w);
-    e2.w = abs(e2.w);
     uint mine = corner % 3;
     Corner o;
     o.position = float4(-2, -2, 0, 1);
     o.light = 0;
     o.flat = 0;
+    o.at = 0;
+    o.depth_m = 0;
     float deepest = max(e0.w, max(e1.w, e2.w)), shallowest = min(e0.w, min(e1.w, e2.w));
     if (!(shallowest > 0))
         return o;
-    bool step = deepest - shallowest > kStep * deepest;
+    if (deepest - shallowest > kStepMeters + kStep * deepest)
+        return o;
     // How bright: the patch's area through flat water against through the surface, both on one level bed at the corners'
     // mean depth, so the bed's own slopes and steps change neither.
     float depth = (e0.w + e1.w + e2.w) / 3;
@@ -71,20 +72,21 @@ Corner main(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
     float4 e = mine == 0 ? e0 : mine == 1 ? e1 : e2;
     float4 r = mine == 0 ? r0 : mine == 1 ? r1 : r2;
     float2 lands;
-    if (instance == 0 && !step)
+    if (instance == 0)
     {
-        o.light = held ? 0 : min(lit / max(shrunk, lit / kBrightest), kBrightest);
+        o.light = min(lit / max(shrunk, lit / kBrightest), kBrightest);
         lands = e.xz + r.xy * e.w;
     }
     else
     {
-        o.light = instance == 0 && !held ? 1 : 0;
-        o.flat = instance == 0 ? 0 : 1;
+        o.flat = 1;
         lands = e.xz + r.zw * e.w;
     }
     float3 q = sky_view_from_world(float3(lands.x, e.y - e.w, lands.y));
     if (q.z > -0.05)
         return o;
+    o.at = q;
+    o.depth_m = depth;
     float2 uv = stored_of(q);
     o.position = float4(uv.x * 2 - 1, 1 - uv.y * 2, 0, 1);
     return o;

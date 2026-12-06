@@ -183,8 +183,10 @@ namespace enhancements
         float leaf_saturation;
         float accum_partial;
         float cloud_shadow_map[4];  // cloud_shadows_ps.hlsl's map: center x and z, span, mode
+        float water_caustic_step;
+        float water_pad[3];
     };
-    static_assert(sizeof(Constants) == 1088 && offsetof(Constants, cloud_shadow_map) == 1072 && offsetof(Constants, accum_lift) == 1020 && offsetof(Constants, accum_lift_depth) == 1040 && offsetof(Constants, accum_chromatic) == 1008 && offsetof(Constants, cloud_mid_coverage) == 960 && offsetof(Constants, water_clarity) == 864 && offsetof(Constants, sky_aerial) == 848 && offsetof(Constants, sky_vegetation) == 852 && offsetof(Constants, sky_toward_sun) == 736 && offsetof(Constants, sky_cloud_illuminance) == 844 && offsetof(Constants, cloud_prev_world_to_view) == 576 && offsetof(Constants, cloud_phase) == 704
+    static_assert(sizeof(Constants) == 1104 && offsetof(Constants, water_caustic_step) == 1088 && offsetof(Constants, cloud_shadow_map) == 1072 && offsetof(Constants, accum_lift) == 1020 && offsetof(Constants, accum_lift_depth) == 1040 && offsetof(Constants, accum_chromatic) == 1008 && offsetof(Constants, cloud_mid_coverage) == 960 && offsetof(Constants, water_clarity) == 864 && offsetof(Constants, sky_aerial) == 848 && offsetof(Constants, sky_vegetation) == 852 && offsetof(Constants, sky_toward_sun) == 736 && offsetof(Constants, sky_cloud_illuminance) == 844 && offsetof(Constants, cloud_prev_world_to_view) == 576 && offsetof(Constants, cloud_phase) == 704
         && sizeof(Constants) % 16 == 0 && offsetof(Constants, cloud_coverage) == 496 && offsetof(Constants, cloud_map_center) == 528
         && offsetof(Constants, cloud_toward_sun) == 560 && offsetof(Constants, tone_shadows) == 480 && offsetof(Constants, accum_gain) == 488 && offsetof(Constants, flare_sun_uv) == 456 && offsetof(Constants, wetness) == 408 && offsetof(Constants, shafts_anisotropy) == 432 && offsetof(Constants, label) == 272 && offsetof(Constants, sun_color) == 304
         && offsetof(Constants, sky_color) == 320 && offsetof(Constants, bloom_strength) == 352 && offsetof(Constants, sun_cascades) == 368
@@ -3379,6 +3381,15 @@ namespace enhancements
         water_mask_copied_ = mask && water_mask_.sync(device_.Get(), native(*mask), static_cast<DXGI_FORMAT>(mask->format), false);
         if (water_mask_copied_)
             water_mask_.copy_from(context_.Get(), native(*mask));
+        const std::optional<Texture> &albedo = map[Entry::albedo], &irradiance = map[Entry::ambient_diffuse];
+        water_bed_copied_ = albedo && irradiance
+            && water_albedo_.sync(device_.Get(), native(*albedo), static_cast<DXGI_FORMAT>(albedo->format), false)
+            && water_irradiance_.sync(device_.Get(), native(*irradiance), static_cast<DXGI_FORMAT>(irradiance->format), false);
+        if (water_bed_copied_)
+        {
+            water_albedo_.copy_from(context_.Get(), native(*albedo));
+            water_irradiance_.copy_from(context_.Get(), native(*irradiance));
+        }
     }
 
     bool Gpu::save_keep(ID3D11Resource *back_buffer, const std::array<float, 4> &rect)
@@ -3443,6 +3454,7 @@ namespace enhancements
         k.water_time = seconds;
         k.water_wind = wind_radians;
         k.water_stamp = static_cast<uint32_t>(frame % 255) + 1;
+        k.water_caustic_step = static_cast<float>(caustic_step_drawn_);
         if (!water_marks_.sync(device_.Get(), map.render, DXGI_FORMAT_R32_UINT, false, true))
             return false;
         // run_sky lands the caustics after the frame's last water draw with these constants, for the next frame's water.
@@ -3476,6 +3488,8 @@ namespace enhancements
         ours[23] = water_mask_copied_ ? water_mask_.srv() : nullptr;
         ours[24] = traced_sky_frame_ == frame_ ? traced_sky_.srv() : nullptr;
         ours[25] = caustics_frame_ + 1 == frame ? caustic_light_.srv() : nullptr;
+        ours[26] = water_bed_copied_ ? water_albedo_.srv() : nullptr;
+        ours[27] = water_bed_copied_ ? water_irradiance_.srv() : nullptr;
         // The game draws some water in overlapping meshes, and the change added twice drew a straight, deeper blue strip
         // where two met (2026-11-24, Inazuma's harbor): the marks let each surface's water into a pixel once a frame. The
         // UAV takes the last slot, after any render target the game's water draw binds.
@@ -3551,6 +3565,9 @@ namespace enhancements
             c->VSSetConstantBuffers(7, 1, sky);
             c->VSSetShaderResources(0, 1, landed);
             c->PSSetShader(caustics_ps_.Get(), nullptr, 0);
+            c->PSSetConstantBuffers(0, 1, buffers);
+            ID3D11ShaderResourceView *const bed[] = { game_depth };
+            c->PSSetShaderResources(0, 1, bed);
             c->OMSetRenderTargets(1, target, nullptr);
             c->RSSetViewports(1, &viewport);
             c->RSSetState(no_cull_.Get());
@@ -3559,6 +3576,7 @@ namespace enhancements
             c->DrawInstanced((columns - 1) * (rows - 1) * 6, 2, 0, 0);
             ID3D11ShaderResourceView *const none[1] = {};
             c->VSSetShaderResources(0, 1, none);
+            c->PSSetShaderResources(0, 1, none);
             c->VSSetConstantBuffers(7, 1, &game_vs_b7);
             c->CSSetConstantBuffers(7, 1, &game_cs_b7);
             if (game_vs_b7)
@@ -3569,6 +3587,7 @@ namespace enhancements
         if (moved)
             return;
         caustics_frame_ = frame;
+        caustic_step_drawn_ = step;
     }
 
     bool Gpu::draw_sky_dome(const GameDraw &w, const FrameMap &map, const SkyDraw &sky, const Camera &camera, bool flip, bool game_direction)
