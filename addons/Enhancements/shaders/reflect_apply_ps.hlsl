@@ -2,7 +2,8 @@
 // the rays used, so that pass's reflection weight and its highlights agree with them. Each pixel holds the mean of a few
 // dozen rays, too few for a rough lobe, so the mean is filtered over its neighbors on the same surface (blur_weight) with a
 // gaussian whose width grows with the roughness: a mirror stays sharp, rough wood averages its window. A tap far brighter than
-// the pixel's 3x3 comes back to it first: a lone ray that met a light source. Other pixels keep the game's.
+// the pixel's 3x3 comes back to it first: a lone ray that met a light source. Other pixels keep the game's, and so do
+// beds under the physical water, whose sums hold the water's reflection.
 #include "gbuffer.hlsli"
 #include "reflect_common.hlsli"
 
@@ -36,7 +37,8 @@ float3 mean_at(int2 pixel, out bool has)
     if (pixel.x < 0 || pixel.y < 0 || pixel.x >= size.x || pixel.y >= size.y)
         return float3(0, 0, 0);
     float4 s = reflect_sum[uint(pixel.y) * uint(size.x) + uint(pixel.x)];
-    has = s.w > 0;
+    // A pixel under the physical water holds the water's own reflection: the bed keeps the game's.
+    has = s.w > 0 && !reflect_water_of(s.w);
     return has ? s.rgb / s.w : float3(0, 0, 0);
 }
 

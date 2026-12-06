@@ -4,7 +4,7 @@
 // occlusion sample and count into the trace's history, which trace_cs.hlsl then leaves alone, a hit's light and whether
 // the sun lit it into gather_hit, and a miss's sky and its count into gather_sky. Each group adds its rays, guard stops,
 // stack overflows, hits by where their light came from and noise sums into the counters after the trace kernel's.
-// Registers stay inside gpu.h's ranges: t0-t8, u0-u3, b0-b3.
+// Registers stay inside gpu.h's ranges: t0-t8 and t11, u0-u3, b0-b3.
 
 #include "gather_bindings.hlsli"
 #include "work_pixel.hlsli"

@@ -25,6 +25,8 @@ namespace enhancements
         foliage,        // 137, the same
         other,          // any other stencil, and the depth prepass where it has no main twin
         character,      // 133 and 165
+        water,          // the game's water draws (the add-on's GameShader::water), which the gather's rays alone meet: no setting
+                        // lets them cast, and kAllClasses leaves them out
         count,
     };
     extern const std::array<const char *, static_cast<size_t>(TraceClass::count)> kTraceClassNames;

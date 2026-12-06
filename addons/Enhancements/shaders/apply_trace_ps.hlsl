@@ -4,7 +4,8 @@
 // edge-aware 4x4 blur of its neighbors' averages, so the first passes' noise does not show; from 16 on its own. The third
 // target, bound only for the trace view, gets the raw averages: occlusion red, sun green, blue where there is no sample.
 // The fourth gets grass's and leaves' shade for the traced foliage pass at bloom, which the game's foliage lighting does
-// not take from the irradiance and the mask: just under 1 at the most on foliage, and 1 elsewhere.
+// not take from the irradiance and the mask: just under 1 at the most on foliage, and 1 elsewhere. The fifth gets the
+// traced occlusion alone, the share of the sky a pixel sees, which water_ps.hlsl lights the water over that pixel's bed by.
 #include "gbuffer.hlsli"
 
 cbuffer Trace : register(b1)
@@ -33,6 +34,7 @@ struct Targets
     float3 irradiance : SV_Target1;
     float4 view : SV_Target2;
     float2 foliage : SV_Target3;    // the shade, and 1 where the traced foliage pass blurs it (grass)
+    float sky_seen : SV_Target4;    // the traced occlusion, 1 without a sample
 };
 
 // The share of the traced sun's shadow that the foliage shade takes. Grass takes a little, as blades shading blades drew
@@ -83,6 +85,7 @@ Targets main(float4 position : SV_Position)
     float4 h = history_at(pixel);
     o.view = float4(h.z > 0 ? h.x / h.z : 0, h.w > 0 ? h.y / h.w : 0, h.z > 0 || h.w > 0 ? 0 : 1, 1);
     o.foliage = float2(1, 0);
+    o.sky_seen = 1;
     uint s = stencil.Load(int3(pixel, 0)).g;
     if (!is_world(s))
         return o;
@@ -113,6 +116,7 @@ Targets main(float4 position : SV_Position)
         o.mask = float2(lerp(1, averages.y, trace_params.z), game_mask.y);
     if (h.z > 0)
     {
+        o.sky_seen = averages.x;
         o.irradiance *= trace_params.w * lerp(1, averages.x, trace_params.y);
         // The mask's .y is the game's own ambient occlusion, which its combine scales the ambient light by: the traced
         // occlusion takes its place. Kept, it darkened again what the trace had already: behind a porch's barrels the

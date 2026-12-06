@@ -183,8 +183,17 @@ namespace enhancements
         float leaf_saturation;
         float accum_partial;
         float cloud_shadow_map[4];  // cloud_shadows_ps.hlsl's map: center x and z, span, mode
+        float water_caustic_area[4];
+        float water_caustic_depths[4];
+        float water_bed_traced;     // 1: the trace's gather carried the bed's light other than the sun's through the water
+        float water_mirror_traced;  // 1: the reflection kernel traced the water's mirrored rays into reflect_sum (reflect.hlsli)
+        float water_pad[2];
     };
-    static_assert(sizeof(Constants) == 1088 && offsetof(Constants, cloud_shadow_map) == 1072 && offsetof(Constants, accum_lift) == 1020 && offsetof(Constants, accum_lift_depth) == 1040 && offsetof(Constants, accum_chromatic) == 1008 && offsetof(Constants, cloud_mid_coverage) == 960 && offsetof(Constants, water_clarity) == 864 && offsetof(Constants, sky_aerial) == 848 && offsetof(Constants, sky_vegetation) == 852 && offsetof(Constants, sky_toward_sun) == 736 && offsetof(Constants, sky_cloud_illuminance) == 844 && offsetof(Constants, cloud_prev_world_to_view) == 576 && offsetof(Constants, cloud_phase) == 704
+    // The caustics' map's four depths, in meters below the water (caustics.hlsli): a pond's shallows to its deep middle.
+    // A bed between two takes their light by its depth; past the last, the last's.
+    constexpr float kCausticDepths[4] = { 0.15f, 0.4f, 0.9f, 2.0f };
+
+    static_assert(sizeof(Constants) == 1136 && offsetof(Constants, water_bed_traced) == 1120 && offsetof(Constants, water_mirror_traced) == 1124 && offsetof(Constants, water_caustic_area) == 1088 && offsetof(Constants, cloud_shadow_map) == 1072 && offsetof(Constants, accum_lift) == 1020 && offsetof(Constants, accum_lift_depth) == 1040 && offsetof(Constants, accum_chromatic) == 1008 && offsetof(Constants, cloud_mid_coverage) == 960 && offsetof(Constants, water_clarity) == 864 && offsetof(Constants, sky_aerial) == 848 && offsetof(Constants, sky_vegetation) == 852 && offsetof(Constants, sky_toward_sun) == 736 && offsetof(Constants, sky_cloud_illuminance) == 844 && offsetof(Constants, cloud_prev_world_to_view) == 576 && offsetof(Constants, cloud_phase) == 704
         && sizeof(Constants) % 16 == 0 && offsetof(Constants, cloud_coverage) == 496 && offsetof(Constants, cloud_map_center) == 528
         && offsetof(Constants, cloud_toward_sun) == 560 && offsetof(Constants, tone_shadows) == 480 && offsetof(Constants, accum_gain) == 488 && offsetof(Constants, flare_sun_uv) == 456 && offsetof(Constants, wetness) == 408 && offsetof(Constants, shafts_anisotropy) == 432 && offsetof(Constants, label) == 272 && offsetof(Constants, sun_color) == 304
         && offsetof(Constants, sky_color) == 320 && offsetof(Constants, bloom_strength) == 352 && offsetof(Constants, sun_cascades) == 368
@@ -942,6 +951,9 @@ namespace enhancements
             && SUCCEEDED(device->CreatePixelShader(kSkyPs, sizeof kSkyPs, nullptr, &made.sky_ps_))
             && SUCCEEDED(device->CreatePixelShader(kAerialLitPs, sizeof kAerialLitPs, nullptr, &made.aerial_lit_ps_))
             && SUCCEEDED(device->CreatePixelShader(kWaterPs, sizeof kWaterPs, nullptr, &made.water_ps_))
+            && SUCCEEDED(device->CreatePixelShader(kCausticRunsPs, sizeof kCausticRunsPs, nullptr, &made.caustic_runs_ps_))
+            && SUCCEEDED(device->CreateVertexShader(kCausticsVs, sizeof kCausticsVs, nullptr, &made.caustics_vs_))
+            && SUCCEEDED(device->CreatePixelShader(kCausticsPs, sizeof kCausticsPs, nullptr, &made.caustics_ps_))
             && SUCCEEDED(device->CreatePixelShader(kSkyDomePs, sizeof kSkyDomePs, nullptr, &made.sky_dome_ps_))
             && SUCCEEDED(device->CreatePixelShader(kRainPs, sizeof kRainPs, nullptr, &made.rain_ps_))
             && SUCCEEDED(device->CreateVertexShader(kRainDropsVs, sizeof kRainDropsVs, nullptr, &made.rain_drops_vs_))
@@ -1100,7 +1112,8 @@ namespace enhancements
             || !mirror_gbuffer(map))
             return std::nullopt;
         const std::optional<Texture> &probes = map[Entry::ambient_specular], &smoothness = map[Entry::smoothness], &material = map[Entry::material_id];
-        const bool reflecting = frame.reflecting && probes && smoothness && material;
+        // The G-buffer's reflections; the kernel may run for the physical water's alone.
+        const bool reflecting = frame.reflecting && frame.reflect.params[1] > 0 && probes && smoothness && material;
         // The foliage shade tells tall grass, which the game draws under the leaves' stencil, from leaves by its material id.
         const bool materials = material && material_id_.sync(d, native(*material), static_cast<DXGI_FORMAT>(material->format), false);
         if (reflecting
@@ -1143,9 +1156,15 @@ namespace enhancements
             reflection_in_.copy_from(c, native(*probes));
             smoothness_in_.copy_from(c, native(*smoothness));
         }
+        // The water the frame before drew, or this one if its water came first, so the rays under it start at its surface.
+        const bool water_marked = marks_frame_ != ~0ull && (marks_frame_ == frame_ || marks_frame_ + 1 == frame_);
         if (!trace.dispatch(frame, map.render, normals_.srv(), depth_.srv(), depth_.stencil_srv(), reflecting ? smoothness_in_.srv() : nullptr,
-                reflecting ? material_id_.srv() : nullptr))
+                reflecting ? material_id_.srv() : nullptr, water_marked ? water_marks_.srv() : nullptr,
+                water_marked ? static_cast<uint32_t>(marks_frame_ % 255) + 1 : 0, water_marked ? water_mirror_.srv() : nullptr))
             return std::nullopt;
+        // The water's traced mirrored rays, for the water drawn later in the frame.
+        mirror_sums_ = frame.reflecting && frame.reflect.params[2] > 0 ? trace.reflect_sum_srv() : nullptr;
+        mirror_frame_ = mirror_sums_ ? frame_ : UINT64_MAX;
 
         // The sun's visibility only where there is a sun to be visible; without one the game's mask stays. While it gathers
         // the occlusion is the gather's, written by its own draws below.
@@ -1157,13 +1176,16 @@ namespace enhancements
         c->PSSetConstantBuffers(1, 1, traced);
         // Grass's and leaves' shade for the traced foliage pass at bloom.
         traced_foliage_fresh_ = frame.traced && (settings.ao || settings.sun) && traced_foliage_.sync(d, map.render, DXGI_FORMAT_R8G8_UNORM);
-        if (write_mask || write_ao || view == View::trace || traced_foliage_fresh_)
+        // The share of the sky each pixel sees, for the water drawn over it later in the frame.
+        const bool write_sky = frame.traced && settings.ao && traced_sky_.sync(d, map.render, DXGI_FORMAT_R8_UNORM);
+        traced_sky_frame_ = write_sky ? frame_ : UINT64_MAX;
+        if (write_mask || write_ao || view == View::trace || traced_foliage_fresh_ || write_sky)
         {
             ID3D11ShaderResourceView *const srvs[] = { mask ? shadow_mask_in_.srv() : nullptr, normals_.srv(), depth_.srv(), depth_.stencil_srv(), nullptr, trace.history_srv(),
                 irradiance_in_.srv(), materials ? material_id_.srv() : nullptr };
             ID3D11RenderTargetView *const targets[] = { write_mask ? shadow_mask_out_.rtv() : nullptr, write_ao ? irradiance_out_.rtv() : nullptr,
-                view == View::trace ? trace_view_.rtv() : nullptr, traced_foliage_fresh_ ? traced_foliage_.rtv() : nullptr };
-            draw_fullscreen(apply_trace_ps_.Get(), srvs, 8, targets, 4, map.render);
+                view == View::trace ? trace_view_.rtv() : nullptr, traced_foliage_fresh_ ? traced_foliage_.rtv() : nullptr, write_sky ? traced_sky_.rtv() : nullptr };
+            draw_fullscreen(apply_trace_ps_.Get(), srvs, 8, targets, 5, map.render);
         }
         if (write_gather || shown != GatherView::none)
         {
@@ -1174,7 +1196,10 @@ namespace enhancements
             const uint32_t passes = write_gather ? gather_filter_passes(gather, samples) : 0;
             const std::array<Vec3f, 9> harmonics = trace.light() ? trace.light()->sky.harmonics : std::array<Vec3f, 9> {};
             const auto apply = [&](uint32_t step) {
-                const GatherApplyConstants g = gather_apply_constants(gather, harmonics, shown, samples, step);
+                GatherApplyConstants g = gather_apply_constants(gather, harmonics, shown, samples, step);
+                // The water's marks' stamp this frame: the trace's constants keep the last dispatch's, older once a
+                // shot's passes stop.
+                g.apply[2] = water_marked ? static_cast<float>(marks_frame_ % 255 + 1) : 0.0f;
                 D3D11_MAPPED_SUBRESOURCE mapped;
                 if (FAILED(c->Map(gather_apply_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
                     return false;
@@ -1217,7 +1242,17 @@ namespace enhancements
                     from[1]->srv(), irradiance_in_.srv() };
                 for (int k = 0; k < 7 && fitted; k++)
                     srvs[8 + k] = k < 2 ? gather_refined_[k].srv() : gather_fit_[k].srv();
+                // The water's marks at t15, past the slots StateGuard keeps, for the pixels under it; the game's own
+                // view there is put back after.
+                ID3D11ShaderResourceView *game_t15 = nullptr;
+                c->PSGetShaderResources(15, 1, &game_t15);
+                ID3D11ShaderResourceView *const marks[] = { water_marked ? water_marks_.srv() : nullptr };
+                c->PSSetShaderResources(15, 1, marks);
                 draw_fullscreen(apply_gather_ps_.Get(), srvs, kSrvSlots, target, map.render);
+                c->PSSetShaderResources(15, 1, &game_t15);
+                if (game_t15)
+                    game_t15->Release();
+                gathered_frame_ = frame_;
             }
             // The gather's buffers leave the pixel shader's slots before the next dispatch binds them for writing.
             ID3D11ShaderResourceView *const none[kSrvSlots] = {};
@@ -2678,10 +2713,13 @@ namespace enhancements
         // The water drawn this frame, which writes no depth: its marks give the haze its surface's distance.
         const bool marked = water_frame_ == frame_ && water_marks_.srv();
         constants.water_stamp = marked ? static_cast<uint32_t>(frame_ % 255) + 1 : 0;
-        upload(constants);
         ID3D11DeviceContext1 *c = context_.Get();
         scene_in_.copy_from(c, native(scene));
         depth_.copy_from(c, native(depth));
+        // The caustics' map, under the waves this frame's water drew, for the next frame's water.
+        if (marked && caustic_constants_)
+            draw_caustics(*caustic_constants_, frame_, caustics_fine_);
+        upload(constants);
         if (shaded)
         {
             ID3D11Buffer *const game[] = { game_sun_[0].Get(), game_sun_[1].Get(), game_sun_[2].Get(), game_sun_[3].Get() };
@@ -3361,6 +3399,15 @@ namespace enhancements
         water_mask_copied_ = mask && water_mask_.sync(device_.Get(), native(*mask), static_cast<DXGI_FORMAT>(mask->format), false);
         if (water_mask_copied_)
             water_mask_.copy_from(context_.Get(), native(*mask));
+        const std::optional<Texture> &albedo = map[Entry::albedo], &irradiance = map[Entry::ambient_diffuse];
+        water_bed_copied_ = albedo && irradiance
+            && water_albedo_.sync(device_.Get(), native(*albedo), static_cast<DXGI_FORMAT>(albedo->format), false)
+            && water_irradiance_.sync(device_.Get(), native(*irradiance), static_cast<DXGI_FORMAT>(irradiance->format), false);
+        if (water_bed_copied_)
+        {
+            water_albedo_.copy_from(context_.Get(), native(*albedo));
+            water_irradiance_.copy_from(context_.Get(), native(*irradiance));
+        }
     }
 
     bool Gpu::save_keep(ID3D11Resource *back_buffer, const std::array<float, 4> &rect)
@@ -3406,10 +3453,10 @@ namespace enhancements
         kept_ = false;
     }
 
-    constexpr UINT kWaterMarksSlot = 7;  // u7 in water_ps.hlsl
+    constexpr UINT kWaterMirrorSlot = 6;  // u6 and u7 in water_ps.hlsl: the mirrored rays and the marks
 
     bool Gpu::draw_water(const GameDraw &w, const FrameMap &map, const SkyDraw &sky, const PhysicalWaterSettings &water, const Camera &camera,
-        bool flip, uint64_t frame, float seconds, float wind_radians)
+        bool flip, uint64_t frame, float seconds, float wind_radians, bool fine)
     {
         // A frame whose forward step came after some of its water copies the scene at its first water draw instead, so
         // no water of the frame is left to the game.
@@ -3425,8 +3472,20 @@ namespace enhancements
         k.water_time = seconds;
         k.water_wind = wind_radians;
         k.water_stamp = static_cast<uint32_t>(frame % 255) + 1;
-        if (!water_marks_.sync(device_.Get(), map.render, DXGI_FORMAT_R32_UINT, false, true))
+        std::memcpy(k.water_caustic_area, caustic_area_, sizeof k.water_caustic_area);
+        std::memcpy(k.water_caustic_depths, kCausticDepths, sizeof k.water_caustic_depths);
+        k.water_bed_traced = gathered_frame_ == frame_ ? 1.0f : 0.0f;
+        k.water_mirror_traced = mirror_frame_ == frame_ ? 1.0f : 0.0f;
+        if (!water_marks_.sync(device_.Get(), map.render, DXGI_FORMAT_R32_UINT, false, true)
+            || !water_mirror_.sync(device_.Get(), map.render, DXGI_FORMAT_R32_UINT, false, true))
             return false;
+        // run_sky lands the caustics after the frame's last water draw with these constants, for the next frame's water.
+        if (!caustic_constants_)
+            caustic_constants_ = std::make_shared<Constants>();
+        *caustic_constants_ = k;
+        caustics_fine_ = fine;
+        ID3D11ShaderResourceView *game_depth = nullptr;
+        context_->PSGetShaderResources(0, 1, &game_depth);
         // The stamp comes round again every 255 frames, so a pixel water left long ago would match it once more: the sky
         // drew stale water depths as pale blocks, ghosts of earlier views, for three frames every 255 (2026-11-26).
         if (frame != marks_frame_)
@@ -3437,8 +3496,6 @@ namespace enhancements
         }
         upload(k);
 
-        ID3D11ShaderResourceView *game_depth = nullptr;
-        context_->PSGetShaderResources(0, 1, &game_depth);
         ID3D11ShaderResourceView *ours[kGameSlots] = {};
         ours[0] = game_depth;
         ours[9] = sky_transmittance_srv_.Get();
@@ -3451,11 +3508,17 @@ namespace enhancements
         ours[21] = sky_view_[4].srv();
         ours[22] = cloud_sky_frame_ + 8 >= frame && cloud_sky_frame_ != 0 ? cloud_sky_.srv() : nullptr;
         ours[23] = water_mask_copied_ ? water_mask_.srv() : nullptr;
+        ours[24] = traced_sky_frame_ == frame_ ? traced_sky_.srv() : nullptr;
+        ours[25] = caustics_frame_ + 1 == frame ? caustic_map_.srv() : nullptr;
+        ours[26] = water_bed_copied_ ? water_albedo_.srv() : nullptr;
+        ours[27] = water_bed_copied_ ? water_irradiance_.srv() : nullptr;
+        ours[28] = mirror_frame_ == frame_ ? mirror_sums_.Get() : nullptr;
         // The game draws some water in overlapping meshes, and the change added twice drew a straight, deeper blue strip
         // where two met (2026-11-24, Inazuma's harbor): the marks let each surface's water into a pixel once a frame. The
-        // UAV takes the last slot, after any render target the game's water draw binds.
-        ID3D11UnorderedAccessView *marks = water_marks_.uav(), *none = nullptr;
-        context_->OMSetRenderTargetsAndUnorderedAccessViews(D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, nullptr, nullptr, kWaterMarksSlot, 1, &marks, nullptr);
+        // UAV takes the last slot, after any render target the game's water draw binds, and the mirrored rays the one
+        // before.
+        ID3D11UnorderedAccessView *const marks[] = { water_mirror_.uav(), water_marks_.uav() }, *const none[] = { nullptr, nullptr };
+        context_->OMSetRenderTargetsAndUnorderedAccessViews(D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, nullptr, nullptr, kWaterMirrorSlot, 2, marks, nullptr);
         // b7 the dome's camera turn, which the game's draw may use for its own; put back after.
         ID3D11Buffer *game_b7 = nullptr;
         context_->PSGetConstantBuffers(7, 1, &game_b7);
@@ -3465,10 +3528,82 @@ namespace enhancements
         context_->PSSetConstantBuffers(7, 1, &game_b7);
         if (game_b7)
             game_b7->Release();
-        context_->OMSetRenderTargetsAndUnorderedAccessViews(D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, nullptr, nullptr, kWaterMarksSlot, 1, &none, nullptr);
+        context_->OMSetRenderTargetsAndUnorderedAccessViews(D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, nullptr, nullptr, kWaterMirrorSlot, 2, none, nullptr);
         if (game_depth)
             game_depth->Release();
         return true;
+    }
+
+    void Gpu::draw_caustics(const Constants &water, uint64_t frame, bool fine)
+    {
+        if (!(water.sky_toward_sun[1] > 0.05f || water.sky_toward_moon[1] > 0.05f))
+            return;
+        // The map's grid: live, a point every 4 cm over 10.2 m; a traced shot's, every 1.25 cm over 12.8 m. Its square
+        // lies a third of its side ahead of the camera, where the view sees most water near enough for caustics, and
+        // moves in whole grid steps, so the waves' light stays put on the bed as the camera moves. Four map texels a
+        // cell side, so a cell's landed triangles cover texels rather than fall between them.
+        const UINT points = fine ? 1024 : 256, texels = points * (fine ? 2 : 4);
+        const float cell = fine ? 0.0125f : 0.04f, side = cell * points;
+        const float *m = water.world_to_view;
+        float eye[3];
+        for (int k = 0; k < 3; k++)
+            eye[k] = -(m[k] * m[3] + m[4 + k] * m[7] + m[8 + k] * m[11]);
+        float ahead[2] = { -m[8], -m[10] };
+        const float ahead_length = std::sqrt(ahead[0] * ahead[0] + ahead[1] * ahead[1]);
+        const float reach = ahead_length > 1e-3f ? side / 3 / ahead_length : 0;
+        const float center[2] = { eye[0] + ahead[0] * reach, eye[2] + ahead[1] * reach };
+        Constants k = water;
+        k.water_caustic_area[0] = std::floor(center[0] / cell) * cell - side / 2;
+        k.water_caustic_area[1] = std::floor(center[1] / cell) * cell - side / 2;
+        k.water_caustic_area[2] = cell;
+        k.water_caustic_area[3] = static_cast<float>(points);
+        std::memcpy(k.water_caustic_depths, kCausticDepths, sizeof k.water_caustic_depths);
+        ID3D11Device *d = device_.Get();
+        if (!caustic_runs_.sync(d, Size { points, points }, DXGI_FORMAT_R32G32B32A32_FLOAT)
+            || !caustic_map_.sync(d, Size { texels, texels }, DXGI_FORMAT_R16G16B16A16_FLOAT))
+            return;
+        const char *moved = nullptr;
+        {
+            StateGuard guard(context_.Get(), moved);
+            upload(k);
+            draw_fullscreen(caustic_runs_ps_.Get(), nullptr, 0, caustic_runs_.rtv(), Size { points, points });
+            ID3D11DeviceContext1 *c = context_.Get();
+            // b7, the dome's camera turn, is past StateGuard's slots: the game's own buffer there is put back after.
+            ID3D11Buffer *game_vs_b7 = nullptr;
+            c->VSGetConstantBuffers(7, 1, &game_vs_b7);
+            ID3D11Buffer *const buffers[] = { constants_.Get() };
+            ID3D11Buffer *const sky[] = { sky_camera() };
+            // Each grid cell's two triangles, landed at each of the four depths (caustics_vs.hlsl).
+            const float zero[4] = {};
+            c->ClearRenderTargetView(caustic_map_.rtv(), zero);
+            const D3D11_VIEWPORT viewport = { 0, 0, static_cast<float>(texels), static_cast<float>(texels), 0, 1 };
+            ID3D11ShaderResourceView *const ran[] = { caustic_runs_.srv() };
+            ID3D11RenderTargetView *const target[] = { caustic_map_.rtv() };
+            c->IASetInputLayout(nullptr);
+            c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            c->VSSetShader(caustics_vs_.Get(), nullptr, 0);
+            c->VSSetConstantBuffers(0, 1, buffers);
+            c->VSSetConstantBuffers(7, 1, sky);
+            // The map is bound as the target before the runs are read: the runs, still the target, were bound to the
+            // vertex shader as null, and every triangle landed nowhere.
+            c->OMSetRenderTargets(1, target, nullptr);
+            c->VSSetShaderResources(0, 1, ran);
+            c->PSSetShader(caustics_ps_.Get(), nullptr, 0);
+            c->RSSetViewports(1, &viewport);
+            c->RSSetState(no_cull_.Get());
+            c->OMSetBlendState(additive_.Get(), nullptr, 0xFFFFFFFF);
+            c->OMSetDepthStencilState(no_depth_.Get(), 0);
+            c->DrawInstanced((points - 1) * (points - 1) * 6, 4, 0, 0);
+            ID3D11ShaderResourceView *const none[1] = {};
+            c->VSSetShaderResources(0, 1, none);
+            c->VSSetConstantBuffers(7, 1, &game_vs_b7);
+            if (game_vs_b7)
+                game_vs_b7->Release();
+        }
+        if (moved)
+            return;
+        caustics_frame_ = frame;
+        std::memcpy(caustic_area_, k.water_caustic_area, sizeof caustic_area_);
     }
 
     bool Gpu::draw_sky_dome(const GameDraw &w, const FrameMap &map, const SkyDraw &sky, const Camera &camera, bool flip, bool game_direction)

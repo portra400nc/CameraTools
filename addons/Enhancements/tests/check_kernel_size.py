@@ -35,7 +35,24 @@ MAX_GROUP_SHARED = 64 * 24 * 4 + 32 * 4
 # kernel to 2,071. The gain carried from the first hit only and the ambient taken off by brightness, which ended a crease's
 # magenta, took them to 2,085 and 2,032. The physical bounce, a switch and the light sources' test at hits without a
 # picture, took the gather kernel to 2,125.
-KERNELS = (("trace_cs", 48, 1700), ("gather_cs", 52, 2130), ("reflect_cs", 51, 2040))
+# Rays from a bed under water that start where they leave the water (trace_common.hlsli's water_entry_of), the water's
+# height read once a pixel, took the trace kernel from 48 temporaries and 1,682 instructions to 50 and 1,776, and the
+# gather kernel from 2,129 to 2,215. A 4K shot's 16 trace passes at a pond took 36.0 s on the Deck against 34.5 s, with a
+# heavier first version at 56 temporaries; the whole shot was no slower (94 s against 95 to 97 s). Their climb from the bed
+# to that point, a pass of its own in the loop over the rays, which lets what stands in the water shade the bed, took the
+# trace kernel to 1,824 instructions; at the pond its GPU time rose from 0.07 to 0.12 ms a tile to 0.19, and the whole 4K
+# shot took 104.2 s against 102.9 s.
+# Bounce rays that travel through the water (gather.hlsli's wet rays: its absorption, Snell's window, Fresnel's coin at the
+# surface and the light at a hit coming down through the water) took the gather kernel to 58 temporaries and 2,411
+# instructions; at the pond its GPU time rose from 1.95 to 1.99 ms a tile, and the 4K shot took 105 s against 104.2 s. The
+# reflection kernel's rays start in the air, and it compiles the water's code out (ENHANCEMENTS_GATHER_WATER): 2,031.
+# The physical water's own reflections, a ray a pixel along the direction water_ps mirrored, took the reflection kernel to
+# 50 temporaries and 2,190 instructions, with one call of the gather's ray for both kinds of pixel (two took it to 3,539).
+# It runs for the water alone where the G-buffer's reflections are off: at the shrine pond the 4K shot took 106 s against 105.
+# The water's triangles in the gather's scene (rays from above meet the surface: the sun off its ripples, Fresnel's coin
+# between reflection and the way in) took the gather kernel to 61 temporaries and 2,568 instructions. At the shrine pond a
+# second 4K shot settled in 80 s against 82 to 87 s; a first one after loading the kernel took some 15 s more, its compile.
+KERNELS = (("trace_cs", 50, 1830), ("gather_cs", 61, 2570), ("reflect_cs", 51, 2200))
 
 
 def measure(asm):

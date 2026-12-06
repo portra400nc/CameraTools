@@ -7,6 +7,8 @@
 //   the Trace constants of core/trace.h's TraceConstants: float4 clip_rows[4], eye_position, sun_cone, trace_params;
 //     uint4 trace_counts, trace_tiles, trace_render
 //   float load_depth(int2 pixel)       the stored reversed depth, 0 for the sky
+//   uint load_water_mark(int2 pixel)   water_ps.hlsl's mark at the pixel: its frame's stamp in the top 8 bits, the water's
+//                                      reversed depth in the low 24; 0 without one
 #ifndef TRACE_COMMON_HLSLI
 #define TRACE_COMMON_HLSLI
 #include "bvh.hlsli"
@@ -94,6 +96,8 @@ bool is_world_stencil(uint s) { return (s & 0x84u) == 0x80u; }
 // Characters (stencil 133 and 165) are traced too, for the character light pass, but their own class casts nothing on
 // them: the game's toon shading already shades a body by itself, and a sun ray from an arm would meet the arm.
 static const uint kCharacterClass = 16u;    // core/trace_scene.h's TraceClass::character
+// The game's water (TraceClass::water): a surface the gather's own rays cross (gather.hlsli), which casts nothing.
+static const uint kWaterClassIndex = 5u, kWaterClass = 32u;
 bool is_character_stencil(uint s) { return (s & 0x84u) == 0x84u; }
 bool is_traced_stencil(uint s) { return is_world_stencil(s) || is_character_stencil(s); }
 
@@ -111,6 +115,43 @@ float3 scene_position(int2 pixel, float depth)
     float4 clip = float4(u * 2.0f - 1.0f, 1.0f - v * 2.0f, depth, 1.0f);
     float w = dot(clip_rows[3], clip);
     return float3(dot(clip_rows[0], clip), dot(clip_rows[1], clip), dot(clip_rows[2], clip)) / w;
+}
+
+// The height of the water the frame before drew over a pixel whose bed lies at reversed depth bed, which trace_counts.w's
+// bits 8 to 15 stamp; -1e30 with no water there, or no mark of that frame. Water is not in the scene, so a ray from a
+// pond's bed went straight to the sun and the sky, as if the bed lay in air, and a deck's shadow fell where a straight
+// ray puts it.
+static const float kWaterIor = 1.333f;
+// The reversed depth of that water, 0 without.
+float water_depth_of(int2 pixel, float bed)
+{
+    uint stamp = (trace_counts.w >> 8u) & 255u;
+    uint mark = stamp != 0u ? load_water_mark(pixel) : 0u;
+    float water = float(mark & 0xFFFFFFu) * (1.0f / 16777215.0f);
+    // Reversed depth: water in front of the bed is the greater.
+    if (stamp == 0u || (mark >> 24u) != stamp || !(water > bed))
+        return 0.0f;
+    return water;
+}
+
+float water_level_of(int2 pixel, float bed)
+{
+    float water = water_depth_of(pixel, bed);
+    return water > 0.0f ? scene_position(pixel, water).y : -1.0e30f;
+}
+
+// Where a ray from o under water at level, leaving the surface along d, meets the surface: its start in place of o. Light
+// bends toward the vertical as it enters the water, so under it the ray climbs steeper, its level part shorter by the
+// index of refraction (Snell's law turned around), and enters the air where it meets the surface taken as flat: a deck's
+// shadow lies closer under the deck, and the bed sees the whole sky through a cone 49 degrees wide. trace.hlsli tests the
+// climb to it for what stands in the water. Above the water, or for a ray not climbing, o.
+float3 water_entry_of(float3 o, float3 d, float level)
+{
+    if (!(d.y > 0.0f) || !(o.y < level))
+        return o;
+    float3 climb = float3(d.x * (1.0f / kWaterIor), 0.0f, d.z * (1.0f / kWaterIor));
+    climb.y = sqrt(max(1.0f - climb.x * climb.x - climb.z * climb.z, 0.0f));
+    return o + climb * ((level - o.y) / climb.y);
 }
 
 struct Neighbor

@@ -21,6 +21,7 @@
 #include <d3d11_1.h>
 #include <wrl/client.h>
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -33,7 +34,7 @@ namespace enhancements
     struct TraceSave;   // core/trace_files.h
 
     // Our shaders declare registers only inside these ranges, and StateGuard saves and restores exactly these.
-    constexpr UINT kSrvSlots = 15;      // t0..t14; the trace kernel uses t0..t6, the gather kernel t0..t8, the reflection kernel all
+    constexpr UINT kSrvSlots = 15;      // t0..t14; the trace kernel uses t0..t6, the gather kernel t0..t8, the reflection kernel t0..t12, and all three t11
     constexpr UINT kSamplerSlots = 5;   // s0..s4
     constexpr UINT kCbSlots = 5;        // b0..b4
     constexpr UINT kUavSlots = 6;       // u0..u5, u5 the reflection kernel's sums; before it u0..u4, compute only: the trace kernels' history and counters, the gather's two buffers, and
@@ -538,9 +539,10 @@ namespace enhancements
 
         // One of the game's water draws, with its own geometry and state, drawn with our water pixel shader in place of
         // its own; the pixel shader's bindings are the game's again after. The first of a frame that has no copy of the
-        // scene yet takes one. false, and nothing drawn, when no copy could be made or the sky's tables are not there.
+        // scene yet takes one. false, and nothing drawn, when no copy could be made or the sky's tables are not there. fine
+        // for a traced shot's frames: the caustics on the water's own grid, not the live view's coarser one.
         bool draw_water(const GameDraw &draw, const FrameMap &map, const SkyDraw &sky, const PhysicalWaterSettings &water, const Camera &camera,
-            bool flip, uint64_t frame, float seconds, float wind_radians);
+            bool flip, uint64_t frame, float seconds, float wind_radians, bool fine);
         // The game's sky dome draw, drawn with our pixel shader in place of its own, so what the game draws over its sky
         // after it lands on the physical sky; the sky's tables are the last sky pass's. With game_direction, the dome's
         // vertex shader gives the direction (sky_dome_view_ps.hlsl), so the sky, sun and moon stay put as the camera
@@ -651,7 +653,7 @@ namespace enhancements
 
     private:
         // The pixel shader resource slots a draw of the game's binds, which draw_in_place saves and puts back.
-        static constexpr UINT kGameSlots = 24;
+        static constexpr UINT kGameSlots = 29;
         // The stops the last tone map added, or null when it metered none.
         ID3D11ShaderResourceView *last_auto_exposure() const { return exposure_kept_ ? exposure_[exposure_at_ ^ 1].srv() : nullptr; }
         // Draws the game's draw with ps and srvs (kGameSlots of them) and our samplers and constants, at blend, or at the
@@ -751,7 +753,24 @@ namespace enhancements
         Mirror water_scene_;
         Mirror water_mask_;
         bool water_mask_copied_ = false;        // water_mask_ holds water_frame_'s shadow mask
+        Mirror water_albedo_, water_irradiance_;
+        bool water_bed_copied_ = false;         // water_albedo_ and water_irradiance_ hold water_frame_'s albedo and diffuse irradiance
         Scratch water_marks_;
+        Scratch water_mirror_;                  // R32_UINT: the ray each water pixel mirrors (reflect_common.hlsli), beside its mark
+        ComPtr<ID3D11ShaderResourceView> mirror_sums_;  // the trace's reflect_sum while it traces the water's mirrored rays
+        uint64_t mirror_frame_ = UINT64_MAX;    // the frame whose trace set mirror_sums_
+        // The caustics' map (caustics.hlsli): caustic_runs_ps.hlsl's runs, a texel a grid point, and caustics_vs.hlsl's
+        // light at four depths (R16G16B16A16_FLOAT), drawn in caustics_frame_'s sky pass for the next frame's water, over
+        // caustic_area_ (the map's first grid point's world x and z, the meters between points, the points a side).
+        Scratch caustic_runs_, caustic_map_;
+        std::shared_ptr<struct Constants> caustic_constants_;  // the water's constants of water_frame_, for run_sky's caustics
+        bool caustics_fine_ = false;
+        float caustic_area_[4] = {};
+        uint64_t caustics_frame_ = ~0ull;
+        ComPtr<ID3D11PixelShader> caustic_runs_ps_;
+        ComPtr<ID3D11VertexShader> caustics_vs_;
+        ComPtr<ID3D11PixelShader> caustics_ps_;
+        void draw_caustics(const struct Constants &water, uint64_t frame, bool fine);
         uint64_t leaves_missed_ = 0;                // leaf passes that found no leaves of their frame
     public:
         uint64_t leaves_missed() const { return leaves_missed_; }
@@ -767,6 +786,7 @@ namespace enhancements
             back_buffer_, sun_atlas_, albedo_, material_id_, albedo_out_, specular_in_, specular_out_, reflection_in_, reflection_out_, smoothness_in_, smoothness_out_;
         Scratch ao_;                // R8_UNORM raw occlusion, 1 = open
         Scratch traced_foliage_;    // R8_UNORM the trace's shade on grass and leaves, 1 elsewhere
+        Scratch traced_sky_;        // R8_UNORM the trace's occlusion, the share of the sky each pixel sees, for the water
         Scratch leaves_;            // RGBA8 the leaves' copy: a leaf's albedo as stored and its sunlight, zero elsewhere
         Scratch leaf_normals_;      // RGBA8 the leaves' world normals, and a mark for trees' and bushes' leaves
         Scratch leaf_light_;        // RGBA16F the diffuse irradiance on the leaves
@@ -806,6 +826,8 @@ namespace enhancements
         ComPtr<ID3D11ComputeShader> grass_copy_vertices_cs_, grass_copy_indices_cs_;
         bool grass_fresh_ = false;  // capture_grass wrote grass_ this frame and the grass pass has not used it
         bool leaves_fresh_ = false; // capture_leaves wrote leaves_ this frame and the transmission pass has not used it
+        uint64_t traced_sky_frame_ = UINT64_MAX;   // the frame whose trace apply draw wrote traced_sky_
+        uint64_t gathered_frame_ = UINT64_MAX;     // the frame whose irradiance the gather wrote, for the water's bed
         bool traced_foliage_fresh_ = false; // the trace's apply draw wrote traced_foliage_ this frame and bloom has not used it
         Scratch contact_;           // R8_UNORM raw sun visibility, 1 = lit
         Scratch sun_;               // R8_UNORM raw soft sun visibility, 1 = lit

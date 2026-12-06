@@ -606,8 +606,11 @@ namespace enhancements
             f.gather = *gather;
             f.lights = lights;
             f.constants.trace_counts[0] = 0;
-            f.reflecting = reflect.params[1] > 0;
             f.reflect = reflect;
+            // The water's mirrored rays depend on the view, as the G-buffer's reflections do: off in a live shot that is not anchored.
+            if (settings.reproject && !settings.anchor)
+                f.reflect.params[2] = 0;
+            f.reflecting = f.reflect.params[1] > 0 || f.reflect.params[2] > 0;
         }
         f.target = trace_target(settings, gather_settings, f.gathering);
         const uint32_t tiles = static_cast<uint32_t>(((key.render.width + kTileSize - 1) / kTileSize) * ((key.render.height + kTileSize - 1) / kTileSize));
@@ -744,8 +747,11 @@ namespace enhancements
     }
 
     bool TraceGpu::dispatch(const TraceFrame &frame, Size render, ID3D11ShaderResourceView *normals, ID3D11ShaderResourceView *depth,
-        ID3D11ShaderResourceView *stencil, ID3D11ShaderResourceView *smoothness, ID3D11ShaderResourceView *material)
+        ID3D11ShaderResourceView *stencil, ID3D11ShaderResourceView *smoothness, ID3D11ShaderResourceView *material,
+        ID3D11ShaderResourceView *water_marks, uint32_t water_stamp, ID3D11ShaderResourceView *water_mirror)
     {
+        if (!water_marks)
+            water_stamp = 0;
         if (state_ != TraceState::ready || !sync(render, frame.gathering, frame.lights.info[0] != 0, frame.reflecting))
             return false;
         ID3D11DeviceContext1 *c = context_.Get();
@@ -819,6 +825,7 @@ namespace enhancements
             // noise that the blur of its neighbors would otherwise hide with their light.
             constants.trace_tiles[2] = holes ? 2u : frame.anchor && anchored_ ? 1u : 0u;
             constants.trace_tiles[1] = tile_count_;
+            constants.trace_counts[3] = (constants.trace_counts[3] & 0xFFu) | ((water_stamp & 0xFFu) << 8);
             D3D11_MAPPED_SUBRESOURCE mapped;
             const HRESULT result = c->Map(constants_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped);
             if (FAILED(result))
@@ -890,7 +897,7 @@ namespace enhancements
             c->Unmap(reflect_constants_.Get(), 0);
             uploaded_reflect_ = frame.reflect;
         }
-        // Both kernels' bindings at once: the trace kernel declares only b0, b3, t0 to t6, u0, u1 and u4; the gather kernel u4 none.
+        // Both kernels' bindings at once: the trace kernel declares only b0, b3, t0 to t6, t11, u0, u1 and u4; the gather kernel u4 none.
         ID3D11Buffer *const buffers[] = { constants_.Get(), frame.gathering ? gather_constants_.Get() : nullptr,
             frame.gathering ? faces_constants_.Get() : nullptr, frame.gathering ? lights_constants_.Get() : nullptr,
             frame.reflecting ? reflect_constants_.Get() : nullptr };
@@ -898,7 +905,8 @@ namespace enhancements
         ID3D11ShaderResourceView *const srvs[] = { node_srv_.Get(), triangle_srv_.Get(), normals, depth, stencil,
             holes ? hole_list_srv_.Get() : tiles_srv_.Get(), alpha_srv_.Get(),
             frame.gathering ? sky_srv() : nullptr, frame.gathering ? faces_srv_.Get() : nullptr,
-            frame.reflecting ? smoothness : nullptr, frame.reflecting ? material : nullptr };
+            frame.reflecting ? smoothness : nullptr, frame.reflecting ? material : nullptr, water_stamp != 0 ? water_marks : nullptr,
+            frame.reflecting && water_stamp != 0 ? water_mirror : nullptr };
         ID3D11UnorderedAccessView *const uavs[] = { history_uav_.Get(), counters_uav_.Get(), frame.gathering ? gather_hit_uav_.Get() : nullptr,
             frame.gathering ? gather_sky_uav_.Get() : nullptr, frame.lights.info[0] != 0 ? light_history_uav_.Get() : nullptr,
             frame.reflecting ? reflect_sum_uav_.Get() : nullptr };

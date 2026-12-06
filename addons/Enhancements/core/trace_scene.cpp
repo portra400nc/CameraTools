@@ -49,10 +49,12 @@ namespace enhancements
         }
     }
 
-    const std::array<const char *, static_cast<size_t>(TraceClass::count)> kTraceClassNames = { "world", "vegetation", "foliage", "other", "character" };
+    const std::array<const char *, static_cast<size_t>(TraceClass::count)> kTraceClassNames = { "world", "vegetation", "foliage", "other", "character", "water" };
 
     std::optional<TraceClass> trace_class(const SceneDrawRecord &record)
     {
+        if (record.water)
+            return TraceClass::water;
         // Grass and tall grass cast and take shade like other foliage, cut by their alpha programs: the capped rays that once
         // left them out came from corrupt geometry, since fixed (docs/genshin-port-status.md, build 208).
         switch (draw_class(record))
@@ -110,7 +112,8 @@ namespace enhancements
         const float *attributes)
     {
         counts_.in += triangles.size();
-        if (!leaves_depth(draw))
+        // The water writes no depth, and stays.
+        if (!leaves_depth(draw) && !draw.water)
         {
             counts_.dropped_no_depth += triangles.size();
             return;

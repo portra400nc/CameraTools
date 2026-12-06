@@ -755,6 +755,12 @@ namespace CameraTools
                 Shown = () => EnhancementsShot.Shown,
                 Detail = () => "Pauses the game and traces the light before saving",
             },
+            new ChoiceRow("Bounce method", new[] { "Hybrid", "Physical" }, () => (int)EnhancementsShot.BounceMethod,
+                choice => EnhancementsShot.BounceMethod = (CameraToolsEnhancements.EnhancementsBounceMethod)choice, null)
+            {
+                Sub = true,
+                Shown = () => EnhancementsShot.Enabled,
+            },
             new SliderRow("Bounce strength", 0f, TracedShot.MaxBounceStrength, 0.1f, "0.0'×'", () => EnhancementsShot.BounceStrength,
                 value => EnhancementsShot.BounceStrength = value)
             {
