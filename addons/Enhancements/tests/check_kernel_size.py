@@ -38,8 +38,11 @@ MAX_GROUP_SHARED = 64 * 24 * 4 + 32 * 4
 # Rays from a bed under water that start where they leave the water (trace_common.hlsli's water_entry_of), the water's
 # height read once a pixel, took the trace kernel from 48 temporaries and 1,682 instructions to 50 and 1,776, and the
 # gather kernel from 2,129 to 2,215. A 4K shot's 16 trace passes at a pond took 36.0 s on the Deck against 34.5 s, with a
-# heavier first version at 56 temporaries; the whole shot was no slower (94 s against 95 to 97 s).
-KERNELS = (("trace_cs", 50, 1780), ("gather_cs", 52, 2220), ("reflect_cs", 51, 2040))
+# heavier first version at 56 temporaries; the whole shot was no slower (94 s against 95 to 97 s). Their climb from the bed
+# to that point, a pass of its own in the loop over the rays, which lets what stands in the water shade the bed, took the
+# trace kernel to 1,824 instructions; at the pond its GPU time rose from 0.07 to 0.12 ms a tile to 0.19, and the whole 4K
+# shot took 104.2 s against 102.9 s.
+KERNELS = (("trace_cs", 50, 1830), ("gather_cs", 52, 2220), ("reflect_cs", 51, 2040))
 
 
 def measure(asm):

@@ -77,6 +77,7 @@ PixelTraceData trace_pixel_of(int2 pixel, float4 history, float4 lights, uint la
     bool want_check = !character && trace_render.w != 0u && pixel.x % int(trace_render.w) == 0 && pixel.y % int(trace_render.w) == 0 && !is_alpha_stencil(s)
         && !(eye_position.w > 0.0f && length(p) > eye_position.w);
     uint sample = uint(r.history.w);
+    bool climbed = false;
     LOOP for (uint kind = 0u; kind < 3u + light_info.x; kind++)
     {
         float3 o = origin;
@@ -133,22 +134,51 @@ PixelTraceData trace_pixel_of(int2 pixel, float4 history, float4 lights, uint la
             t_max = reach < light_rows[j * 4u].w ? max(reach - kLightRadius, 0.0f) : 0.0f;
             any_hit = true;
         }
-        // The occlusion and sun rays of a bed under water start where they leave the water.
+        // The occlusion and sun rays of a bed under water climb the light's bent path to where it leaves the water, then
+        // go on from there. What stands in the water, as a character's legs or a post, is tested on the climb: without
+        // it a character's shadow on the bed began at the water's level, apart from its feet. The climb takes a pass of
+        // its own, and a clear one repeats the kind from where the ray leaves the water (its direction is drawn again,
+        // the same): a second trace_bvh call inlined the whole walk again, some 600 instructions.
+        bool climbing = false;
         if (kind < 2u)
-            o = water_entry_of(o, d, level);
+        {
+            float3 entry = water_entry_of(o, d, level);
+            float climb = length(entry - o);
+            if (!climbed && climb > 0.02f)
+            {
+                climbing = true;
+                d = (entry - o) * (1.0f / climb);
+                t_max = climb - 0.01f;
+                any_hit = true;
+            }
+            else
+                o = entry;
+        }
         BvhHit h = trace_bvh(o, d, t_max, any_hit, classes, lane);
         r.rays++;
         r.guard += h.guard;
         r.overflow += h.overflow;
+        bool held = false;
+        if (climbing)
+        {
+            climbed = true;
+            if (h.prim == kNoHit)
+            {
+                kind--;
+                continue;
+            }
+            held = true;
+        }
+        climbed = false;
         if (kind == 0u)
         {
-            float near_share = h.t / t_max;
-            r.history.x += h.prim != kNoHit ? near_share * near_share : 1.0f;
+            float near_share = held ? 0.0f : h.t / t_max;
+            r.history.x += held || h.prim != kNoHit ? near_share * near_share : 1.0f;
             r.history.z += 1.0f;
         }
         else if (kind == 1u)
         {
-            r.history.y += h.prim != kNoHit ? 0.0f : 1.0f;
+            r.history.y += held || h.prim != kNoHit ? 0.0f : 1.0f;
             r.history.w += 1.0f;
         }
         else if (kind > 2u)

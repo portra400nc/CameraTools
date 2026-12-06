@@ -152,8 +152,10 @@ float mask_at(float3 at, float3 offset, float tolerance, float fallback)
     return shadow_mask.Load(int3(q_pixel, 0)).x;
 }
 
-// Something no more than this many meters above the water's level floats on it.
-static const float kFloating = 0.1;
+// Something no more than kFloating meters above the water's level and no more than kSunk under it floats on it: a petal
+// lies a little under the drawn level. A band of 10 cm under it took the top of a slab under 5 to 10 cm of water for a
+// petal and filled it in streaks from the bed around.
+static const float kFloating = 0.1, kSunk = 0.03;
 // The part of the light's share of a bed the game's shade keeps, against that share in full light (see the bed's relight).
 static const float kGameShade = 0.1;
 
@@ -174,16 +176,16 @@ bool floater_over(float3 bed, float level, float3 down)
     if (!(d > 0))
         return false;
     float3 hider = sky_world_from_view(view_position(q_uv, d));
-    return hider.y > level - 0.03 && hider.y < level + kFloating && length(hider) > length(entry) - 2 * kFloating;
+    return hider.y > level - kSunk && hider.y < level + kFloating && length(hider) > length(entry) - 2 * kFloating;
 }
 
 // The frame's point at pixel in world meters from the camera, and whether it is bed under water at world height level:
-// more than a floater's height under it.
+// deeper than a floater sinks.
 float3 frame_point(int2 pixel, out bool bed, float level)
 {
     float d = game_depth.Load(int3(pixel, 0));
     float3 f = sky_world_from_view(view_position((float2(pixel) + 0.5) * render_size.zw, d));
-    bed = d > 0 && f.y < level - kFloating;
+    bed = d > 0 && f.y < level - kSunk;
     return f;
 }
 
@@ -240,7 +242,7 @@ uint bent_meets(float3 at, float3 dv, float t, float thick, float2 uv, float lev
     float3 f = sky_world_from_view(s);
     if (f.y > level + kFloating)
         return kMetHidden;
-    return abs(f.y - level) <= kFloating && afloat(f) ? kMetFloater : kMetSolid;
+    return f.y >= level - kSunk && afloat(f) ? kMetFloater : kMetSolid;
 }
 
 // The bed the frame hides behind something floating on the water at world height level or standing in it, around pixel:
@@ -292,6 +294,13 @@ RWTexture2D<uint> water_marks : register(u7);  // the frame (top 8 bits) and dep
 float4 main(float4 position : SV_Position) : SV_Target0
 {
     int2 pixel = int2(position.xy);
+    // The game draws its water without the depth test and fades it out in its own shader where the scene stands in
+    // front, so the water covered a slab above it, showing it as if sunk. No water lies in front of the opaque scene.
+    float2 uv = position.xy * render_size.zw;
+    float3 at = view_position(uv, position.z);
+    float scene_depth = game_depth.Load(int3(pixel, 0));
+    if (scene_depth > 0 && length(view_position(uv, scene_depth)) < length(at) - 0.01)
+        discard;
     // A pixel takes a surface's water once a frame: where two of the game's water meshes overlap, the second one's would
     // add the change again. Another surface, one at another depth, still takes its own.
     uint depth_bits = uint(saturate(position.z) * 16777215.0);
@@ -300,8 +309,6 @@ float4 main(float4 position : SV_Position) : SV_Target0
     float before_depth = float(before & 0xFFFFFF);
     if ((before >> 24) == water_stamp && abs(before_depth - float(depth_bits)) <= max(0.01 * float(depth_bits), 16.0))
         discard;
-    float2 uv = position.xy * render_size.zw;
-    float3 at = view_position(uv, position.z);
     float3 world = water_world_of(at);
     float3 v = -normalize(at);
     float3 v_world = sky_world_from_view(v);
