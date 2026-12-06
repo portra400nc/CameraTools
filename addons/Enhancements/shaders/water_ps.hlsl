@@ -146,11 +146,39 @@ static const float kWaterIor = 1.333;
 
 float luminance_of(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
 
+// The ripples a breeze raises on sheltered water, a few millimeters high and five to thirty centimeters long, too small
+// for the waves to draw: their slope at world (x, z). Only the caustics take them, which they draw as bright lines on a
+// bed; each layer fades out where its lines would span fewer than four of pixel_m.
+float ripple_height(float2 p, float pixel_m, WaveField field)
+{
+    float2 wind = float2(cos(water_wind), sin(water_wind));
+    float h = 0, length_m = 0.3, amplitude = 0.006;
+    [unroll] for (uint i = 0; i < 3; i++)
+    {
+        float angle = water_wind + (i * 2.39996323 + 0.7) * 0.5;
+        float2x2 turn = float2x2(cos(angle), -sin(angle), sin(angle), cos(angle));
+        float speed = sqrt(9.81 * length_m / 6.2831853 + 0.4635 / length_m);
+        float2 q = mul(turn, p - wind * speed * water_time) / length_m;
+        float seen = saturate(length_m / (4 * pixel_m) - 1);
+        h += seen * amplitude * noise3(float3(q, water_time * speed / length_m * 0.5 + i * 7.31));
+        length_m *= 0.55;
+        amplitude *= 0.55;
+    }
+    return h * field.gust * water_waves;
+}
+
+float2 ripple_slope(float2 p, float pixel_m, WaveField field)
+{
+    const float e = 0.005;
+    float h = ripple_height(p, pixel_m, field);
+    return float2(ripple_height(p + float2(e, 0), pixel_m, field) - h, ripple_height(p + float2(0, e), pixel_m, field) - h) / e;
+}
+
 // Where sunlight entering the surface at world (x, z) reaches a flat bed depth_m below, as an offset in meters from
-// straight under the entry: the waves' slope bends each ray its own way.
+// straight under the entry: the waves' and the ripples' slope bends each ray its own way.
 float2 caustic_offset(float2 p, float depth_m, float pixel_m, WaveField field)
 {
-    float2 s = wave_slope(p, pixel_m, 0, field);
+    float2 s = wave_slope(p, pixel_m, 0, field) + ripple_slope(p, pixel_m, field);
     float3 t = refract(-sky_toward_sun, normalize(float3(-s.x, 1, -s.y)), 1 / kWaterIor);
     return t.xz * depth_m / max(-t.y, 0.05);
 }
@@ -160,7 +188,7 @@ float2 caustic_offset(float2 p, float depth_m, float pixel_m, WaveField field)
 // bright lines of caustics. Flat water gives 1, and the bed's light averages to about 1, as the rays only move.
 float caustics(float2 p, float depth_m, float pixel_m, WaveField field)
 {
-    const float e = 0.05;
+    const float e = 0.01;
     float2 o = caustic_offset(p, depth_m, pixel_m, field);
     float2 dx = float2(e, 0) + caustic_offset(p + float2(e, 0), depth_m, pixel_m, field) - o;
     float2 dz = float2(0, e) + caustic_offset(p + float2(0, e), depth_m, pixel_m, field) - o;
