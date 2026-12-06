@@ -186,13 +186,14 @@ namespace enhancements
         float water_caustic_area[4];
         float water_caustic_depths[4];
         float water_bed_traced;     // 1: the trace's gather carried the bed's light other than the sun's through the water
-        float water_pad[3];
+        float water_mirror_traced;  // 1: the reflection kernel traced the water's mirrored rays into reflect_sum (reflect.hlsli)
+        float water_pad[2];
     };
     // The caustics' map's four depths, in meters below the water (caustics.hlsli): a pond's shallows to its deep middle.
     // A bed between two takes their light by its depth; past the last, the last's.
     constexpr float kCausticDepths[4] = { 0.15f, 0.4f, 0.9f, 2.0f };
 
-    static_assert(sizeof(Constants) == 1136 && offsetof(Constants, water_bed_traced) == 1120 && offsetof(Constants, water_caustic_area) == 1088 && offsetof(Constants, cloud_shadow_map) == 1072 && offsetof(Constants, accum_lift) == 1020 && offsetof(Constants, accum_lift_depth) == 1040 && offsetof(Constants, accum_chromatic) == 1008 && offsetof(Constants, cloud_mid_coverage) == 960 && offsetof(Constants, water_clarity) == 864 && offsetof(Constants, sky_aerial) == 848 && offsetof(Constants, sky_vegetation) == 852 && offsetof(Constants, sky_toward_sun) == 736 && offsetof(Constants, sky_cloud_illuminance) == 844 && offsetof(Constants, cloud_prev_world_to_view) == 576 && offsetof(Constants, cloud_phase) == 704
+    static_assert(sizeof(Constants) == 1136 && offsetof(Constants, water_bed_traced) == 1120 && offsetof(Constants, water_mirror_traced) == 1124 && offsetof(Constants, water_caustic_area) == 1088 && offsetof(Constants, cloud_shadow_map) == 1072 && offsetof(Constants, accum_lift) == 1020 && offsetof(Constants, accum_lift_depth) == 1040 && offsetof(Constants, accum_chromatic) == 1008 && offsetof(Constants, cloud_mid_coverage) == 960 && offsetof(Constants, water_clarity) == 864 && offsetof(Constants, sky_aerial) == 848 && offsetof(Constants, sky_vegetation) == 852 && offsetof(Constants, sky_toward_sun) == 736 && offsetof(Constants, sky_cloud_illuminance) == 844 && offsetof(Constants, cloud_prev_world_to_view) == 576 && offsetof(Constants, cloud_phase) == 704
         && sizeof(Constants) % 16 == 0 && offsetof(Constants, cloud_coverage) == 496 && offsetof(Constants, cloud_map_center) == 528
         && offsetof(Constants, cloud_toward_sun) == 560 && offsetof(Constants, tone_shadows) == 480 && offsetof(Constants, accum_gain) == 488 && offsetof(Constants, flare_sun_uv) == 456 && offsetof(Constants, wetness) == 408 && offsetof(Constants, shafts_anisotropy) == 432 && offsetof(Constants, label) == 272 && offsetof(Constants, sun_color) == 304
         && offsetof(Constants, sky_color) == 320 && offsetof(Constants, bloom_strength) == 352 && offsetof(Constants, sun_cascades) == 368
@@ -1111,7 +1112,8 @@ namespace enhancements
             || !mirror_gbuffer(map))
             return std::nullopt;
         const std::optional<Texture> &probes = map[Entry::ambient_specular], &smoothness = map[Entry::smoothness], &material = map[Entry::material_id];
-        const bool reflecting = frame.reflecting && probes && smoothness && material;
+        // The G-buffer's reflections; the kernel may run for the physical water's alone.
+        const bool reflecting = frame.reflecting && frame.reflect.params[1] > 0 && probes && smoothness && material;
         // The foliage shade tells tall grass, which the game draws under the leaves' stencil, from leaves by its material id.
         const bool materials = material && material_id_.sync(d, native(*material), static_cast<DXGI_FORMAT>(material->format), false);
         if (reflecting
@@ -1158,8 +1160,11 @@ namespace enhancements
         const bool water_marked = marks_frame_ != ~0ull && (marks_frame_ == frame_ || marks_frame_ + 1 == frame_);
         if (!trace.dispatch(frame, map.render, normals_.srv(), depth_.srv(), depth_.stencil_srv(), reflecting ? smoothness_in_.srv() : nullptr,
                 reflecting ? material_id_.srv() : nullptr, water_marked ? water_marks_.srv() : nullptr,
-                water_marked ? static_cast<uint32_t>(marks_frame_ % 255) + 1 : 0))
+                water_marked ? static_cast<uint32_t>(marks_frame_ % 255) + 1 : 0, water_marked ? water_mirror_.srv() : nullptr))
             return std::nullopt;
+        // The water's traced mirrored rays, for the water drawn later in the frame.
+        mirror_sums_ = frame.reflecting && frame.reflect.params[2] > 0 ? trace.reflect_sum_srv() : nullptr;
+        mirror_frame_ = mirror_sums_ ? frame_ : UINT64_MAX;
 
         // The sun's visibility only where there is a sun to be visible; without one the game's mask stays. While it gathers
         // the occlusion is the gather's, written by its own draws below.
@@ -3448,7 +3453,7 @@ namespace enhancements
         kept_ = false;
     }
 
-    constexpr UINT kWaterMarksSlot = 7;  // u7 in water_ps.hlsl
+    constexpr UINT kWaterMirrorSlot = 6;  // u6 and u7 in water_ps.hlsl: the mirrored rays and the marks
 
     bool Gpu::draw_water(const GameDraw &w, const FrameMap &map, const SkyDraw &sky, const PhysicalWaterSettings &water, const Camera &camera,
         bool flip, uint64_t frame, float seconds, float wind_radians, bool fine)
@@ -3470,7 +3475,9 @@ namespace enhancements
         std::memcpy(k.water_caustic_area, caustic_area_, sizeof k.water_caustic_area);
         std::memcpy(k.water_caustic_depths, kCausticDepths, sizeof k.water_caustic_depths);
         k.water_bed_traced = gathered_frame_ == frame_ ? 1.0f : 0.0f;
-        if (!water_marks_.sync(device_.Get(), map.render, DXGI_FORMAT_R32_UINT, false, true))
+        k.water_mirror_traced = mirror_frame_ == frame_ ? 1.0f : 0.0f;
+        if (!water_marks_.sync(device_.Get(), map.render, DXGI_FORMAT_R32_UINT, false, true)
+            || !water_mirror_.sync(device_.Get(), map.render, DXGI_FORMAT_R32_UINT, false, true))
             return false;
         // run_sky lands the caustics after the frame's last water draw with these constants, for the next frame's water.
         if (!caustic_constants_)
@@ -3505,11 +3512,13 @@ namespace enhancements
         ours[25] = caustics_frame_ + 1 == frame ? caustic_map_.srv() : nullptr;
         ours[26] = water_bed_copied_ ? water_albedo_.srv() : nullptr;
         ours[27] = water_bed_copied_ ? water_irradiance_.srv() : nullptr;
+        ours[28] = mirror_frame_ == frame_ ? mirror_sums_.Get() : nullptr;
         // The game draws some water in overlapping meshes, and the change added twice drew a straight, deeper blue strip
         // where two met (2026-11-24, Inazuma's harbor): the marks let each surface's water into a pixel once a frame. The
-        // UAV takes the last slot, after any render target the game's water draw binds.
-        ID3D11UnorderedAccessView *marks = water_marks_.uav(), *none = nullptr;
-        context_->OMSetRenderTargetsAndUnorderedAccessViews(D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, nullptr, nullptr, kWaterMarksSlot, 1, &marks, nullptr);
+        // UAV takes the last slot, after any render target the game's water draw binds, and the mirrored rays the one
+        // before.
+        ID3D11UnorderedAccessView *const marks[] = { water_mirror_.uav(), water_marks_.uav() }, *const none[] = { nullptr, nullptr };
+        context_->OMSetRenderTargetsAndUnorderedAccessViews(D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, nullptr, nullptr, kWaterMirrorSlot, 2, marks, nullptr);
         // b7 the dome's camera turn, which the game's draw may use for its own; put back after.
         ID3D11Buffer *game_b7 = nullptr;
         context_->PSGetConstantBuffers(7, 1, &game_b7);
@@ -3519,7 +3528,7 @@ namespace enhancements
         context_->PSSetConstantBuffers(7, 1, &game_b7);
         if (game_b7)
             game_b7->Release();
-        context_->OMSetRenderTargetsAndUnorderedAccessViews(D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, nullptr, nullptr, kWaterMarksSlot, 1, &none, nullptr);
+        context_->OMSetRenderTargetsAndUnorderedAccessViews(D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, nullptr, nullptr, kWaterMirrorSlot, 2, none, nullptr);
         if (game_depth)
             game_depth->Release();
         return true;

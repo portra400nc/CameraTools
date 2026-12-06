@@ -158,7 +158,8 @@ cbuffer Constants : register(b0)
                                 // between grid points, and the points a side
     float4 water_caustic_depths;// the meters below the water of the map's four channels
     float water_bed_traced;     // 1: the trace's gather carried the bed's light other than the sun's through the water
-    float3 water_pad;
+    float water_mirror_traced;  // 1: the reflection kernel traced the water's mirrored rays into reflect_sum (reflect.hlsli)
+    float2 water_pad;
 };
 
 SamplerState point_clamp : register(s0);

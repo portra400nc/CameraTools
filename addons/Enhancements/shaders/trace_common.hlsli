@@ -120,15 +120,22 @@ float3 scene_position(int2 pixel, float depth)
 // pond's bed went straight to the sun and the sky, as if the bed lay in air, and a deck's shadow fell where a straight
 // ray puts it.
 static const float kWaterIor = 1.333f;
-float water_level_of(int2 pixel, float bed)
+// The reversed depth of that water, 0 without.
+float water_depth_of(int2 pixel, float bed)
 {
     uint stamp = (trace_counts.w >> 8u) & 255u;
     uint mark = stamp != 0u ? load_water_mark(pixel) : 0u;
     float water = float(mark & 0xFFFFFFu) * (1.0f / 16777215.0f);
     // Reversed depth: water in front of the bed is the greater.
     if (stamp == 0u || (mark >> 24u) != stamp || !(water > bed))
-        return -1.0e30f;
-    return scene_position(pixel, water).y;
+        return 0.0f;
+    return water;
+}
+
+float water_level_of(int2 pixel, float bed)
+{
+    float water = water_depth_of(pixel, bed);
+    return water > 0.0f ? scene_position(pixel, water).y : -1.0e30f;
 }
 
 // Where a ray from o under water at level, leaving the surface along d, meets the surface: its start in place of o. Light

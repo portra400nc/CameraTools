@@ -46,7 +46,10 @@ MAX_GROUP_SHARED = 64 * 24 * 4 + 32 * 4
 # surface and the light at a hit coming down through the water) took the gather kernel to 58 temporaries and 2,411
 # instructions; at the pond its GPU time rose from 1.95 to 1.99 ms a tile, and the 4K shot took 105 s against 104.2 s. The
 # reflection kernel's rays start in the air, and it compiles the water's code out (ENHANCEMENTS_GATHER_WATER): 2,031.
-KERNELS = (("trace_cs", 50, 1830), ("gather_cs", 58, 2420), ("reflect_cs", 51, 2040))
+# The physical water's own reflections, a ray a pixel along the direction water_ps mirrored, took the reflection kernel to
+# 50 temporaries and 2,190 instructions, with one call of the gather's ray for both kinds of pixel (two took it to 3,539).
+# It runs for the water alone where the G-buffer's reflections are off: at the shrine pond the 4K shot took 106 s against 105.
+KERNELS = (("trace_cs", 50, 1830), ("gather_cs", 58, 2420), ("reflect_cs", 51, 2200))
 
 
 def measure(asm):

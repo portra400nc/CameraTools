@@ -606,8 +606,11 @@ namespace enhancements
             f.gather = *gather;
             f.lights = lights;
             f.constants.trace_counts[0] = 0;
-            f.reflecting = reflect.params[1] > 0;
             f.reflect = reflect;
+            // The water's mirrored rays depend on the view, as the G-buffer's reflections do: off in a live shot that is not anchored.
+            if (settings.reproject && !settings.anchor)
+                f.reflect.params[2] = 0;
+            f.reflecting = f.reflect.params[1] > 0 || f.reflect.params[2] > 0;
         }
         f.target = trace_target(settings, gather_settings, f.gathering);
         const uint32_t tiles = static_cast<uint32_t>(((key.render.width + kTileSize - 1) / kTileSize) * ((key.render.height + kTileSize - 1) / kTileSize));
@@ -745,7 +748,7 @@ namespace enhancements
 
     bool TraceGpu::dispatch(const TraceFrame &frame, Size render, ID3D11ShaderResourceView *normals, ID3D11ShaderResourceView *depth,
         ID3D11ShaderResourceView *stencil, ID3D11ShaderResourceView *smoothness, ID3D11ShaderResourceView *material,
-        ID3D11ShaderResourceView *water_marks, uint32_t water_stamp)
+        ID3D11ShaderResourceView *water_marks, uint32_t water_stamp, ID3D11ShaderResourceView *water_mirror)
     {
         if (!water_marks)
             water_stamp = 0;
@@ -902,7 +905,8 @@ namespace enhancements
         ID3D11ShaderResourceView *const srvs[] = { node_srv_.Get(), triangle_srv_.Get(), normals, depth, stencil,
             holes ? hole_list_srv_.Get() : tiles_srv_.Get(), alpha_srv_.Get(),
             frame.gathering ? sky_srv() : nullptr, frame.gathering ? faces_srv_.Get() : nullptr,
-            frame.reflecting ? smoothness : nullptr, frame.reflecting ? material : nullptr, water_stamp != 0 ? water_marks : nullptr };
+            frame.reflecting ? smoothness : nullptr, frame.reflecting ? material : nullptr, water_stamp != 0 ? water_marks : nullptr,
+            frame.reflecting && water_stamp != 0 ? water_mirror : nullptr };
         ID3D11UnorderedAccessView *const uavs[] = { history_uav_.Get(), counters_uav_.Get(), frame.gathering ? gather_hit_uav_.Get() : nullptr,
             frame.gathering ? gather_sky_uav_.Get() : nullptr, frame.lights.info[0] != 0 ? light_history_uav_.Get() : nullptr,
             frame.reflecting ? reflect_sum_uav_.Get() : nullptr };

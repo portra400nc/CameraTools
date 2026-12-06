@@ -6,9 +6,10 @@
 // water lay over it, so the bed's light is put back as the water passes it on: the light's share focused by the surface
 // into caustics (caustics_cs.hlsl) and absorbed on the way down, and the sky's share absorbed too; a traced shot's shadows on the bed
 // already follow the light bent through the surface. The glints and the light in the water's own color take the shadow at the
-// surface. In a traced shot the sky's light in the water's own color, and the sky the surface mirrors where the frame
-// shows nothing, take the share of the sky the bed under the pixel sees, so water under a deck or a bridge darkens with
-// it instead of glowing as open water. Everything is in the physical sky's units, so the water darkens with the night as
+// surface. In a traced shot the sky's light in the water's own color takes the share of the sky the bed under the pixel
+// sees, so water under a deck or a bridge darkens with it instead of glowing as open water. Where the frame does not show
+// what the surface mirrors, a traced shot traces the mirrored ray (reflect.hlsli) and shows what it meets, or the sky;
+// without one, the sky darkened by that share. Everything is in the physical sky's units, so the water darkens with the night as
 // the sky does.
 #include "common.hlsli"
 #include "sky.hlsli"
@@ -16,6 +17,7 @@
 #include "sky_camera.hlsli"
 #include "water_surface.hlsli"
 #include "caustics.hlsli"
+#include "reflect_common.hlsli"
 
 Texture2D<float> game_depth : register(t0);         // the game's own copy of the opaque scene's depth, which its water reads
 Texture2D<float3> scene : register(t16);            // the HDR scene as the first water draw found it
@@ -30,6 +32,7 @@ Texture2D<float> traced_sky : register(t24);        // apply_trace_ps.hlsl's sha
 Texture2D<float4> caustic_map : register(t25);      // caustics.hlsli's map of the frame before
 Texture2D<float4> bed_albedo : register(t26);       // the game's albedo as the first water draw found it, as stored
 Texture2D<float3> bed_irradiance : register(t27);   // the game's diffuse irradiance as the first water draw found it
+StructuredBuffer<float4> mirror_sums : register(t28); // the reflection kernel's reflect_sum, water_mirror_traced set
 SamplerState linear_wrap : register(s3);
 
 static const float kWaterF0 = 0.02;                 // Fresnel at normal incidence, water against air
@@ -89,9 +92,9 @@ float3 unlit_scene(int2 pixel)
 // the open or meets the sky. Where it crosses behind a surface, the crossing is found by halving the step and taken
 // when the ray passed close to the surface there. Where it passed far behind it, the ray went under something the
 // frame shows only from in front or above, as a bridge's deck: if it never comes out in front again, it met that thing's
-// side the frame cannot see, taken as lit by all but the sun. It is not the sky behind it, which drew the water under a
-// deck white.
-float4 reflected_scene(float3 p, float3 r)
+// side the frame cannot see, taken as lit by all but the sun, unless guess is false: a traced shot traces it. It is not
+// the sky behind it, which drew the water under a deck white.
+float4 reflected_scene(float3 p, float3 r, bool guess)
 {
     float t = 0.1, last = 0;
     int2 pixel, under = 0;
@@ -133,7 +136,7 @@ float4 reflected_scene(float3 p, float3 r)
         hidden = true;
         under = pixel;
     }
-    return hidden ? float4(unlit_scene(under), 1) : 0;
+    return hidden && guess ? float4(unlit_scene(under), 1) : 0;
 }
 
 // The shadow mask's light at the bed point offset world meters from the surface point at (view space), where the frame
@@ -287,6 +290,7 @@ bool hidden_bed(int2 pixel, float level, out float3 color, out float3 unlit, out
     return true;
 }
 
+RWTexture2D<uint> water_mirror : register(u6); // the ray each pixel's water mirrors, as mirror_bits_of packs it, for the trace
 RWTexture2D<uint> water_marks : register(u7);  // the frame (top 8 bits) and depth (low 24) of the water each pixel took
 
 // Early depth, so a mesh's water hidden behind the scene leaves no mark.
@@ -331,15 +335,23 @@ float4 main(float4 position : SV_Position) : SV_Target0
     r_world.y = max(r_world.y, 0.5 * max(v_world.y, 0));
     r_world = normalize(r_world);
     float3 r = sky_view_from_world(r_world);
+    water_mirror[pixel] = mirror_bits_of(r_world);
     float3 toward_sky = normalize(float3(r_world.x, max(r_world.y, 0.01), r_world.z));
     float4 clouds = cloud_sky.SampleLevel(linear_wrap, octahedron_uv(toward_sky), 0);
     // The share of the sky the bed under the pixel sees; 1 outside a traced shot.
     uint2 sky_size;
     traced_sky.GetDimensions(sky_size.x, sky_size.y);
     float sky_seen = sky_size.x > 0 ? traced_sky.Load(int3(pixel, 0)) : 1;
-    float3 sky = (air_light(toward_sky) * sky_scale * (1 - saturate(clouds.a)) + max(clouds.rgb, 0)) * sky_seen;
-    float4 met = reflected_scene(at, r);
-    float3 mirrored = lerp(sky, met.rgb, met.a);
+    float3 open_sky = air_light(toward_sky) * sky_scale * (1 - saturate(clouds.a)) + max(clouds.rgb, 0);
+    // The traced mirrored ray, where it has samples: what it met, or the open sky. Its light at a hit is the trace's,
+    // from the scene's pictures, so where the frame shows the same point the frame's own pixels stay.
+    float4 traced = 0;
+    if (water_mirror_traced > 0.5)
+        traced = mirror_sums[uint(pixel.y) * uint(render_size.x) + uint(pixel.x)];
+    bool has_traced = reflect_water_of(traced.w) && reflect_count_of(traced.w) > 0;
+    float3 beyond = !has_traced ? open_sky * sky_seen : traced.w < 0 ? open_sky : traced.rgb / reflect_count_of(traced.w);
+    float4 met = reflected_scene(at, r, !has_traced);
+    float3 mirrored = lerp(beyond, met.rgb, met.a);
 
     // The bed through the water: the opaque scene behind, dimmed by the water between.
     float bed_depth = game_depth.Load(int3(pixel, 0));

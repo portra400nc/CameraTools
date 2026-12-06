@@ -125,7 +125,7 @@ namespace enhancements
         // surface; 0 for none.
         bool dispatch(const TraceFrame &frame, Size render, ID3D11ShaderResourceView *normals, ID3D11ShaderResourceView *depth,
             ID3D11ShaderResourceView *stencil, ID3D11ShaderResourceView *smoothness = nullptr, ID3D11ShaderResourceView *material = nullptr,
-            ID3D11ShaderResourceView *water_marks = nullptr, uint32_t water_stamp = 0);
+            ID3D11ShaderResourceView *water_marks = nullptr, uint32_t water_stamp = 0, ID3D11ShaderResourceView *water_mirror = nullptr);
         ID3D11ShaderResourceView *reflect_sum_srv() const { return reflect_sum_srv_.Get(); }
         ID3D11Buffer *reflect_constants() const { return reflect_constants_.Get(); }
 

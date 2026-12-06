@@ -798,6 +798,57 @@ int main()
         }
         check("with no sky, the surface returns the bed's own light: past the critical angle all of it, inside Fresnel's share, 2 climbs absorbed", returned);
     }
+    {
+        // The water's own reflection: the ray water_ps mirrored over a pixel, traced from the surface 1 m above the bed. One
+        // toward a card 3 m off meets it every sample and brings its ambient light; one toward the sky meets nothing, and
+        // its samples count below zero, for water_ps to show its own sky. Without the water's flag, or the G-buffer's
+        // reflections, the pixel takes nothing.
+        std::vector<TraceTriangle> scene;
+        quad(scene, { -1000, 0, -1000 }, { -1000, 0, 1000 }, { 1000, 0, 1000 }, { 1000, 0, -1000 }, half);
+        quad(scene, { 3, -100, -100 }, { 3, 100, -100 }, { 3, 100, 100 }, { 3, -100, 100 }, white);
+        const Bvh bvh = build_bvh(scene);
+        const Vec3 eye = { 0, 3, 0 };
+        Frame f = cast(bvh, eye, unit({ 0.05f, -1, 0.02f }), unit({ 0, 0.02f, 1 }), { 8, 8 });
+        const uint32_t stamp = 9;
+        f.image.water.assign(f.image.depth.size(), 0);
+        for (size_t i = 0; i < f.image.depth.size(); i++)
+            if (f.image.depth[i] > 0)
+                f.image.water[i] = stamp << 24 | uint32_t(std::lround(f.image.depth[i] * eye[1] / (eye[1] - 1) * 16777215.0));
+        TraceConstants c = *trace_constants(TraceSettings {}, 1, f.camera, false, f.image.size, { 0, 0, 0 }, { 0, 1, 0 }, 5);
+        c.trace_counts[3] |= stamp << 8;
+        GatherConstants lit = constants({ 0, 0, 0 }, { 0, 1, 0 }, 0, 64);
+        for (int k = 0; k < 3; k++)
+            lit.ambient[0][k] = 0.25f;
+        ReflectConstants water;
+        water.params[2] = 1;
+        water.params[3] = 1;
+        const std::vector<float> sky = even_sky(0.7f);
+        const auto run = [&](const Vec3 &toward, const ReflectConstants &k) {
+            f.image.mirror.assign(f.image.depth.size(), kernel_mirror_bits(unit(toward)));
+            std::array<float, 4> sum {};
+            bool world = true;
+            for (int i = 0; i < 16; i++)
+            {
+                const ReflectPixel p = reflect_pixel(bvh, f.image, c, lit, k, sky, 4, 4, sum);
+                world = world && p.world;
+                sum = p.sum;
+            }
+            return world ? sum : std::array<float, 4> { -1, -1, -1, -1 };
+        };
+        const float big = 1048576.0f;
+        const std::array<float, 4> card = run({ 1, 0.3f, 0 }, water), open = run({ -0.2f, 1, 0.1f }, water);
+        check("over the water a mirrored ray toward a card meets it every sample and brings its ambient light, counted past 2^20",
+            card[3] == big + 16 && near(card[0] / 16, 0.25f, 1e-3f));
+        check("one toward the sky brings nothing and counts below zero, for the water to show its own sky", open[3] == -(big + 16) && open[0] == 0);
+        check("without the water's flag a pixel under it takes no sample", run({ 1, 0.3f, 0 }, ReflectConstants {})[0] == -1);
+        bool round = true;
+        for (const Vec3 &d : { Vec3 { 0, 1, 0 }, Vec3 { 0.6f, 0.8f, 0 }, Vec3 { -0.3f, 0.1f, -0.95f }, Vec3 { 0.2f, -0.9f, 0.4f } })
+        {
+            const Vec3 u = unit(d), back = kernel_mirror_direction(kernel_mirror_bits(u));
+            round = round && dot(u, back) > 0.99999f;
+        }
+        check("the mirrored rays pack into 32 bits and back within a few thousandths of a degree", round);
+    }
     std::printf("%s: %d failed\n", __FILE__, failures);
     return failures == 0 ? 0 : 1;
 }

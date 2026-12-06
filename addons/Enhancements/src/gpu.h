@@ -34,7 +34,7 @@ namespace enhancements
     struct TraceSave;   // core/trace_files.h
 
     // Our shaders declare registers only inside these ranges, and StateGuard saves and restores exactly these.
-    constexpr UINT kSrvSlots = 15;      // t0..t14; the trace kernel uses t0..t6, the gather kernel t0..t8, the reflection kernel all, and all three t11
+    constexpr UINT kSrvSlots = 15;      // t0..t14; the trace kernel uses t0..t6, the gather kernel t0..t8, the reflection kernel t0..t12, and all three t11
     constexpr UINT kSamplerSlots = 5;   // s0..s4
     constexpr UINT kCbSlots = 5;        // b0..b4
     constexpr UINT kUavSlots = 6;       // u0..u5, u5 the reflection kernel's sums; before it u0..u4, compute only: the trace kernels' history and counters, the gather's two buffers, and
@@ -653,7 +653,7 @@ namespace enhancements
 
     private:
         // The pixel shader resource slots a draw of the game's binds, which draw_in_place saves and puts back.
-        static constexpr UINT kGameSlots = 28;
+        static constexpr UINT kGameSlots = 29;
         // The stops the last tone map added, or null when it metered none.
         ID3D11ShaderResourceView *last_auto_exposure() const { return exposure_kept_ ? exposure_[exposure_at_ ^ 1].srv() : nullptr; }
         // Draws the game's draw with ps and srvs (kGameSlots of them) and our samplers and constants, at blend, or at the
@@ -756,6 +756,9 @@ namespace enhancements
         Mirror water_albedo_, water_irradiance_;
         bool water_bed_copied_ = false;         // water_albedo_ and water_irradiance_ hold water_frame_'s albedo and diffuse irradiance
         Scratch water_marks_;
+        Scratch water_mirror_;                  // R32_UINT: the ray each water pixel mirrors (reflect_common.hlsli), beside its mark
+        ComPtr<ID3D11ShaderResourceView> mirror_sums_;  // the trace's reflect_sum while it traces the water's mirrored rays
+        uint64_t mirror_frame_ = UINT64_MAX;    // the frame whose trace set mirror_sums_
         // The caustics' map (caustics.hlsli): caustic_runs_ps.hlsl's runs, a texel a grid point, and caustics_vs.hlsl's
         // light at four depths (R16G16B16A16_FLOAT), drawn in caustics_frame_'s sky pass for the next frame's water, over
         // caustic_area_ (the map's first grid point's world x and z, the meters between points, the points a side).

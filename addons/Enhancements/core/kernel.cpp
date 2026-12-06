@@ -68,6 +68,7 @@ namespace enhancements::shader
         float load_depth(int2 pixel) { return image->depth[texel(pixel)]; }
         uint load_stencil(int2 pixel) { return image->stencil[texel(pixel)]; }
         uint load_water_mark(int2 pixel) { return image->water.empty() ? 0u : image->water[texel(pixel)]; }
+        uint load_water_mirror(int2 pixel) { return image->mirror.empty() ? 0u : image->mirror[texel(pixel)]; }
         float load_smoothness(int2 pixel) { return float(image->smoothness[texel(pixel)]) / 255.0f; }
         uint load_material(int2 pixel) { return uint(image->material[texel(pixel)]) & 0x3Fu; }
         // R10G10B10A2_UNORM as the SRV reads it, then * 2 - 1.
@@ -337,13 +338,14 @@ namespace enhancements
         shader::scene = &bvh;
         shader::alpha = alpha;
         shader::sky_texels = &sky;
-        const GatherData r = reflect_pixel_of(int2(int(x), int(y)), uint(sum[3]), 0);
+        const GatherData r = reflect_pixel_of(int2(int(x), int(y)), uint(reflect_count_of(sum[3])), 0);
         ReflectPixel out;
         out.sum = sum;
         if (r.world != 0)
         {
             out.world = true;
-            out.sum = { sum[0] + r.light.x, sum[1] + r.light.y, sum[2] + r.light.z, sum[3] + 1 };
+            const float4 added = reflect_add_of(float4(sum[0], sum[1], sum[2], sum[3]), r);
+            out.sum = { added.x, added.y, added.z, added.w };
             out.rays = r.rays;
             out.guard = r.guard;
         }
@@ -362,6 +364,10 @@ namespace enhancements
     float kernel_source_gain(float seen, float gain, float above) { return shader::source_gain_of(seen, shader::float2(gain, above)); }
 
     float kernel_reflect_roughness(float smoothness, float keep) { return shader::reflect_roughness_of(smoothness, keep); }
+
+    uint32_t kernel_mirror_bits(const Vec3 &d) { return shader::mirror_bits_of({ d[0], d[1], d[2] }); }
+
+    Vec3 kernel_mirror_direction(uint32_t bits) { return shader::vec(shader::mirror_direction_of(bits)); }
 
     Vec3 kernel_hdr_rgb(uint32_t stored) { return shader::vec(shader::hdr_rgb_of(stored)); }
 

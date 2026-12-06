@@ -223,7 +223,7 @@ namespace enhancements
     // get. All zeros while the shot keeps the game's reflections.
     struct ReflectConstants
     {
-        float params[4] = {};
+        float params[4] = {};   // what scales roughness, light sources' gain (0: no G-buffer reflections), 1 to trace the water's, rays a pass
     };
     ReflectConstants reflect_constants(const ReflectSettings &settings);
     struct TraceKey
@@ -359,6 +359,7 @@ namespace enhancements
         std::vector<uint8_t> stencil;
         std::vector<uint8_t> smoothness, material;  // for reflect_pixel: G-buffer rt4 and rt3 as stored
         std::vector<uint32_t> water;                // the water marks as gpu.cpp writes them, stamp << 24 | depth; empty: none
+        std::vector<uint32_t> mirror;               // the rays the water mirrors, as reflect_common.hlsli's mirror_bits_of packs them
     };
 
     // One pixel's work in one dispatch, as the compute shader does it: on a world pixel with depth, one occlusion ray when
@@ -425,6 +426,9 @@ namespace enhancements
     float kernel_source_gain(float seen, float gain, float above);
     // shaders/reflect_common.hlsli's reflect_roughness_of.
     float kernel_reflect_roughness(float smoothness, float keep);
+    // reflect_common.hlsli's packing of the water's mirrored rays, and back.
+    uint32_t kernel_mirror_bits(const Vec3 &d);
+    Vec3 kernel_mirror_direction(uint32_t bits);
 
     // Its hdr_rgb_of: an R11G11B10_FLOAT value as the kernel reads a face's picture.
     Vec3 kernel_hdr_rgb(uint32_t stored);
