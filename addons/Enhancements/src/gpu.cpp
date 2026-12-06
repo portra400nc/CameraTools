@@ -1143,8 +1143,11 @@ namespace enhancements
             reflection_in_.copy_from(c, native(*probes));
             smoothness_in_.copy_from(c, native(*smoothness));
         }
+        // The water the frame before drew, or this one if its water came first, so the rays under it start at its surface.
+        const bool water_marked = marks_frame_ != ~0ull && (marks_frame_ == frame_ || marks_frame_ + 1 == frame_);
         if (!trace.dispatch(frame, map.render, normals_.srv(), depth_.srv(), depth_.stencil_srv(), reflecting ? smoothness_in_.srv() : nullptr,
-                reflecting ? material_id_.srv() : nullptr))
+                reflecting ? material_id_.srv() : nullptr, water_marked ? water_marks_.srv() : nullptr,
+                water_marked ? static_cast<uint32_t>(marks_frame_ % 255) + 1 : 0))
             return std::nullopt;
 
         // The sun's visibility only where there is a sun to be visible; without one the game's mask stays. While it gathers

@@ -44,6 +44,7 @@ ByteAddressBuffer tile_list : register(t5);     // core/trace.h's tile_order, x 
 ByteAddressBuffer alpha : register(t6);         // core/alpha_bake.h's mask buffer: each alpha triangle's record, and the masks
 ByteAddressBuffer sky : register(t7);           // core/light.h's sky map: kSkySide x kSkySide float4 texels, row by row
 Texture2DArray<uint2> faces : register(t8);     // core/light.h's FaceLight pixels, a slice a face
+Texture2D<uint> water_marks : register(t11);    // water_ps.hlsl's marks of the frame before, which trace_counts.w stamps
 RWStructuredBuffer<float4> history : register(u0);      // the trace's: occlusion sum, sun sum, their counts
 RWStructuredBuffer<uint> counters : register(u1);       // core/trace.h's TraceCounter order, then its GatherCounter order
 RWStructuredBuffer<float4> gather_hit : register(u2);   // per pixel, row by row: the hits' light summed, and the sun-lit hits
@@ -56,6 +57,7 @@ uint4 triangle_row(uint index, uint row) { return triangles.Load4(index * 48u + 
 float load_depth(int2 pixel) { return depth.Load(int3(pixel, 0)); }
 float3 load_normal(int2 pixel) { return normals.Load(int3(pixel, 0)).xyz * 2.0f - 1.0f; }
 uint load_stencil(int2 pixel) { return stencil.Load(int3(pixel, 0)).g; }
+uint load_water_mark(int2 pixel) { return water_marks.Load(int3(pixel, 0)); }
 uint alpha_word(uint index) { return alpha.Load(index * 4u); }
 uint4 alpha_row(uint index) { return alpha.Load4(index * 4u); }
 uint4 sky_row(uint index) { return sky.Load4(index * 16u); }

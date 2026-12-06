@@ -35,7 +35,11 @@ MAX_GROUP_SHARED = 64 * 24 * 4 + 32 * 4
 # kernel to 2,071. The gain carried from the first hit only and the ambient taken off by brightness, which ended a crease's
 # magenta, took them to 2,085 and 2,032. The physical bounce, a switch and the light sources' test at hits without a
 # picture, took the gather kernel to 2,125.
-KERNELS = (("trace_cs", 48, 1700), ("gather_cs", 52, 2130), ("reflect_cs", 51, 2040))
+# Rays from a bed under water that start where they leave the water (trace_common.hlsli's water_entry_of), the water's
+# height read once a pixel, took the trace kernel from 48 temporaries and 1,682 instructions to 50 and 1,776, and the
+# gather kernel from 2,129 to 2,215. A 4K shot's 16 trace passes at a pond took 36.0 s on the Deck against 34.5 s, with a
+# heavier first version at 56 temporaries; the whole shot was no slower (94 s against 95 to 97 s).
+KERNELS = (("trace_cs", 50, 1780), ("gather_cs", 52, 2220), ("reflect_cs", 51, 2040))
 
 
 def measure(asm):

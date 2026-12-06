@@ -3,7 +3,7 @@
 // its rays to its history (trace.hlsli), and each group adds its rays, guard stops, stack overflows and consistency
 // checks, by stencil class and reason, into counters. A triangle with an alpha record counts only where its coverage mask
 // (alpha_mask.hlsli) keeps the hit, when the caster classes ask for it. With each sun sample, each traced light gets a ray
-// too, its visibility summed into light_history. Registers stay inside gpu.h's ranges: t0-t6, u0-u1 and u4, b0 and b3.
+// too, its visibility summed into light_history. Registers stay inside gpu.h's ranges: t0-t6 and t11, u0-u1 and u4, b0 and b3.
 
 cbuffer Trace : register(b0)
 {
@@ -29,6 +29,7 @@ Texture2D<float> depth : register(t3);          // mirror of the main depth, rev
 Texture2D<uint2> stencil : register(t4);        // same mirror; stencil in .g
 ByteAddressBuffer tile_list : register(t5);     // core/trace.h's tile_order, x | y << 16
 ByteAddressBuffer alpha : register(t6);         // core/alpha_bake.h's mask buffer: each alpha triangle's record, and the masks
+Texture2D<uint> water_marks : register(t11);    // water_ps.hlsl's marks of the frame before, which trace_counts.w stamps
 RWStructuredBuffer<float4> history : register(u0);  // per pixel, row by row: occlusion sum, sun sum, their counts
 RWStructuredBuffer<uint> counters : register(u1);   // core/trace.h's TraceCounter order
 RWStructuredBuffer<float4> light_history : register(u4);    // per pixel: each traced light's visibility sum
@@ -40,6 +41,7 @@ uint4 triangle_row(uint index, uint row) { return triangles.Load4(index * 48u + 
 float load_depth(int2 pixel) { return depth.Load(int3(pixel, 0)); }
 float3 load_normal(int2 pixel) { return normals.Load(int3(pixel, 0)).xyz * 2.0f - 1.0f; }
 uint load_stencil(int2 pixel) { return stencil.Load(int3(pixel, 0)).g; }
+uint load_water_mark(int2 pixel) { return water_marks.Load(int3(pixel, 0)); }
 uint alpha_word(uint index) { return alpha.Load(index * 4u); }
 uint4 alpha_row(uint index) { return alpha.Load4(index * 4u); }
 

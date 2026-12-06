@@ -121,8 +121,11 @@ namespace enhancements
         // the render size when needed, clears the history when frame.reset, uploads the constants (also for the apply
         // draw, at b1), and dispatches frame's tiles with the timestamp queries around them; then frame's schedule is this
         // one's. false, in FAILED with why, when a resource or call failed.
+        // water_marks: water_ps.hlsl's marks of the frame water_stamp stamps (1 to 255), which start rays under water at its
+        // surface; 0 for none.
         bool dispatch(const TraceFrame &frame, Size render, ID3D11ShaderResourceView *normals, ID3D11ShaderResourceView *depth,
-            ID3D11ShaderResourceView *stencil, ID3D11ShaderResourceView *smoothness = nullptr, ID3D11ShaderResourceView *material = nullptr);
+            ID3D11ShaderResourceView *stencil, ID3D11ShaderResourceView *smoothness = nullptr, ID3D11ShaderResourceView *material = nullptr,
+            ID3D11ShaderResourceView *water_marks = nullptr, uint32_t water_stamp = 0);
         ID3D11ShaderResourceView *reflect_sum_srv() const { return reflect_sum_srv_.Get(); }
         ID3D11Buffer *reflect_constants() const { return reflect_constants_.Get(); }
 

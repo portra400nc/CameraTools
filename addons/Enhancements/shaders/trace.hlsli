@@ -53,6 +53,8 @@ PixelTraceData trace_pixel_of(int2 pixel, float4 history, float4 lights, uint la
     if (!is_traced_stencil(s) || !(depth > 0.0f))
         return r;
     r.world = 1u;
+    // First, while little else is live: the kernel holds 48 temporaries.
+    float level = water_level_of(pixel, depth);
     bool character = is_character_stencil(s);
     float3 eye = float3(eye_position.x, eye_position.y, eye_position.z);
     float3 p = scene_position(pixel, depth);
@@ -131,6 +133,9 @@ PixelTraceData trace_pixel_of(int2 pixel, float4 history, float4 lights, uint la
             t_max = reach < light_rows[j * 4u].w ? max(reach - kLightRadius, 0.0f) : 0.0f;
             any_hit = true;
         }
+        // The occlusion and sun rays of a bed under water start where they leave the water.
+        if (kind < 2u)
+            o = water_entry_of(o, d, level);
         BvhHit h = trace_bvh(o, d, t_max, any_hit, classes, lane);
         r.rays++;
         r.guard += h.guard;

@@ -33,7 +33,7 @@ namespace enhancements
     struct TraceSave;   // core/trace_files.h
 
     // Our shaders declare registers only inside these ranges, and StateGuard saves and restores exactly these.
-    constexpr UINT kSrvSlots = 15;      // t0..t14; the trace kernel uses t0..t6, the gather kernel t0..t8, the reflection kernel all
+    constexpr UINT kSrvSlots = 15;      // t0..t14; the trace kernel uses t0..t6, the gather kernel t0..t8, the reflection kernel all, and all three t11
     constexpr UINT kSamplerSlots = 5;   // s0..s4
     constexpr UINT kCbSlots = 5;        // b0..b4
     constexpr UINT kUavSlots = 6;       // u0..u5, u5 the reflection kernel's sums; before it u0..u4, compute only: the trace kernels' history and counters, the gather's two buffers, and

@@ -403,6 +403,7 @@ GatherData gather_pixel_of(int2 pixel, uint index, uint lane)
     if (!is_traced_stencil(s) || !(depth > 0.0f))
         return r;
     r.world = 1u;
+    float level = water_level_of(pixel, depth);
     uint classes = is_character_stencil(s) ? trace_counts.z & ~kCharacterClass : trace_counts.z;
     float3 eye = XYZ(eye_position);
     float3 p = scene_position(pixel, depth);
@@ -419,6 +420,7 @@ GatherData gather_pixel_of(int2 pixel, uint index, uint lane)
     float below = dot(d, ng);
     if (below < 0.0f)
         d = d - ng * (2.0f * below);
+    o = water_entry_of(o, d, level);
     bool pictures = gather_counts.z == kGatherHybrid;
     float surface = pictures ? max(gather_ambient[1].w, 1.0f) : 1.0f;
     return gather_ray_of(r, o, d, eye, seed, index, float2(1.0f, 0.0f), max(gather_counts.y, 1u), surface, classes, lane, pictures);
