@@ -3,10 +3,12 @@
 // highlights' growth, and which highlights become sprites and what their discs give.
 #include "../core/dof.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <iterator>
 #include <string>
 
 using namespace enhancements;
@@ -430,6 +432,77 @@ int main(int argc, char **argv)
         const float off16 = dof_constants(lens, camera, { 1280, 2160 }, true, 0, 0)->eye[2];
         check("diffraction adds a sigma of 0.3 pixel at f/16 in a 2160-row picture while the depth of field is on, none at f/8 or while it is off",
             near(at16, 0.3f, 1e-6f) && at8 == 0 && off16 == 0);
+    }
+    {
+        // The lens glare and the diffusion filter on a point of light at the center of a 1024x512 frame, the depth of field off:
+        // a 2x2 block of 0.25 a pixel, so every level of the pyramid, each a power of two, splits it evenly. 40 pixels of a
+        // 2160-row picture are 9.5 of this one.
+        const uint32_t width = 1024, height = 512;
+        const Camera camera = reversed_camera(4.1667f / 2, 4.1667f);
+        DofImage point;
+        point.size = { width, height };
+        point.rgb.assign(size_t(width) * height * 3, 0.0f);
+        point.depth.assign(size_t(width) * height, 0.01f);
+        for (uint32_t y = 255; y <= 256; y++)
+            for (uint32_t x = 511; x <= 512; x++)
+                for (int c = 0; c < 3; c++)
+                    point.rgb[(size_t(y) * width + x) * 3 + c] = 0.25f;
+        const auto green = [](const DofOutput &out, uint32_t x, uint32_t y) { return out.rgb[(size_t(y) * width + x) * 3 + 1]; };
+        const auto kept = [&green](const DofOutput &out) { return green(out, 511, 255) + green(out, 512, 255) + green(out, 511, 256) + green(out, 512, 256); };
+        // The light spread within r pixels of the center, the point's own four pixels left out.
+        const auto within = [&green](const DofOutput &out, float r) {
+            double sum = 0;
+            for (uint32_t y = 0; y < height; y++)
+                for (uint32_t x = 0; x < width; x++)
+                {
+                    const float dx = float(x) + 0.5f - 512, dy = float(y) + 0.5f - 256;
+                    if (dx * dx + dy * dy <= r * r && !((x == 511 || x == 512) && (y == 255 || y == 256)))
+                        sum += green(out, x, y);
+                }
+            return sum;
+        };
+        DepthOfFieldSettings lens = lens_at(2.8f, 10, 0);
+        lens.enabled = false;
+        lens.glare = 1;
+        const DofConstants glare = *dof_constants(lens, camera, point.size, true, 0, 0);
+        const DofOutput glared = render_dof(point, glare, 0);
+        float levels = 0;
+        for (const float share : glare.glare)
+            levels += share;
+        check("lens glare 1 spreads 2% of the light over the 10 levels a 512x256 pyramid has: 1.32% into the finest, none past the coarsest",
+            near(levels, 0.02f, 1e-7f) && near(glare.glare[0], 0.013184f, 1e-6f) && glare.glare[9] > 0 && glare.glare[10] == 0 && glare.glare[11] == 0);
+        bool falls = true;
+        for (uint32_t x = 512; x + 1 < width; x++)
+            falls = falls && green(glared, x + 1, 256) <= green(glared, x, 256);
+        check("through lens glare 1 a point keeps 98.3% of its light, the 98% the glare leaves and the finest level's share of it, falls off "
+              "to the frame's edge without a step up, and the frame keeps its light within 0.001%",
+            near(float(kept(glared)), 0.983f, 0.0005f) && kept(glared) > 0.98f && falls && std::fabs(sum_green(glared) - 1) < 1e-5 && glared.nonfinite == 0);
+        lens.glare = 0;
+        lens.diffusion = Diffusion::black_mist_half;
+        const DofOutput mist = render_dof(point, *dof_constants(lens, camera, point.size, true, 0, 0), 0);
+        check("Black mist 1/2 keeps 81% at the point and spreads 11% within 40 pixels of a 2160-row picture, where lens glare 1 spreads 1.4%",
+            near(float(kept(mist)), 0.8098f, 0.001f) && near(float(within(mist, 9.48f)), 0.110f, 0.002f) && near(float(within(glared, 9.48f)), 0.0141f, 0.0005f)
+                && std::fabs(sum_green(mist) - 1) < 1e-4);
+        lens.glare = 1;
+        lens.diffusion = Diffusion::black_mist_quarter;
+        float both = 0;
+        for (const float share : dof_constants(lens, camera, point.size, true, 0, 0)->glare)
+            both += share;
+        check("lens glare 1 and Black mist 1/4 add: 12% of the light", near(both, 0.12f, 1e-6f));
+        lens.glare = 0;
+        lens.diffusion = Diffusion::none;
+        const DofConstants none = *dof_constants(lens, camera, point.size, true, 0, 0);
+        check("with no glare and no filter no level takes any light, and the frame comes back bit for bit",
+            std::all_of(std::begin(none.glare), std::end(none.glare), [](float share) { return share == 0; }) && render_dof(point, none, 0).rgb == point.rgb);
+        // A white frame with the sun in it, 2x2 pixels a thousand times as bright: the white keeps its level, as the glare
+        // spreads it evenly, and only the sun lights the pixels around it.
+        DofImage sunlit = point;
+        for (size_t i = 0; i < sunlit.rgb.size(); i++)
+            sunlit.rgb[i] = sunlit.rgb[i] > 0 ? 1000 : 1;
+        lens.diffusion = Diffusion::black_mist_half;
+        const DofOutput lit = render_dof(sunlit, *dof_constants(lens, camera, point.size, true, 0, 0), 0);
+        check("under Black mist 1/2 a white frame stays white 200 pixels from the sun and the sun lifts the white 8 pixels away by 63%",
+            near(green(lit, 312, 256), 1, 0.002f) && near(green(lit, 520, 256), 1.63f, 0.02f));
     }
     {
         Scene edge(30);

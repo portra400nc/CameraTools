@@ -222,6 +222,7 @@ namespace enhancements
     };
 
     enum class DofPlace : uint8_t { scene, display, count };   // ENHANCEMENTS_DOF_PLACE_*
+    enum class Diffusion : uint8_t { none, black_mist_eighth, black_mist_quarter, black_mist_half, count };  // ENHANCEMENTS_DIFFUSION_*
 
     // EnhancementsDepthOfField's.
     struct DepthOfFieldSettings
@@ -251,6 +252,9 @@ namespace enhancements
         float eye_size = 0.015f;                // the eye's window's width in meters
         float softness = 0;                     // the lens softness's sigma in pixels of a 2160-row picture; 0: off. Runs also
                                                 // while enabled is false, which then means no blur
+        // The lens glare and the diffusion filter, which also run while enabled is false.
+        float glare = 0;                        // EnhancementsLensGlare.strength: 1 spreads 2% of the light; 0: off
+        Diffusion diffusion = Diffusion::none;
     };
 
     // Every value in range: non-finite floats take the default, the rest clamp, and 1 to 4 blades read as 5.

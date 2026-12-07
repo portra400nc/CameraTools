@@ -43,7 +43,11 @@ namespace enhancements
         bool wetness_wanted(const Settings &s) { return s.wetness.enabled; }
         bool light_shafts_wanted(const Settings &s) { return s.light_shafts.enabled; }
         bool trace_wanted(const Settings &s) { return s.trace.enabled; }
-        bool depth_of_field_wanted(const Settings &s) { return s.depth_of_field.enabled || s.depth_of_field.softness > 0; }
+        bool depth_of_field_wanted(const Settings &s)
+        {
+            const DepthOfFieldSettings &d = s.depth_of_field;
+            return d.enabled || d.softness > 0 || d.glare > 0 || d.diffusion != Diffusion::none;
+        }
         bool lens_flare_wanted(const Settings &s) { return s.flare.enabled; }
 
         float finite_or(float value, float fallback, float low, float high)
@@ -87,7 +91,7 @@ namespace enhancements
             && offsetof(EnhancementsSettings, ambient_color) == 400 && offsetof(EnhancementsSettings, tones) == 404
             && offsetof(EnhancementsSettings, lens_softness) == 412 && offsetof(EnhancementsSettings, auto_exposure) == 416
             && offsetof(EnhancementsSettings, sky) == 420 && offsetof(EnhancementsSettings, clouds) == 428 && offsetof(EnhancementsSettings, aerial) == 484
-            && offsetof(EnhancementsSettings, water) == 488 && offsetof(EnhancementsSettings, sunset) == 504 && offsetof(EnhancementsSettings, cloud_pattern) == 508 && offsetof(EnhancementsSettings, rain) == 512 && offsetof(EnhancementsSettings, mist) == 520 && offsetof(EnhancementsSettings, scene_light) == 528 && offsetof(EnhancementsSettings, transmission) == 532 && offsetof(EnhancementsSettings, grass) == 536 && sizeof(EnhancementsGrass) == 20 && offsetof(EnhancementsSettings, leaves) == 556 && offsetof(EnhancementsSettings, cloud_layers) == 560 && sizeof(EnhancementsCloudLayers) == 40 && offsetof(EnhancementsSettings, leaf_look) == 600 && offsetof(EnhancementsSettings, overcast_light) == 608 && sizeof(EnhancementsSettings) == 612);
+            && offsetof(EnhancementsSettings, water) == 488 && offsetof(EnhancementsSettings, sunset) == 504 && offsetof(EnhancementsSettings, cloud_pattern) == 508 && offsetof(EnhancementsSettings, rain) == 512 && offsetof(EnhancementsSettings, mist) == 520 && offsetof(EnhancementsSettings, scene_light) == 528 && offsetof(EnhancementsSettings, transmission) == 532 && offsetof(EnhancementsSettings, grass) == 536 && sizeof(EnhancementsGrass) == 20 && offsetof(EnhancementsSettings, leaves) == 556 && offsetof(EnhancementsSettings, cloud_layers) == 560 && sizeof(EnhancementsCloudLayers) == 40 && offsetof(EnhancementsSettings, leaf_look) == 600 && offsetof(EnhancementsSettings, overcast_light) == 608 && offsetof(EnhancementsSettings, lens_glare) == 612 && sizeof(EnhancementsSettings) == 620);
         static_assert(ENHANCEMENTS_CLOUD_TYPE_STRATOCUMULUS == static_cast<int>(CloudType::stratocumulus) && ENHANCEMENTS_CLOUD_TYPE_STRATUS == static_cast<int>(CloudType::stratus)
             && ENHANCEMENTS_CLOUD_TYPE_CUMULONIMBUS == static_cast<int>(CloudType::cumulonimbus)
             && ENHANCEMENTS_CLOUD_TYPE_TOWERING == static_cast<int>(CloudType::towering) && ENHANCEMENTS_CLOUD_TYPE_COUNT == static_cast<int>(CloudType::count));
@@ -98,6 +102,8 @@ namespace enhancements
         static_assert(ENHANCEMENTS_FLARE_PLACE_DISPLAY == static_cast<int>(FlarePlace::display)
             && ENHANCEMENTS_FLARE_PLACE_COUNT == static_cast<int>(FlarePlace::count));
         static_assert(ENHANCEMENTS_DOF_PLACE_DISPLAY == static_cast<int>(DofPlace::display) && ENHANCEMENTS_DOF_PLACE_COUNT == static_cast<int>(DofPlace::count));
+        static_assert(ENHANCEMENTS_DIFFUSION_BLACK_MIST_EIGHTH == static_cast<int>(Diffusion::black_mist_eighth)
+            && ENHANCEMENTS_DIFFUSION_BLACK_MIST_HALF == static_cast<int>(Diffusion::black_mist_half) && ENHANCEMENTS_DIFFUSION_COUNT == static_cast<int>(Diffusion::count));
         static_assert(sizeof(EnhancementsCamera) == 52 * sizeof(float));
         static_assert(offsetof(EnhancementsCelestial, toward_sun) == 8 && offsetof(EnhancementsCelestial, stars_z) == 88
             && offsetof(EnhancementsCelestial, day_light) == 104 && sizeof(EnhancementsCelestial) == 132);
@@ -509,6 +515,13 @@ namespace enhancements
             s.depth_of_field.softness = raw.lens_softness.radius;
             s.depth_of_field = clamp_depth_of_field(s.depth_of_field);
         }
+        if (knows(offsetof(EnhancementsSettings, lens_glare), sizeof raw.lens_glare))
+        {
+            s.depth_of_field.glare = raw.lens_glare.strength;
+            s.depth_of_field.diffusion = raw.lens_glare.diffusion < static_cast<uint32_t>(Diffusion::count) ? static_cast<Diffusion>(raw.lens_glare.diffusion)
+                                                                                                          : Diffusion::none;
+            s.depth_of_field = clamp_depth_of_field(s.depth_of_field);
+        }
         if (knows(offsetof(EnhancementsSettings, auto_exposure), sizeof raw.auto_exposure))
             s.tonemap.auto_exposure = finite_or(raw.auto_exposure.strength, tonemap_defaults.auto_exposure, 0.0f, 1.0f);
         if (knows(offsetof(EnhancementsSettings, sky), sizeof raw.sky))
@@ -637,6 +650,8 @@ namespace enhancements
         s.eye_distance = finite_or(d.eye_distance, defaults.eye_distance, 0.0f, 10000.0f);
         s.eye_size = finite_or(d.eye_size, defaults.eye_size, 0.005f, 0.1f);
         s.softness = finite_or(d.softness, defaults.softness, 0.0f, 4.0f);
+        s.glare = finite_or(d.glare, defaults.glare, 0.0f, 2.0f);
+        s.diffusion = d.diffusion < Diffusion::count ? d.diffusion : Diffusion::none;
         return s;
     }
 

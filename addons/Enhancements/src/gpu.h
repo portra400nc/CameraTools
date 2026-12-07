@@ -674,8 +674,8 @@ namespace enhancements
         // false when a texture of ours failed.
         bool mirror_gbuffer(const FrameMap &map, Scratch &scratch);
         bool mirror_gbuffer(const FrameMap &map);
-        // The depth of field's targets for dof's sizes, its constants uploaded at b1, and its passes from the prefilter to the
-        // composite into out at size, over scene and depth with focus's 1x1.
+        // The depth of field's targets for dof's sizes, its constants uploaded at b1, and its passes into out at size, over scene
+        // and depth with focus's 1x1: the lens softness, the blur from the prefilter to the composite, and the glare, each when on.
         bool sync_dof_chain(const DofConstants &dof);
         bool upload_dof(const DofConstants &dof);
         bool upload_flare(const FlareConstants &flare);
@@ -686,6 +686,8 @@ namespace enhancements
         // display place, and turns to the other for the next frame.
         void keep_dof_focus();
         void draw_dof_chain(const DofConstants &dof, ID3D11ShaderResourceView *scene, ID3D11ShaderResourceView *depth, const Scratch &focus,
+            ID3D11RenderTargetView *out, Size size);
+        void draw_dof_blur(const DofConstants &dof, ID3D11ShaderResourceView *scene, ID3D11ShaderResourceView *depth, const Scratch &focus,
             ID3D11RenderTargetView *out, Size size);
 
         ComPtr<ID3D11Device> device_;
@@ -707,7 +709,7 @@ namespace enhancements
         ComPtr<ID3D11ComputeShader> dof_scatter_cs_, cloud_shape_cs_, cloud_sky_cs_;
         ComPtr<ID3D11PixelShader> ao_ps_, ambient_ps_, ambient_specular_ps_, contact_ps_, contact_shadows_ps_, sun_ps_, sun_shadows_ps_, atmosphere_ps_, cloud_map_ps_, clouds_ps_, cloud_sky_ps_, cloud_shadows_ps_, clouds_apply_ps_, clouds_resolve_ps_, clouds_painted_ps_,
             tonemap_ps_, view_ps_, accumulate_ps_, present_ps_, trails_delta_ps_, trails_ps_, lift_ps_, wetness_ps_, shafts_ps_, light_shafts_ps_, traced_lights_ps_, character_light_ps_, character_pool_ps_, character_pool_coarse_ps_, character_shadow_ps_, character_sun_ps_, grass_capture_ps_, grass_ps_, grass_apply_ps_, character_balance_ps_, character_balance_adapt_ps_, sky_dome_view_ps_, game_clouds_ps_, game_cloud_layer_ps_, sky_direction_ps_, apply_trace_ps_, gather_average_ps_, gather_filter_ps_, gather_noise_ps_, gather_fit_ps_, gather_refine_ps_,
-            apply_gather_ps_, reflect_apply_ps_, dof_focus_ps_, dof_prefilter_ps_, dof_tiles_ps_, dof_dilate_ps_, dof_gather_ps_, dof_post_ps_, dof_composite_ps_, dof_soften_ps_, dof_behind_ps_,
+            apply_gather_ps_, reflect_apply_ps_, dof_focus_ps_, dof_prefilter_ps_, dof_tiles_ps_, dof_dilate_ps_, dof_gather_ps_, dof_post_ps_, dof_composite_ps_, dof_soften_ps_, dof_glare_down_ps_, dof_glare_ps_, dof_behind_ps_,
             dof_sprite_ps_, dof_lift_ps_, dof_display_in_ps_, dof_display_out_ps_, dof_near_ps_, dof_near_mask_ps_, dof_near_fill_ps_, flare_visibility_ps_, flare_ps_,
             dng_ps_, dng_flare_ps_, exposure_meter_ps_, exposure_adapt_ps_;
         ComPtr<ID3D11SamplerState> point_, linear_, lit_compare_, wrap_, anisotropic_wrap_;
@@ -967,6 +969,8 @@ namespace enhancements
         Scratch dof_near_cover_;    // half size, R16G16_FLOAT: dof_near_ps's red and blue coverage
         Scratch dof_near_layer_;    // half size, R16G16B16A16_FLOAT: dof_near_ps's near plane, premultiplied, and its alpha
         Scratch dof_soft_;          // full size, R16G16B16A16_FLOAT: the lens softness's scene, which the blur reads
+        Scratch dof_unglared_;      // full size, R16G16B16A16_FLOAT: the chain's picture before the glare
+        Scratch dof_glare_;         // half size with mips, R16G16B16A16_FLOAT: the glare's pyramid
         // The display place: the main depth at the bloom step; at the back buffer's size, its decoded color (R16G16B16A16_FLOAT,
         // with its alpha), the main depth resampled (R32_FLOAT) and the composite (R16G16B16A16_FLOAT); and the autofocus there.
         Mirror dof_depth_;

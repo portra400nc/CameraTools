@@ -7,7 +7,7 @@
 
 #include <stdint.h>
 
-#define ENHANCEMENTS_VERSION 64
+#define ENHANCEMENTS_VERSION 65
 
 // The native tests compile this header on macOS, where there is nothing to export.
 #ifdef _WIN32
@@ -507,6 +507,29 @@ typedef struct EnhancementsLensSoftness
                                 // height; 0 (the default) is off; clamped to 0..4
 } EnhancementsLensSoftness;
 
+// The diffusion filter on the lens, values of EnhancementsLensGlare.diffusion: a Black Pro-Mist of a grade, which spreads
+// its share of the light into a tight glow with a faint tail.
+enum
+{
+    ENHANCEMENTS_DIFFUSION_NONE = 0,
+    ENHANCEMENTS_DIFFUSION_BLACK_MIST_EIGHTH,  // 1/8: 5% of the light
+    ENHANCEMENTS_DIFFUSION_BLACK_MIST_QUARTER, // 1/4: 10%
+    ENHANCEMENTS_DIFFUSION_BLACK_MIST_HALF,    // 1/2: 20%
+    ENHANCEMENTS_DIFFUSION_COUNT,
+};
+
+// Lens glare and a diffusion filter: a share of every pixel's light spread far around it, as the scattering in every real
+// lens puts a faint wide halo around a bright light and a diffusion filter a tighter, brighter glow. It spreads the HDR
+// scene before the tone curve, so only light far brighter than white glows visibly, the sun and its glints, and white sand
+// does not. It runs at the depth of field's place, last in its chain, and alone while the depth of field is off. The
+// glare and the filter add. Version 65 added it.
+typedef struct EnhancementsLensGlare
+{
+    float strength;             // the lens's glare: 1 spreads 2% of the light, as a clean modern lens; 2, 4%, as an older or
+                                // hazier one; 0 (the default) is off; clamped to 0..2
+    uint32_t diffusion;         // ENHANCEMENTS_DIFFUSION_*; unknown values read as NONE, the default
+} EnhancementsLensGlare;
+
 // The tonemap pass's auto exposure, a block of its own because EnhancementsTonemap keeps its size: the HDR scene is metered
 // each frame by the mean of its log2 luminance, the sky left out, and the exposure moves toward the one that brings that mean
 // to middle gray (0.18) by strength's share of the way, at most 2 stops down and 3 up from the game's, then exposure_ev on
@@ -757,6 +780,7 @@ typedef struct EnhancementsSettings
     EnhancementsCloudLayers cloud_layers;
     EnhancementsLeafLook leaf_look;
     EnhancementsOvercastLight overcast_light;
+    EnhancementsLensGlare lens_glare;
 } EnhancementsSettings;
 
 // Lens-sampled depth of field: over several frames, the caller moves the camera to points of a virtual aperture and

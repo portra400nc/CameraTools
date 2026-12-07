@@ -13,9 +13,9 @@ internal static class EnhancementsModelTests
         var outside = new LensView(false, 1.6f, 1, ShotStage.None);
         var inside = new LensView(true, 1.6f, 1, ShotStage.None);
         EnhancementsSettings Settings(EnhancementValues values) => EnhancementsModel.Settings(values, outside);
-        check("the table holds 118 fields, each at its own id's place, with the master switch and sixteen effects' switches, and 21 of the depth of field",
-            EnhancementsModel.Fields.Length == 119 && EnhancementsModel.Fields.Select((field, at) => (int)field.Id == at).All(ok => ok)
-            && EnhancementsModel.Fields.Count(field => field.Lens) == 21
+        check("the table holds 121 fields, each at its own id's place, with the master switch and sixteen effects' switches, and 23 of the depth of field",
+            EnhancementsModel.Fields.Length == 121 && EnhancementsModel.Fields.Select((field, at) => (int)field.Id == at).All(ok => ok)
+            && EnhancementsModel.Fields.Count(field => field.Lens) == 23
             && string.Join(",", EnhancementsModel.Effects.Select(field => field.Label)) == "Ambient light,Contact shadows,Light through leaves,Leaf shading,Skill light,Grass,Soft sun shadows,Haze,Light shafts,Wet surfaces,Tone map,Lens flare,Physical sky,Physical water,Clouds,Weather");
         {
             var cloudLens = new LensView(false, 1.6f, 1, ShotStage.None);
@@ -313,7 +313,7 @@ internal static class EnhancementsModelTests
                 text.StartsWith("Enabled=0;AmbientLight=0;AmbientLevel=0.6;AmbientColor=1;AmbientOcclusion=0.5;AmbientOcclusionRadius=1;") && text.Contains(";Haze=1;HazeDensity=2.5;")
                 && text.Contains(";ToneMap=0;ToneMapCurve=1;ToneMapExposure=0;ToneMapAutoExposure=0;ToneMapBloom=1;ToneMapSaturation=1;ToneMapContrast=1;ToneMapShadows=0;ToneMapHighlights=0;LensFlare=0;LensFlareSource=0;")
                 && text.Contains(";LensFlareWarmth=0.5;LensFlareRedFringe=1;LensFlareTexture=1;PhysicalSky=0;Sunlight=0;SkyHaziness=0.1;SunsetColor=0;DistanceHaze=8;NightBrightness=85;HideGameMist=1;PhysicalWater=0;WaterClarity=6;WaterWaves=100;WaterSize=100;Clouds=0;")
-                && text.EndsWith(";HighlightDiscs=0;HighlightBoost=2;HighlightThreshold=2;BokehContrast=0;LensSoftness=0")
+                && text.EndsWith(";HighlightDiscs=0;HighlightBoost=2;HighlightThreshold=2;BokehContrast=0;LensSoftness=0;LensGlare=0;DiffusionFilter=0")
                 && EnhancementsModel.Parse(text, skipped).Equals(fresh.With(Enhancement.Haze, 1f).With(Enhancement.HazeDensity, 2.5f)) && skipped.Count == 0);
             var partial = EnhancementsModel.Parse("Haze=1; nonsense; Fog=3; HazeDensity=x; ToneMapBloom=0", skipped);
             check("a text that leaves fields out takes their defaults, and names what is no field's",
@@ -416,6 +416,13 @@ internal static class EnhancementsModelTests
                 EnhancementsModel.Settings(softened, inside) is { Enabled: 1, LensSoftness.Radius: 0.8f, DepthOfField.Enabled: 0, Ambient.Enabled: 0, Tonemap.Enabled: 0, LensFlare.Enabled: 0 });
             check("outside the free camera the lens softness is off too, and the add-on's switch with it",
                 EnhancementsModel.Settings(softened, outside) is { Enabled: 0, LensSoftness.Radius: 0f });
+            var glaring = fresh.With(Enhancement.LensGlare, 1.5f).With(Enhancement.DiffusionFilter, 2f);
+            check("the lens glare and the diffusion filter send their strength and Black mist 1/4 in the free camera, with the depth of field and the master switch off, which the add-on's switch then holds on with every effect off",
+                EnhancementsModel.Settings(glaring, inside) is { Enabled: 1, LensGlare.Strength: 1.5f, LensGlare.Diffusion: EnhancementsDiffusion.BlackMistQuarter, DepthOfField.Enabled: 0, Ambient.Enabled: 0, Tonemap.Enabled: 0 }
+                && EnhancementsModel.Settings(fresh.With(Enhancement.DiffusionFilter, 1f), inside) is { Enabled: 1, LensGlare.Strength: 0f, LensGlare.Diffusion: EnhancementsDiffusion.BlackMistEighth }
+                && string.Join(",", Field(Enhancement.DiffusionFilter).Options) == "None,Black mist 1/8,Black mist 1/4,Black mist 1/2" && Field(Enhancement.LensGlare) is { Max: 2f, Step: 0.1f, Default: 0f });
+            check("outside the free camera the lens glare and the diffusion filter are off too, and the add-on's switch with them",
+                EnhancementsModel.Settings(glaring, outside) is { Enabled: 0, LensGlare.Strength: 0f, LensGlare.Diffusion: EnhancementsDiffusion.None });
 
             var manual = fresh.With(Enhancement.DepthOfFieldFocusMode, EnhancementsModel.ManualFocus).With(Enhancement.DepthOfFieldFocusDistance, 3.5f);
             check("Manual distance focuses at the Focus distance in meters, and Focus point at 0, the add-on's autofocus",

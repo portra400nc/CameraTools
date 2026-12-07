@@ -936,6 +936,8 @@ namespace enhancements
             && SUCCEEDED(device->CreatePixelShader(kDofPostPs, sizeof kDofPostPs, nullptr, &made.dof_post_ps_))
             && SUCCEEDED(device->CreatePixelShader(kDofCompositePs, sizeof kDofCompositePs, nullptr, &made.dof_composite_ps_))
             && SUCCEEDED(device->CreatePixelShader(kDofSoftenPs, sizeof kDofSoftenPs, nullptr, &made.dof_soften_ps_))
+            && SUCCEEDED(device->CreatePixelShader(kDofGlareDownPs, sizeof kDofGlareDownPs, nullptr, &made.dof_glare_down_ps_))
+            && SUCCEEDED(device->CreatePixelShader(kDofGlarePs, sizeof kDofGlarePs, nullptr, &made.dof_glare_ps_))
             && SUCCEEDED(device->CreatePixelShader(kDofBehindPs, sizeof kDofBehindPs, nullptr, &made.dof_behind_ps_))
             && SUCCEEDED(device->CreatePixelShader(kDofNearPs, sizeof kDofNearPs, nullptr, &made.dof_near_ps_))
             && SUCCEEDED(device->CreatePixelShader(kDofNearMaskPs, sizeof kDofNearMaskPs, nullptr, &made.dof_near_mask_ps_))
@@ -2931,7 +2933,9 @@ namespace enhancements
             && dof_near_bands_.sync(d, half, DXGI_FORMAT_R16G16B16A16_FLOAT, true, false, kScratchLayers)
             && dof_near_filled_.sync(d, half, DXGI_FORMAT_R16G16B16A16_FLOAT, true, false, kScratchLayers)
             && dof_near_cover_.sync(d, half, DXGI_FORMAT_R16G16_FLOAT)
-            && (!(dof.eye[2] > 0 && dof.eye[3] > 0) || dof_soft_.sync(d, { dof.counts[1], dof.counts[2] }, DXGI_FORMAT_R16G16B16A16_FLOAT));
+            && (!(dof.eye[2] > 0 && dof.eye[3] > 0) || dof_soft_.sync(d, { dof.counts[1], dof.counts[2] }, DXGI_FORMAT_R16G16B16A16_FLOAT))
+            && (!(dof.glare[0] > 0) || (dof_glare_.sync(d, half, DXGI_FORMAT_R16G16B16A16_FLOAT, true)
+                && (!(dof.eye[2] > 0 || dof.eye[3] > 0) || dof_unglared_.sync(d, { dof.counts[1], dof.counts[2] }, DXGI_FORMAT_R16G16B16A16_FLOAT))));
     }
 
     bool Gpu::upload_dof(const DofConstants &dof)
@@ -2951,19 +2955,36 @@ namespace enhancements
         ID3D11RenderTargetView *out, Size size)
     {
         ID3D11DeviceContext1 *c = context_.Get();
+        const bool soften = dof.eye[2] > 0, blur = dof.eye[3] > 0, glare = dof.glare[0] > 0;
+        // The glare last, over what the rest drew, or over the scene while the rest is off.
+        ID3D11RenderTargetView *const drawn = glare ? dof_unglared_.rtv() : out;
         // The lens softness first, so the chain blurs the softened scene; alone while the depth of field is off.
-        if (dof.eye[2] > 0)
+        if (soften)
         {
             ID3D11ShaderResourceView *const soften_in[] = { scene };
-            if (!(dof.eye[3] > 0))
-            {
-                draw_fullscreen(dof_soften_ps_.Get(), soften_in, 1, out, size);
-                return;
-            }
-            draw_fullscreen(dof_soften_ps_.Get(), soften_in, 1, dof_soft_.rtv(), size);
+            draw_fullscreen(dof_soften_ps_.Get(), soften_in, 1, blur ? dof_soft_.rtv() : drawn, size);
             c->OMSetRenderTargets(0, nullptr, nullptr);
-            scene = dof_soft_.srv();
+            if (blur)
+                scene = dof_soft_.srv();
         }
+        if (blur)
+            draw_dof_blur(dof, scene, depth, focus, drawn, size);
+        if (glare)
+        {
+            c->OMSetRenderTargets(0, nullptr, nullptr);
+            ID3D11ShaderResourceView *const down_in[] = { soften || blur ? dof_unglared_.srv() : scene };
+            draw_fullscreen(dof_glare_down_ps_.Get(), down_in, 1, dof_glare_.rtv(), { dof.sizes[0], dof.sizes[1] });
+            c->OMSetRenderTargets(0, nullptr, nullptr);
+            c->GenerateMips(dof_glare_.srv());
+            ID3D11ShaderResourceView *const glare_in[] = { down_in[0], dof_glare_.srv() };
+            draw_fullscreen(dof_glare_ps_.Get(), glare_in, 2, out, size);
+        }
+    }
+
+    void Gpu::draw_dof_blur(const DofConstants &dof, ID3D11ShaderResourceView *scene, ID3D11ShaderResourceView *depth, const Scratch &focus,
+        ID3D11RenderTargetView *out, Size size)
+    {
+        ID3D11DeviceContext1 *c = context_.Get();
         const Size half = { dof.sizes[0], dof.sizes[1] }, tiles = { dof.sizes[2], dof.sizes[3] };
         const bool scatter = dof.highlight[2] > 0, lift = dof.contrast[0] > 0;
         ID3D11Buffer *const constants[] = { dof_constants_.Get() };

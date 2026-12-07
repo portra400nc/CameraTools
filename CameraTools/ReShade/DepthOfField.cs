@@ -296,6 +296,8 @@ namespace CameraTools
             }),
             Mine(OwnSlider(Enhancement.DepthOfFieldMaxBlur)),
             Mine(OwnSlider(Enhancement.LensSoftness, OffAt(Enhancement.LensSoftness, 0f))),
+            Mine(OwnSlider(Enhancement.LensGlare, OffAt(Enhancement.LensGlare, 0f))),
+            Mine(OwnChoice(Enhancement.DiffusionFilter)),
             Mine(new Section("Screenshots")),
             Mine(new ChoiceRow("Method", Methods, () => Supersampling.LensSampled ? 1 : 0, position => Supersampling.SetLensSampled(position == 1), null)),
             Mine(new ChoiceRow("Samples", SampleCounts.Select(count => count.ToString()).ToArray(), () => Array.IndexOf(SampleCounts, Supersampling.LensSamples),
