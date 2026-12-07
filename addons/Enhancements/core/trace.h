@@ -61,6 +61,10 @@ namespace enhancements
 
     // The camera's position in the world, from its world_to_view, in double.
     Vec3d camera_position(const Camera &camera);
+    // The same from Unity's world_to_view alone, column-major as Unity stores it: NAN where it does not invert.
+    Vec3d camera_position(const float world_to_view[16]);
+    // The way the camera looks in the world, unit length: its view's -z.
+    Vec3 camera_forward(const float world_to_view[16]);
 
     // A traced light, parsed from EnhancementsShotLight: every value finite and in range.
     struct TraceLight

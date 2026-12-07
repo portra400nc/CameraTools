@@ -504,26 +504,11 @@ float4 main(float4 position : SV_Position) : SV_Target0
         if (toward_light.y > 0.05)
         {
             // The caustics' map (caustics.hlsli) at the point where the light reaching this bed point entered flat
-            // water, between the two depths around the bed's: 1 off the map or with none.
+            // water, between the two depths around the bed's.
             float bed_at = game_depth.Load(int3(bed_pixel, 0));
             float3 bed_view = view_position((float2(bed_pixel) + 0.5) * render_size.zw, bed_at);
             float3 bed_rel = sky_world_from_view(bed_view);
-            float focus = 1;
-            uint2 map_size;
-            caustic_map.GetDimensions(map_size.x, map_size.y);
-            if (map_size.x > 0 && water_caustic_area.w > 0)
-            {
-                float2 entry = water_world_of(bed_view).xz - flat_run(toward_light) * depth_m;
-                float2 map_uv = (entry - water_caustic_area.xy) / (water_caustic_area.z * water_caustic_area.w);
-                float4 layers = caustic_map.SampleLevel(linear_clamp, map_uv, 0);
-                float4 depths = water_caustic_depths;
-                float on_map = depth_m < depths.x ? lerp(1, layers.x, saturate(depth_m / depths.x))
-                    : depth_m < depths.y ? lerp(layers.x, layers.y, (depth_m - depths.x) / (depths.y - depths.x))
-                    : depth_m < depths.z ? lerp(layers.y, layers.z, (depth_m - depths.y) / (depths.z - depths.y))
-                    : depth_m < depths.w ? lerp(layers.z, layers.w, (depth_m - depths.z) / (depths.w - depths.z)) : layers.w;
-                float2 inside = saturate(min(map_uv, 1 - map_uv) * 20);
-                focus = lerp(1, on_map, inside.x * inside.y);
-            }
+            float focus = caustic_focus(caustic_map, water_world_of(bed_view).xz - flat_run(toward_light) * depth_m, depth_m);
             float enter = 1 - (kWaterF0 + (1 - kWaterF0) * pow(1 - toward_light.y, 5));
             // What floats overhead holds the light back, tested at four points over the pixel's patch of bed, so a shadow's
             // edge takes the share of the patch it covers instead of a staircase of whole pixels.

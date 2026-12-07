@@ -160,6 +160,8 @@ cbuffer Constants : register(b0)
     float water_bed_traced;     // 1: the trace's gather carried the bed's light other than the sun's through the water
     float water_mirror_traced;  // 1: the reflection kernel traced the water's mirrored rays into reflect_sum (reflect.hlsli)
     float2 water_pad;
+    float4 water_caustic_far;   // the caustics' coarser cascades' first grid points, world x and z: the second's, then the
+                                // third's (caustics.hlsli)
 };
 
 SamplerState point_clamp : register(s0);

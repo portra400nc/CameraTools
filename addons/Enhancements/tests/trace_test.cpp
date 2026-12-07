@@ -627,6 +627,22 @@ int main(int argc, char **argv)
         check("a projection that does not invert gives no constants", !trace_constants(settings, 1, Camera {}, false, { 8, 8 }, { 0, 0, 0 }, { 0, 1, 0 }, 0));
         const Vec3d at = camera_position(camera);
         check("the camera's position from its view", at[0] == 0 && at[1] == 2 && at[2] == 0);
+        // A camera at (3, 5, -7) looking along +x: Unity's view rows right (0, 0, 1), up and back (-1, 0, 0), stored
+        // column-major, with the translation -R eye in m[12..14]. Read as rows, its translation came out 0 and its
+        // way along z: the caustics' map sat at the world's origin (2026-12-07).
+        float turned[16] = {};
+        const float rows[3][3] = { { 0, 0, 1 }, { 0, 1, 0 }, { -1, 0, 0 } }, eye[3] = { 3, 5, -7 };
+        for (int r = 0; r < 3; r++)
+        {
+            for (int c = 0; c < 3; c++)
+                turned[c * 4 + r] = rows[r][c];
+            turned[12 + r] = -(rows[r][0] * eye[0] + rows[r][1] * eye[1] + rows[r][2] * eye[2]);
+        }
+        turned[15] = 1;
+        const Vec3d place = camera_position(turned);
+        const Vec3 forward = camera_forward(turned);
+        check("the camera's place and the way it looks from Unity's column-major view", near(float(place[0]), 3, 1e-5f) && near(float(place[1]), 5, 1e-5f)
+            && near(float(place[2]), -7, 1e-5f) && near(forward[0], 1, 1e-6f) && near(forward[1], 0, 1e-6f) && near(forward[2], 0, 1e-6f));
     }
     {
         // An 8x8 frame of the floor below the camera, world stencil and up normals, and a scene of the floor and a roof 1 m

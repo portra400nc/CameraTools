@@ -761,11 +761,13 @@ namespace enhancements
         uint64_t mirror_frame_ = UINT64_MAX;    // the frame whose trace set mirror_sums_
         // The caustics' map (caustics.hlsli): caustic_runs_ps.hlsl's runs, a texel a grid point, and caustics_vs.hlsl's
         // light at four depths (R16G16B16A16_FLOAT), drawn in caustics_frame_'s sky pass for the next frame's water, over
-        // caustic_area_ (the map's first grid point's world x and z, the meters between points, the points a side).
+        // caustic_area_ (the finest cascade's first grid point's world x and z, the meters between points, the points a
+        // side), with the coarser cascades' squares beside it, from caustic_far_.
         Scratch caustic_runs_, caustic_map_;
         std::shared_ptr<struct Constants> caustic_constants_;  // the water's constants of water_frame_, for run_sky's caustics
         bool caustics_fine_ = false;
         float caustic_area_[4] = {};
+        float caustic_far_[4] = {};     // the coarser cascades' first grid points, as water_caustic_far
         uint64_t caustics_frame_ = ~0ull;
         ComPtr<ID3D11PixelShader> caustic_runs_ps_;
         ComPtr<ID3D11VertexShader> caustics_vs_;

@@ -101,10 +101,23 @@ namespace enhancements
 
     Vec3d camera_position(const Camera &camera)
     {
-        const std::optional<Mat4d> view_to_world = invert(from_unity(camera.world_to_view));
+        return camera_position(camera.world_to_view);
+    }
+
+    Vec3d camera_position(const float world_to_view[16])
+    {
+        const std::optional<Mat4d> view_to_world = invert(from_unity(world_to_view));
         if (!view_to_world)
             return { NAN, NAN, NAN };
         return { (*view_to_world)[3], (*view_to_world)[7], (*view_to_world)[11] };
+    }
+
+    Vec3 camera_forward(const float world_to_view[16])
+    {
+        // The rotation's third row, the view's z axis in the world, is m[2], m[6] and m[10] in Unity's column-major order.
+        const Vec3 back = { world_to_view[2], world_to_view[6], world_to_view[10] };
+        const float length = std::sqrt(back[0] * back[0] + back[1] * back[1] + back[2] * back[2]);
+        return length > 0 ? Vec3 { -back[0] / length, -back[1] / length, -back[2] / length } : Vec3 { 0, 0, 0 };
     }
 
     std::optional<TraceConstants> trace_constants(const TraceSettings &settings, float level, const Camera &camera, bool flip, Size render,
