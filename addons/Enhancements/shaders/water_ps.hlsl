@@ -48,18 +48,78 @@ float3 air_light(float3 view)
         + view_moon_rayleigh.SampleLevel(linear_wrap, uv, 0).rgb * sky_rayleigh_phase(cm) + view_moon_mie.SampleLevel(linear_wrap, uv, 0).rgb * sky_mie_phase(cm);
 }
 
+// The sun's and the moon's disc, in steradians: each about half a degree across.
+static const float kDiscSolidAngle = 6.8e-5;
+// The side of one facet of the capillary ripples, flat enough to mirror the sun's whole disc, in meters.
+static const float kGlintFacet = 0.004;
+// How often a facet's tilt toward a light changes, a second: the sparkles twinkle as the ripples run.
+static const float kGlintTwinkle = 6;
+
+uint glint_hash(int2 cell, uint level, uint salt)
+{
+    uint h = uint(cell.x) * 0x8DA6B343u ^ uint(cell.y) * 0xD8163841u ^ level * 0xCB1AB31Fu ^ salt;
+    h ^= h >> 16;
+    h *= 0x7FEB352Du;
+    h ^= h >> 15;
+    h *= 0x846CA68Bu;
+    return h ^ (h >> 16);
+}
+
+// A Poisson count of mean m from two uniforms: by its sum up to a mean of ten, past it by the normal it nears.
+float poisson_of(float m, float u, float w)
+{
+    if (m > 10)
+        return max(round(m + sqrt(m) * sqrt(-2 * log(max(u, 1e-7))) * cos(6.2831853 * w)), 0);
+    float p = exp(-m), cdf = p, k = 0;
+    [loop] for (uint i = 0; i < 32 && u > cdf; i++)
+    {
+        k += 1;
+        p *= m / k;
+        cdf += p;
+    }
+    return k;
+}
+
+// The facets at world (x, z) that mirror the light into the eye, over the mean the lobe gives, on the cells of one level:
+// squares of side cell, each holding mean facets that do on average. A cell's count changes kGlintTwinkle times a second
+// at its own moments.
+float glint_cells(float2 xz, float cell, uint level, float mean, uint salt)
+{
+    int2 c = int2(floor(xz / cell));
+    uint h = glint_hash(c, level, salt);
+    uint slot = uint(floor(water_time * kGlintTwinkle + float(h & 0xFFFFu) / 65536.0));
+    uint r = glint_hash(c, level ^ (slot << 5), salt ^ 0x68E31DA4u);
+    float count = poisson_of(mean, float(r & 0xFFFFu) / 65536.0 + 0.5 / 65536.0, float(r >> 16) / 65536.0);
+    return count / mean;
+}
+
 // A light's glint off the waves: GGX with the roughness of the ripples too small to draw, whose slope variance is hidden,
-// over the capillary waves under six centimeters that nothing draws, Fresnel at the half vector.
-float3 glint(float3 n, float3 v, float3 l, float3 light, float hidden)
+// Fresnel at the half vector, as the many facets under a pixel give it on average. Under few facets it sparkles: of the
+// facets of side kGlintFacet on the footprint_m square around world (x, z), a Poisson count mirrors the light's disc
+// into the eye, each with the share of them its lobe gives, and the pixel takes that count over its mean. A pixel that
+// holds one shows the light's own radiance times Fresnel over the facet's share of the pixel; most hold none. Averaged,
+// the glint spread the sun over the water as a dull sheen where real water glitters. The cells are a level the footprint
+// lies between and the next, blended, so the sparkles stay on the water as the view moves.
+float3 glint(float3 n, float3 v, float3 l, float3 light, float hidden, float2 xz, float footprint_m, uint salt)
 {
     float nl = dot(n, l), nv = max(dot(n, v), 0.05);
     if (nl <= 0)
         return 0;
     float3 h = normalize(l + v);
-    float a2 = 1e-4 + 2 * hidden, nh = saturate(dot(n, h));
+    float a2 = 1e-4 + 2 * hidden, nh = saturate(dot(n, h)), vh = max(dot(v, h), 1e-3);
     float d = a2 / (kSkyPi * pow(nh * nh * (a2 - 1) + 1, 2));
     float f = kWaterF0 + (1 - kWaterF0) * pow(1 - saturate(dot(v, h)), 5);
-    return light * d * f * nl / (4 * nv);
+    float3 mean_glint = light * d * f * nl / (4 * nv);
+    float share = saturate(d * nh * kDiscSolidAngle / (4 * vh));
+    // Below one facet in ten thousand pixels, the glint stays the mean, too faint to matter.
+    [branch] if (share * footprint_m * footprint_m < 1e-4 * kGlintFacet * kGlintFacet)
+        return mean_glint;
+    float x = max(log2(footprint_m / kGlintFacet), 0);
+    uint level = uint(x);
+    float cell = kGlintFacet * exp2(float(level)), per_cell = share / (kGlintFacet * kGlintFacet);
+    float near = glint_cells(xz, cell, level, per_cell * cell * cell, salt);
+    float far = glint_cells(xz, 2 * cell, level + 1, per_cell * 4 * cell * cell, salt);
+    return mean_glint * lerp(near, far, x - float(level));
 }
 
 // How far behind the frame's surface view space point q lies, in meters, and that surface's pixel: below 0 in front of
@@ -588,7 +648,10 @@ float4 main(float4 position : SV_Position) : SV_Target0
 
     float3 sun = sky_light_at(sky_viewer_radius(), sky_toward_sun.y) * sky_scale;
     float3 moon = sky_light_at(sky_viewer_radius(), sky_toward_moon.y) * sky_moon_illuminance * sky_scale;
-    float3 glints = lit_surface * (glint(n_world, v_world, sky_toward_sun, sun, hidden) + glint(n_world, v_world, sky_toward_moon, moon, hidden));
+    // The footprint the sparkles take: the square of the pixel's area on the surface.
+    float glint_m = pixel_m * sqrt(stretch);
+    float3 glints = lit_surface * (glint(n_world, v_world, sky_toward_sun, sun, hidden, world.xz, glint_m, 0x2C1B3C6Du)
+        + glint(n_world, v_world, sky_toward_moon, moon, hidden, world.xz, glint_m, 0x297A2D39u));
     // The blend adds the change the water makes to the opaque scene, so what the game drew over that scene first, such as
     // ice it sorts before the water in some frames and after it in others, stays as it was.
     float3 water = min(fresnel * mirrored + glints + (1 - fresnel) * (body + bed * through), 60000);
