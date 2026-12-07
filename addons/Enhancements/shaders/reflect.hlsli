@@ -55,7 +55,7 @@ GatherData reflect_pixel_of(int2 pixel, uint index, uint lane)
         view = (eye - w) / dist;
         n = normalize(view + d);
         ng = float3(0.0f, 1.0f, 0.0f);
-        a2 = 2.0f * mirror_variance_of(bits);
+        a2 = mirror_variance_of(bits);
         salt = kWaterReflectSalt;
     }
     else

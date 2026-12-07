@@ -159,11 +159,14 @@ static const float4 kRipples[kRippleTrains] = {
 // The slope variance of the ripples under twenty centimeters: kCapillaryCalm on any water the Wave height leaves rough,
 // and kCapillaryWind more for each unit of the ripples' strength, as Cox and Munk's mean square slope grows with the
 // wind. kCapillaries draws a little of it where the surface shows them; the rest, and what fades, roughens the glints
-// and the traced reflections. At 0.0018 times the strength squared, the water was glassier than the calmest sea Cox and
-// Munk measured, some 0.003 in all where a light breeze gives 0.018: each glint lobe was a degree wide, and the
-// sunlight off the water came in flat white patches the shape of the long waves' faces instead of glitter.
-static const float kCapillaryCalm = 0.002;
-static const float kCapillaryWind = 0.045;
+// and the traced reflections. It is the mean square slope over both directions, Cox and Munk's 0.003 + 0.00512 per meter a
+// second of wind, which is GGX's alpha squared. At 0.0018 times the strength squared, the water was glassier than the
+// calmest sea they measured: each glint lobe was a degree wide, and the sunlight off the water came in flat white
+// patches the shape of the long waves' faces instead of glitter. At 0.045 a unit, a wind of five to ten meters a second,
+// the sun's path was a white column over most of the view where photographs of coastal water show a narrow path of
+// separate sparkles; 0.015 a unit is some two meters a second at the usual strength.
+static const float kCapillaryCalm = 0.003;
+static const float kCapillaryWind = 0.015;
 // The most it reaches, Cox and Munk's at some ten meters a second.
 static const float kCapillaryMost = 0.05;
 // The wavenumber of the ripples under kCapillaries' shortest, about a centimeter long, which nothing draws, per meter.

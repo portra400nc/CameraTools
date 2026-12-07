@@ -136,7 +136,7 @@ float3 glint(float3 n, float3 v, float3 l, float3 light, float hidden, float cur
     if (nl <= 0)
         return 0;
     float3 h = normalize(l + v);
-    float a2 = 1e-4 + 2 * hidden, nh = saturate(dot(n, h));
+    float a2 = 1e-4 + hidden, nh = saturate(dot(n, h));
     float d = a2 / (kSkyPi * pow(nh * nh * (a2 - 1) + 1, 2));
     float f = kWaterF0 + (1 - kWaterF0) * pow(1 - saturate(dot(v, h)), 5);
     float3 mean_glint = light * d * f * nl / (4 * nv);
