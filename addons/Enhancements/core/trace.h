@@ -433,9 +433,10 @@ namespace enhancements
     float kernel_source_gain(float seen, float gain, float above);
     // shaders/reflect_common.hlsli's reflect_roughness_of.
     float kernel_reflect_roughness(float smoothness, float keep);
-    // reflect_common.hlsli's packing of the water's mirrored rays, and back.
-    uint32_t kernel_mirror_bits(const Vec3 &d);
+    // reflect_common.hlsli's packing of the water's mirrored rays with their slope variance, and back.
+    uint32_t kernel_mirror_bits(const Vec3 &d, float variance);
     Vec3 kernel_mirror_direction(uint32_t bits);
+    float kernel_mirror_variance(uint32_t bits);
 
     // Its hdr_rgb_of: an R11G11B10_FLOAT value as the kernel reads a face's picture.
     Vec3 kernel_hdr_rgb(uint32_t stored);

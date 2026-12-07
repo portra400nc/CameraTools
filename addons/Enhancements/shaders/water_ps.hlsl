@@ -7,9 +7,9 @@
 // into caustics (caustics.hlsli) and absorbed on the way down, and the sky's share absorbed too; a traced shot's shadows on the bed
 // already follow the light bent through the surface. The glints and the light in the water's own color take the shadow at the
 // surface. In a traced shot the sky's light in the water's own color takes the share of the sky the bed under the pixel
-// sees, so water under a deck or a bridge darkens with it instead of glowing as open water. Where the frame does not show
-// what the surface mirrors, a traced shot traces the mirrored ray (reflect.hlsli) and shows what it meets, or the sky;
-// without one, the sky darkened by that share. Everything is in the physical sky's units, so the water darkens with the night as
+// sees, so water under a deck or a bridge darkens with it instead of glowing as open water. A traced shot traces the
+// mirrored ray (reflect.hlsli), blurred by the ripples too small to draw, and shows the mean of what it meets and the sky;
+// without one, where the frame does not show what the surface mirrors, the sky darkened by that share. Everything is in the physical sky's units, so the water darkens with the night as
 // the sky does.
 #include "common.hlsli"
 #include "sky.hlsli"
@@ -108,10 +108,10 @@ bool character_at(int2 pixel)
 // the open or meets the sky. Where it crosses behind a surface, the crossing is found by halving the step and taken
 // when the ray passed close to the surface there. Where it passed far behind it, the ray went under something the
 // frame shows only from in front or above, as a bridge's deck: if it never comes out in front again, it met that thing's
-// side the frame cannot see, taken as lit by all but the sun, unless guess is false: a traced shot traces it. It is not
-// the sky behind it, which drew the water under a deck white. What lies under the water at world height level is not
+// side the frame cannot see, taken as lit by all but the sun. It is not the sky behind it, which drew the water under a
+// deck white. What lies under the water at world height level is not
 // met: the mirrored ray rises from the surface, and the legs of a character swimming showed upside down above its head.
-float4 reflected_scene(float3 p, float3 r, bool guess, float level)
+float4 reflected_scene(float3 p, float3 r, float level)
 {
     float t = 0.1, last = 0;
     int2 pixel, under = 0;
@@ -159,7 +159,7 @@ float4 reflected_scene(float3 p, float3 r, bool guess, float level)
         hidden = true;
         under = pixel;
     }
-    return hidden && guess ? float4(unlit_scene(under), 1) : 0;
+    return hidden ? float4(unlit_scene(under), 1) : 0;
 }
 
 // The shadow mask's light at the bed point offset world meters from the surface point at (view space), where the frame
@@ -344,7 +344,9 @@ float4 main(float4 position : SV_Position) : SV_Target0
     // One surface, the waves' and the ripples' on them, for the reflections, the glints, the bed through it and, in
     // caustics.hlsli, the caustics.
     float hidden;
-    float2 slope = surface_slope(world.xz, pixel_m, water_footprint(at, v_world), field, hidden);
+    float stretch = 1 / max(abs(v_world.y), 0.15);
+    float2 level_view = v_world.xz / max(length(v_world.xz), 1e-6);
+    float2 slope = surface_slope(world.xz, pixel_m, pixel_m, level_view * sqrt(stretch * stretch - 1), field, true, hidden);
     float3 n_world = normalize(float3(-slope.x, 1, -slope.y));
     float3 n = normalize(sky_view_from_world(n_world));
     float nv = saturate(dot(n, v));
@@ -357,7 +359,7 @@ float4 main(float4 position : SV_Position) : SV_Target0
     r_world.y = max(r_world.y, 0.5 * max(v_world.y, 0));
     r_world = normalize(r_world);
     float3 r = sky_view_from_world(r_world);
-    water_mirror[pixel] = mirror_bits_of(r_world);
+    water_mirror[pixel] = mirror_bits_of(r_world, hidden);
     float3 toward_sky = normalize(float3(r_world.x, max(r_world.y, 0.01), r_world.z));
     float4 clouds = cloud_sky.SampleLevel(linear_wrap, octahedron_uv(toward_sky), 0);
     // The share of the sky the bed under the pixel sees; 1 outside a traced shot.
@@ -365,16 +367,23 @@ float4 main(float4 position : SV_Position) : SV_Target0
     traced_sky.GetDimensions(sky_size.x, sky_size.y);
     float sky_seen = sky_size.x > 0 ? traced_sky.Load(int3(pixel, 0)) : 1;
     float3 open_sky = air_light(toward_sky) * sky_scale * (1 - saturate(clouds.a)) + max(clouds.rgb, 0);
-    // The traced mirrored ray, where it has samples: what it met, or the open sky. Its light at a hit is the trace's,
-    // from the scene's pictures, so where the frame shows the same point the frame's own pixels stay.
+    // The traced mirrored rays, where they have samples, each turned by the ripples too small to draw: the mean of what
+    // they met, the scene's pictures, and of the open sky. They replace the frame's single sharp ray, whose pixels are
+    // sharper than the pictures but drew every reflection as sharp-edged patches.
     float4 traced = 0;
     if (water_mirror_traced > 0.5)
         traced = mirror_sums[uint(pixel.y) * uint(render_size.x) + uint(pixel.x)];
-    bool has_traced = reflect_water_of(traced.w) && reflect_count_of(traced.w) > 0;
-    float3 beyond = !has_traced ? open_sky * sky_seen : traced.w < 0 ? open_sky : traced.rgb / reflect_count_of(traced.w);
+    float samples = reflect_count_of(traced.w);
+    bool has_traced = reflect_water_of(traced.w) && samples > 0;
     float level = sky_world_from_view(at).y;
-    float4 met = reflected_scene(at, r, !has_traced, level);
-    float3 mirrored = lerp(beyond, met.rgb, met.a);
+    float3 mirrored;
+    if (has_traced)
+        mirrored = (traced.rgb + open_sky * (samples - reflect_hits_of(traced.w))) / samples;
+    else
+    {
+        float4 met = reflected_scene(at, r, level);
+        mirrored = lerp(open_sky * sky_seen, met.rgb, met.a);
+    }
 
     // The bed through the water: the opaque scene behind, dimmed by the water between.
     float bed_depth = game_depth.Load(int3(pixel, 0));

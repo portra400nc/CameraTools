@@ -801,11 +801,13 @@ int main()
     {
         // The water's own reflection: the ray water_ps mirrored over a pixel, traced from the surface 1 m above the bed. One
         // toward a card 3 m off meets it every sample and brings its ambient light; one toward the sky meets nothing, and
-        // its samples count below zero, for water_ps to show its own sky. Without the water's flag, or the G-buffer's
-        // reflections, the pixel takes nothing.
+        // counts no hit, for water_ps to show its own sky. A ray 6 cm past a card's edge misses it off still water, and
+        // off rough water meets it with some of its samples. Without the water's flag, or the G-buffer's reflections, the
+        // pixel takes nothing.
         std::vector<TraceTriangle> scene;
         quad(scene, { -1000, 0, -1000 }, { -1000, 0, 1000 }, { 1000, 0, 1000 }, { 1000, 0, -1000 }, half);
         quad(scene, { 3, -100, -100 }, { 3, 100, -100 }, { 3, 100, 100 }, { 3, -100, 100 }, white);
+        quad(scene, { -3, -100, 0 }, { -3, 10, 0 }, { -3, 10, 100 }, { -3, -100, 100 }, white);
         const Bvh bvh = build_bvh(scene);
         const Vec3 eye = { 0, 3, 0 };
         Frame f = cast(bvh, eye, unit({ 0.05f, -1, 0.02f }), unit({ 0, 0.02f, 1 }), { 8, 8 });
@@ -823,11 +825,11 @@ int main()
         water.params[2] = 1;
         water.params[3] = 1;
         const std::vector<float> sky = even_sky(0.7f);
-        const auto run = [&](const Vec3 &toward, const ReflectConstants &k) {
-            f.image.mirror.assign(f.image.depth.size(), kernel_mirror_bits(unit(toward)));
+        const auto run = [&](const Vec3 &toward, const ReflectConstants &k, float variance = 0, int samples = 16) {
+            f.image.mirror.assign(f.image.depth.size(), kernel_mirror_bits(unit(toward), variance));
             std::array<float, 4> sum {};
             bool world = true;
-            for (int i = 0; i < 16; i++)
+            for (int i = 0; i < samples; i++)
             {
                 const ReflectPixel p = reflect_pixel(bvh, f.image, c, lit, k, sky, 4, 4, sum);
                 world = world && p.world;
@@ -835,19 +837,28 @@ int main()
             }
             return world ? sum : std::array<float, 4> { -1, -1, -1, -1 };
         };
-        const float big = 1048576.0f;
         const std::array<float, 4> card = run({ 1, 0.3f, 0 }, water), open = run({ -0.2f, 1, 0.1f }, water);
-        check("over the water a mirrored ray toward a card meets it every sample and brings its ambient light, counted past 2^20",
-            card[3] == big + 16 && near(card[0] / 16, 0.25f, 1e-3f));
-        check("one toward the sky brings nothing and counts below zero, for the water to show its own sky", open[3] == -(big + 16) && open[0] == 0);
+        check("over the water a mirrored ray toward a card meets it every sample and brings its ambient light, its 16 hits of 16 in w",
+            card[3] == -(1 + 16 + 4096 * 16) && near(card[0] / 16, 0.25f, 1e-3f));
+        check("one toward the sky brings nothing and counts 16 samples without a hit, for the water to show its own sky", open[3] == -(1 + 16) && open[0] == 0);
+        // The half card at x = -3 covers z >= 0 up to 10 m; the ray meets its plane at z = -0.06.
+        const Vec3 past_edge = { -1, 1, -0.02f };
+        const std::array<float, 4> still = run(past_edge, water, 0, 64), rough = run(past_edge, water, 0.01f, 64);
+        const float rough_hits = std::floor((-rough[3] - 1) / 4096);
+        std::printf("INFO rough water past a card's edge: %.0f of 64 samples meet it\n", rough_hits);
+        check("still water mirrors a ray 6 cm past a card's edge past it every sample", still[3] == -(1 + 64));
+        check("rough water of slope variance 0.01 meets the card with some samples, not all", rough_hits >= 12 && rough_hits <= 44
+            && -rough[3] - 1 - 4096 * rough_hits == 64);
         check("without the water's flag a pixel under it takes no sample", run({ 1, 0.3f, 0 }, ReflectConstants {})[0] == -1);
         bool round = true;
         for (const Vec3 &d : { Vec3 { 0, 1, 0 }, Vec3 { 0.6f, 0.8f, 0 }, Vec3 { -0.3f, 0.1f, -0.95f }, Vec3 { 0.2f, -0.9f, 0.4f } })
         {
-            const Vec3 u = unit(d), back = kernel_mirror_direction(kernel_mirror_bits(u));
-            round = round && dot(u, back) > 0.99999f;
+            const uint32_t bits = kernel_mirror_bits(unit(d), 0.0018f);
+            const Vec3 u = unit(d), back = kernel_mirror_direction(bits);
+            round = round && dot(u, back) > 0.99999f && std::fabs(kernel_mirror_variance(bits) / 0.0018f - 1) < 0.1f;
         }
-        check("the mirrored rays pack into 32 bits and back within a few thousandths of a degree", round);
+        check("the mirrored rays pack into 32 bits with their slope variance and back, within a few thousandths of a degree and 10%",
+            round && kernel_mirror_variance(kernel_mirror_bits(unit({ 0, 1, 0 }), 0)) == 0);
     }
     {
         // The water's triangles from above: a ceiling 1.6 m wide, 3 m over water that reaches 1 km out, seen from below. Its

@@ -366,9 +366,11 @@ namespace enhancements
 
     float kernel_reflect_roughness(float smoothness, float keep) { return shader::reflect_roughness_of(smoothness, keep); }
 
-    uint32_t kernel_mirror_bits(const Vec3 &d) { return shader::mirror_bits_of({ d[0], d[1], d[2] }); }
+    uint32_t kernel_mirror_bits(const Vec3 &d, float variance) { return shader::mirror_bits_of({ d[0], d[1], d[2] }, variance); }
 
     Vec3 kernel_mirror_direction(uint32_t bits) { return shader::vec(shader::mirror_direction_of(bits)); }
+
+    float kernel_mirror_variance(uint32_t bits) { return shader::mirror_variance_of(bits); }
 
     Vec3 kernel_hdr_rgb(uint32_t stored) { return shader::vec(shader::hdr_rgb_of(stored)); }
 

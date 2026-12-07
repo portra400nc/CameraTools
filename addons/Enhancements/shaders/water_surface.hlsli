@@ -156,18 +156,57 @@ static const float4 kRipples[kRippleTrains] = {
     float4(0.96638, 0.25712, 2.0285, 0.03809), float4(-0.08693, -0.99621, 2.1556, 0.04099),
     float4(0.74609, 0.66584, 2.3215, 0.03746), float4(0.89152, -0.45298, 2.4760, 0.03851)
 };
-// The slope variance of the ripples under twenty centimeters at full strength, which no train draws: they roughen the
-// glints only.
+// The slope variance of the ripples under twenty centimeters at full strength. kCapillaries draws most of it where the
+// surface shows them; the rest, and what fades, roughens the glints and the traced reflections.
 static const float kCapillaryVariance = 0.0018;
+
+// The capillary ripples a breeze raises with the longer ones, 1.5 to 17 centimeters long, as kRipples' trains: their turn
+// from the wind, length and steepness. Their turns spread wider, as far as 2.6 radians to a side, and three in ten run
+// against the wind, as surface tension, more than the wind, steers them; their slope variance is shared out evenly over
+// the lengths' logarithm, 0.0014 of kCapillaryVariance. Only the surface draws them: on the bed their caustics, a
+// net of thin lines a few centimeters apart, were harsh where the sun's disc and the depth would blur them, and the
+// caustics' finest grid step is a centimeter.
+static const uint kCapillaryTrains = 24;
+static const float4 kCapillaries[kCapillaryTrains] = {
+    float4(-0.40149, -0.91586, 0.0153, 0.01195), float4(0.84066, 0.54157, 0.0181, 0.01027),
+    float4(-0.81754, 0.57588, 0.0195, 0.01063), float4(-0.74658, 0.66530, 0.0205, 0.01089),
+    float4(-0.98137, -0.19212, 0.0229, 0.00974), float4(-0.52135, 0.85334, 0.0259, 0.01111),
+    float4(-0.21899, -0.97573, 0.0309, 0.01037), float4(0.60333, 0.79749, 0.0324, 0.01095),
+    float4(0.79386, -0.60810, 0.0344, 0.01059), float4(0.20602, 0.97855, 0.0401, 0.01040),
+    float4(0.94858, 0.31652, 0.0448, 0.01158), float4(0.11171, 0.99374, 0.0506, 0.01028),
+    float4(0.25698, 0.96642, 0.0555, 0.01171), float4(-0.82794, 0.56081, 0.0577, 0.01174),
+    float4(-0.53431, -0.84529, 0.0668, 0.01211), float4(0.95156, 0.30747, 0.0735, 0.01052),
+    float4(0.42006, -0.90750, 0.0806, 0.01040), float4(0.74887, 0.66271, 0.0915, 0.00983),
+    float4(0.35883, -0.93340, 0.1001, 0.01008), float4(0.55220, -0.83371, 0.1177, 0.01150),
+    float4(0.46730, 0.88410, 0.1294, 0.00971), float4(-0.80954, 0.58706, 0.1379, 0.00942),
+    float4(-0.55616, 0.83108, 0.1615, 0.01133), float4(0.99769, 0.06792, 0.1697, 0.01149)
+};
+
+// One ripple train's direction from the wind, as kRipples' and kCapillaries' rows hold its turn.
+float2 train_direction(float2 wind, float4 train)
+{
+    return float2(wind.x * train.x - wind.y * train.y, wind.y * train.x + wind.x * train.y);
+}
+
+// One ripple train's slope at p along direction d, at its jittered phase, faded by seen.
+float2 train_slope(float2 p, float2 d, float4 train, float steep, float seen, float phase)
+{
+    float k = 6.2831853 / train.z;
+    float omega = sqrt(9.81 * k + 7.28e-5 * k * k * k);
+    return d * (seen * steep * cos(k * dot(d, p) - omega * water_time + phase * 6.2831853));
+}
 
 // The ripples a breeze raises on sheltered water, a few millimeters high and twenty centimeters to 2.5 meters long, on
 // the waves: their slope at world (x, z), kRipples' trains, each at the speed gravity and surface tension give its length,
 // crossing into the net of bright lines they focus on a bed. They are as rough as the gusts and the Wave height make
 // them, and rougher or calmer in patches a few meters wide that drift down the wind, the cat's paws a breeze lays on a
-// pond. A train fades out where it spans fewer than six of footprint_m, the meters the surface's pixel or the caustics'
-// grid step covers, times water_grid_pixels; hidden collects the slope variance of what faded and of the capillary
-// ripples, for the glints' roughness.
-float2 ripple_slope(float2 p, float footprint_m, WaveField field, out float hidden)
+// pond. A train fades out where it spans fewer than six of the meters the surface's pixel or the caustics' grid step
+// covers along it, times water_grid_pixels: footprint_m across the view, longer along it by the length of lean, the
+// view's level direction times how much longer, as a low view stretches a pixel along it. Fading every train by the
+// stretched length hid at a low view the short ripples that run across it and that the pixels show. hidden collects the
+// slope variance of what faded and of the capillary ripples, for the glints' and the traced reflections' roughness.
+// With fine, the capillary ripples are drawn too.
+float2 ripple_slope(float2 p, float footprint_m, float2 lean, WaveField field, bool fine, out float hidden)
 {
     float2 wind = float2(cos(water_wind), sin(water_wind));
     float paws = saturate(0.45 + 0.8 * noise3(float3((p - wind * 1.2 * water_time) / 3.5, water_time * 0.07 + 41.3)));
@@ -178,25 +217,36 @@ float2 ripple_slope(float2 p, float footprint_m, WaveField field, out float hidd
     [unroll] for (uint i = 0; i < kRippleTrains; i++)
     {
         float4 train = kRipples[i];
+        float2 d = train_direction(wind, train);
         float steep = train.w * strength;
-        float seen = saturate(train.z / shortest - 1);
+        float along = dot(d, lean);
+        float seen = saturate(train.z / (shortest * sqrt(1 + along * along)) - 1);
         hidden += (1 - seen) * steep * steep * 0.5;
         // Faded trains are skipped, as the waves' faded layers are: far water would otherwise pay for all forty-eight.
         [branch] if (seen > 0)
+            s += train_slope(p, d, train, steep, seen, frac(i * 0.7548777));
+    }
+    [branch] if (fine)
+    {
+        [loop] for (uint j = 0; j < kCapillaryTrains; j++)
         {
-            float2 d = float2(wind.x * train.x - wind.y * train.y, wind.y * train.x + wind.x * train.y);
-            float k = 6.2831853 / train.z;
-            float omega = sqrt(9.81 * k + 7.28e-5 * k * k * k);
-            s += d * (seen * steep * cos(k * dot(d, p) - omega * water_time + frac(i * 0.7548777) * 6.2831853));
+            float4 train = kCapillaries[j];
+            float2 d = train_direction(wind, train);
+            float steep = train.w * strength;
+            float along = dot(d, lean);
+            float seen = saturate(train.z / (shortest * sqrt(1 + along * along)) - 1);
+            hidden -= seen * steep * steep * 0.5;
+            [branch] if (seen > 0)
+                s += train_slope(p, d, train, steep, seen, frac(j * 0.5698403 + 0.37));
         }
     }
     return s;
 }
 
-// The surface's slope at world (x, z): the waves' and the ripples' on them.
-float2 surface_slope(float2 p, float pixel_m, float footprint_m, WaveField field, out float hidden)
+// The surface's slope at world (x, z): the waves' and the ripples' on them, with the capillary ripples where fine.
+float2 surface_slope(float2 p, float pixel_m, float footprint_m, float2 lean, WaveField field, bool fine, out float hidden)
 {
-    return wave_slope(p, pixel_m, 0, field) + ripple_slope(p, footprint_m, field, hidden);
+    return wave_slope(p, pixel_m, 0, field) + ripple_slope(p, footprint_m, lean, field, fine, hidden);
 }
 
 #endif

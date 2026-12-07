@@ -52,7 +52,9 @@ MAX_GROUP_SHARED = 64 * 24 * 4 + 32 * 4
 # The water's triangles in the gather's scene (rays from above meet the surface: the sun off its ripples, Fresnel's coin
 # between reflection and the way in) took the gather kernel to 61 temporaries and 2,568 instructions. At the shrine pond a
 # second 4K shot settled in 80 s against 82 to 87 s; a first one after loading the kernel took some 15 s more, its compile.
-KERNELS = (("trace_cs", 50, 1830), ("gather_cs", 61, 2570), ("reflect_cs", 51, 2200))
+# The water's mirrored rays turned by the ripples too small to draw, a draw from their GGX lobe shared with the G-buffer's
+# reflections, and the count of samples that met something beside the samples, took the reflection kernel to 2,266.
+KERNELS = (("trace_cs", 50, 1830), ("gather_cs", 61, 2570), ("reflect_cs", 51, 2270))
 
 
 def measure(asm):

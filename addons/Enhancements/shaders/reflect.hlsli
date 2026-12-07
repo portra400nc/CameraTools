@@ -9,6 +9,7 @@
 #include "reflect_common.hlsli"
 
 static const uint kReflectSalt = 0x9B05688Cu;
+static const uint kWaterReflectSalt = 0x1F83D9ABu;
 
 // Materials whose G-buffer holds something else than F0 and smoothness (shaders/wetness_ps.hlsl): they keep the game's.
 bool reflects_of(uint material)
@@ -17,8 +18,11 @@ bool reflects_of(uint material)
 }
 
 // Sample index of a pixel's lobe, mirrored above the surface where it leans past it. Over the physical water, the water's
-// own reflection instead: the ray water_ps.hlsl mirrored off its waves and ripples, from the surface, world 2 and its
-// light's w 1 where it met something, 2 where it met the sky. The surface's Fresnel and the sky it shows are water_ps's.
+// own reflection instead, from the surface, world 2 and its light's w 1 where it met something, 2 where it met the sky:
+// the ray water_ps.hlsl mirrored off its waves and ripples, turned by a ripple too small to draw, a facet of the GGX lobe
+// of the slope variance water_ps packed with it, as its glints take. A single ray drew the reflections as sharp-edged
+// patches, liquid chrome, where real water smears them. A ray the facet tips under the next wave rises at least half as
+// steeply as the view, as water_ps's does. The surface's Fresnel and the sky it shows are water_ps's.
 GatherData reflect_pixel_of(int2 pixel, uint index, uint lane)
 {
     GatherData r;
@@ -34,15 +38,25 @@ GatherData reflect_pixel_of(int2 pixel, uint index, uint lane)
     float depth = load_depth(pixel);
     float3 eye = XYZ(eye_position);
     uint seed = pixel_seed_of(pixel, trace_tiles.w);
-    // One call of gather_ray_of for both: vkd3d inlines each, and a second took the kernel from 2,031 instructions to 3,539.
-    float3 o, d;
+    // One call of gather_ray_of for both, and one draw from the GGX lobe: vkd3d inlines each, and a second call took the
+    // kernel from 2,031 instructions to 3,539.
+    float3 o, d, view, n, ng;
+    float a2;
+    uint salt;
     float water = reflect_params.z > 0.5f ? water_depth_of(pixel, depth) : 0.0f;
     if (water > 0.0f)
     {
         r.world = 2u;
         float3 w = scene_position(pixel, water);
-        o = w + float3(0.0f, 0.02f + 1.0e-4f * length(w - eye), 0.0f);
-        d = mirror_direction_of(load_water_mirror(pixel));
+        float dist = length(w - eye);
+        o = w + float3(0.0f, 0.02f + 1.0e-4f * dist, 0.0f);
+        uint bits = load_water_mirror(pixel);
+        d = mirror_direction_of(bits);
+        view = (eye - w) / dist;
+        n = normalize(view + d);
+        ng = float3(0.0f, 1.0f, 0.0f);
+        a2 = 2.0f * mirror_variance_of(bits);
+        salt = kWaterReflectSalt;
     }
     else
     {
@@ -51,26 +65,39 @@ GatherData reflect_pixel_of(int2 pixel, uint index, uint lane)
         r.world = 1u;
         float3 p = scene_position(pixel, depth);
         float dist = length(p - eye);
-        float3 view = (eye - p) / dist;
+        view = (eye - p) / dist;
         float3 stored = load_normal(pixel);
         float stored_length = length(stored);
-        float3 ng = geometric_normal(pixel, p, eye, stored_length > 1.0e-6f ? stored / stored_length : view);
-        float3 n = stored_length > 1.0e-6f ? stored / stored_length : ng;
+        ng = geometric_normal(pixel, p, eye, stored_length > 1.0e-6f ? stored / stored_length : view);
+        n = stored_length > 1.0e-6f ? stored / stored_length : ng;
         float rough = reflect_roughness_of(load_smoothness(pixel), reflect_params.x);
         float a = max(rough * rough, 1.0e-3f);
-        float2 u = sequence_point_of(seed, kReflectSalt, index);
-        float c = sqrt((1.0f - u.x) / (1.0f + (a * a - 1.0f) * u.x));
+        a2 = a * a;
+        salt = kReflectSalt;
+        o = p + ng * (0.02f + 1.0e-4f * dist);
+        d = n * (2.0f * dot(view, n)) - view;
+    }
+    if (a2 > 0.0f)
+    {
+        float2 u = sequence_point_of(seed, salt, index);
+        float c = sqrt((1.0f - u.x) / (1.0f + (a2 - 1.0f) * u.x));
         float sine = sqrt(max(0.0f, 1.0f - c * c));
         float phi = 6.28318531f * u.y;
         Basis b = basis_of(n);
         float3 m = b.t * (sine * cos(phi)) + b.b * (sine * sin(phi)) + n * c;
-        d = m * (2.0f * dot(view, m)) - view;
+        float vm = dot(view, m);
+        if (vm > 0.0f || r.world == 1u)
+            d = m * (2.0f * vm) - view;
+    }
+    if (r.world == 2u)
+        d.y = max(d.y, 0.5f * max(view.y, 0.0f));
+    else
+    {
         float below = dot(d, ng);
         if (below < 0.0f)
             d = d - ng * (2.0f * below);
-        d = normalize(d);
-        o = p + ng * (0.02f + 1.0e-4f * dist);
     }
+    d = normalize(d);
     return gather_ray_of(r, o, d, eye, seed, index, float2(reflect_params.y, gather_sun.w), 1u, 1.0f, trace_counts.z, lane, true, false, 0.0f);
 }
 
@@ -79,10 +106,10 @@ float4 reflect_add_of(float4 sum, GatherData r)
 {
     if (r.world != 2u)
         return sum + float4(r.light.x, r.light.y, r.light.z, 1.0f);
-    float count = reflect_count_of(sum.w) + 1.0f + kWaterSamples;
+    float count = reflect_count_of(sum.w) + 1.0f, hits = reflect_hits_of(sum.w);
     if (r.light.w > 1.5f)
-        return float4(sum.x, sum.y, sum.z, -count);
-    return float4(sum.x + r.light.x, sum.y + r.light.y, sum.z + r.light.z, count);
+        return float4(sum.x, sum.y, sum.z, -(1.0f + count + kWaterHitStride * hits));
+    return float4(sum.x + r.light.x, sum.y + r.light.y, sum.z + r.light.z, -(1.0f + count + kWaterHitStride * (hits + 1.0f)));
 }
 
 #endif
