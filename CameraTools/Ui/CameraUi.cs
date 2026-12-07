@@ -97,6 +97,9 @@ namespace CameraTools
             : View.Hud;
 
         // Drawn with IMGUI until the UI has been built.
+        // The last toast's text, shown or not, for callers that report why an action did nothing.
+        internal static string LastToast => toast;
+
         public static string FallbackToast => live == null && Time.unscaledTime < toastUntil ? toast + (toastDetail != null ? $" · {toastDetail}" : "") : null;
 
         // whileHidden: shown even while the UI is hidden, as the screenshot countdown is. detail: a smaller line under the
