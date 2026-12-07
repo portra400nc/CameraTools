@@ -251,7 +251,7 @@ namespace CameraTools
                 entered.Clear();
                 return;
             }
-            var pressed = Gamepad.Current.Buttons & ~Gamepad.Previous.Buttons;
+            var pressed = Gamepad.Current.Down;
             foreach (var (key, pad) in Directions)
             {
                 if (!Input.GetKeyDown(key) && (pressed & pad) == 0)

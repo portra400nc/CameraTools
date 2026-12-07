@@ -1109,21 +1109,22 @@ namespace CameraTools
             if (PadRB.Pressed(now, before))
                 ShowTab((tab + 1) % tabs, live);
 
-            int move = up.Fire(DpadUp.Held(now) || StickUp.Held(now)) ? -1
-                : down.Fire(DpadDown.Held(now) || StickDown.Held(now)) ? 1 : 0;
+            int move = down.Fire(Taps(DpadDown, now), DpadDown.Held(now) || StickDown.Held(now))
+                - up.Fire(Taps(DpadUp, now), DpadUp.Held(now) || StickUp.Held(now));
             if (move != 0)
             {
-                selected = NextRow(move);
+                for (int step = 0; step < Math.Abs(move); step++)
+                    selected = NextRow(Math.Sign(move));
                 Reveal();
             }
-            int page = pageUp.Fire(Controls.PanelHeld(CamAction.PageUp)) ? -1 : pageDown.Fire(Controls.PanelHeld(CamAction.PageDown)) ? 1 : 0;
+            int page = pageUp.Fire(0, Controls.PanelHeld(CamAction.PageUp)) > 0 ? -1 : pageDown.Fire(0, Controls.PanelHeld(CamAction.PageDown)) > 0 ? 1 : 0;
             if (page != 0)
                 Page(page);
 
-            bool stepRight = right.Fire(DpadRight.Held(now));
-            bool stepLeft = left.Fire(DpadLeft.Held(now));
+            int steps = right.Fire(Taps(DpadRight, now), DpadRight.Held(now)) - left.Fire(Taps(DpadLeft, now), DpadLeft.Held(now));
             // Choices and slots change once per press: each game setting change is saved, and each slot change is written
             // to MelonPreferences.cfg.
+            int presses = Taps(DpadRight, now) - Taps(DpadLeft, now);
             bool pressRight = DpadRight.Pressed(now, before);
             bool pressLeft = DpadLeft.Pressed(now, before);
             bool pressA = PadA.Pressed(now, before);
@@ -1140,14 +1141,14 @@ namespace CameraTools
                 case ToggleRow toggle when pressA || pressLeft || pressRight:
                     toggle.Set(!toggle.Get());
                     break;
-                case SliderRow slider when stepLeft != stepRight:
-                    Step(slider, stepRight ? 1 : -1);
+                case SliderRow slider when steps != 0:
+                    Step(slider, steps);
                     break;
-                case ChoiceRow choice when pressLeft != pressRight:
-                    Choose(choice, pressRight ? 1 : -1);
+                case ChoiceRow choice when presses != 0:
+                    Choose(choice, presses);
                     break;
-                case StepperRow stepper when pressLeft != pressRight:
-                    Browse(stepper, pressRight ? 1 : -1);
+                case StepperRow stepper when presses != 0:
+                    Browse(stepper, presses);
                     break;
                 case ActionRow when pressA:
                     Run((ActionView)view);
@@ -1343,10 +1344,14 @@ namespace CameraTools
 
         private static void Browse(StepperRow stepper, int direction)
         {
-            int next = stepper.Get() + direction;
-            if (next >= 0 && next < stepper.Count())
+            int now = stepper.Get();
+            int next = Math.Clamp(now + direction, 0, stepper.Count() - 1);
+            if (next != now)
                 stepper.Set(next);
         }
+
+        // Each press of a one-button binding since the last frame, while nothing such as Back silences it.
+        private static int Taps(PadBinding binding, PadState state) => binding.Held(state) ? Gamepad.Presses(binding.Chord) : 0;
 
         private static void Change(Row row, int direction)
         {
@@ -2278,28 +2283,34 @@ namespace CameraTools
             live.Toast.Update(show, deltaTime);
         }
 
-        // Fires on press, then repeats while held, on unscaled time so it works while the game is paused.
+        // Steps once per press, then repeats while held, on unscaled time so it works while the game is paused. A stick held
+        // past its threshold has no presses and steps once as it gets there.
         private sealed class Repeater
         {
             private float? next;
 
-            public bool Fire(bool held)
+            public int Fire(int presses, bool held)
             {
+                float now = Time.unscaledTime;
+                if (presses > 0)
+                {
+                    next = now + RepeatDelay;
+                    return presses;
+                }
                 if (!held)
                 {
                     next = null;
-                    return false;
+                    return 0;
                 }
-                float now = Time.unscaledTime;
                 if (next is null)
                 {
                     next = now + RepeatDelay;
-                    return true;
+                    return 1;
                 }
                 if (now < next)
-                    return false;
+                    return 0;
                 next = now + RepeatInterval;
-                return true;
+                return 1;
             }
         }
 
