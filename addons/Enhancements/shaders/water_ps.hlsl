@@ -33,6 +33,7 @@ Texture2D<float2> caustics_seen : register(t25);    // caustic_resolve_ps.hlsl's
 Texture2D<float4> bed_albedo : register(t26);       // the game's albedo as the first water draw found it, as stored
 Texture2D<float3> bed_irradiance : register(t27);   // the game's diffuse irradiance as the first water draw found it
 StructuredBuffer<float4> mirror_sums : register(t28); // the reflection kernel's reflect_sum, water_mirror_traced set
+Texture2D<uint2> scene_stencil : register(t29);     // the game's stencil as the first water draw found it, in .g
 SamplerState linear_wrap : register(s3);
 
 static const float kWaterF0 = 0.02;                 // Fresnel at normal incidence, water against air
@@ -88,13 +89,29 @@ float3 unlit_scene(int2 pixel)
     return min(albedo * bed_irradiance.Load(int3(pixel, 0)) * occlusion, scene.Load(int3(pixel, 0)));
 }
 
+// Something no more than kFloating meters above the water's level and no more than kSunk under it floats on it: a petal
+// lies a little under the drawn level. A band of 10 cm under it took the top of a slab under 5 to 10 cm of water for a
+// petal and filled it in streaks from the bed around.
+static const float kFloating = 0.1, kSunk = 0.03;
+
+// Whether the frame shows a character at pixel (the stencil's 0x04). A character's body under the water is no bed: the
+// bed's relight took its colors apart as the sand's and drew it as a flat pale copy, and the bent rays of the bed around
+// met it and drew it a second time beside itself.
+bool character_at(int2 pixel)
+{
+    uint2 size;
+    scene_stencil.GetDimensions(size.x, size.y);
+    return size.x > 0 && (scene_stencil.Load(int3(pixel, 0)).g & 0x04u) != 0;
+}
+
 // The scene the reflected ray meets in the frame, in view space from p along r, or a = 0 where it leaves the frame in
 // the open or meets the sky. Where it crosses behind a surface, the crossing is found by halving the step and taken
 // when the ray passed close to the surface there. Where it passed far behind it, the ray went under something the
 // frame shows only from in front or above, as a bridge's deck: if it never comes out in front again, it met that thing's
 // side the frame cannot see, taken as lit by all but the sun, unless guess is false: a traced shot traces it. It is not
-// the sky behind it, which drew the water under a deck white.
-float4 reflected_scene(float3 p, float3 r, bool guess)
+// the sky behind it, which drew the water under a deck white. What lies under the water at world height level is not
+// met: the mirrored ray rises from the surface, and the legs of a character swimming showed upside down above its head.
+float4 reflected_scene(float3 p, float3 r, bool guess, float level)
 {
     float t = 0.1, last = 0;
     int2 pixel, under = 0;
@@ -127,6 +144,12 @@ float4 reflected_scene(float3 p, float3 r, bool guess)
         // How sure the crossing is: fully where the ray met the surface within a tolerance, fading over a second one.
         float tolerance = max(0.3, 0.04 * hi), miss = behind_frame(p + r * hi, pixel, off);
         float sure = saturate(2 - miss / tolerance);
+        float met_at = game_depth.Load(int3(pixel, 0));
+        if (met_at > 0 && sky_world_from_view(view_position((float2(pixel) + 0.5) * render_size.zw, met_at)).y < level - kSunk)
+        {
+            was_behind = false;
+            continue;
+        }
         if (sure > 0)
         {
             float2 uv = stored_of(p + r * hi);
@@ -155,10 +178,6 @@ float mask_at(float3 at, float3 offset, float tolerance, float fallback)
     return shadow_mask.Load(int3(q_pixel, 0)).x;
 }
 
-// Something no more than kFloating meters above the water's level and no more than kSunk under it floats on it: a petal
-// lies a little under the drawn level. A band of 10 cm under it took the top of a slab under 5 to 10 cm of water for a
-// petal and filled it in streaks from the bed around.
-static const float kFloating = 0.1, kSunk = 0.03;
 // The part of the light's share of a bed the game's shade keeps, against that share in full light (see the bed's relight).
 static const float kGameShade = 0.1;
 
@@ -188,7 +207,7 @@ float3 frame_point(int2 pixel, out bool bed, float level)
 {
     float d = game_depth.Load(int3(pixel, 0));
     float3 f = sky_world_from_view(view_position((float2(pixel) + 0.5) * render_size.zw, d));
-    bed = d > 0 && f.y < level - kSunk;
+    bed = d > 0 && f.y < level - kSunk && !character_at(pixel);
     return f;
 }
 
@@ -221,13 +240,13 @@ int2 squeezed_pixel(float2 uv, float3 q)
     return clamp(int2((uv + off * saturate(0.5 * room)) * render_size.xy), int2(0, 0), int2(render_size.xy) - 1);
 }
 
-static const uint kMetNothing = 0, kMetSolid = 1, kMetFloater = 2, kMetHidden = 3;
+static const uint kMetNothing = 0, kMetSolid = 1, kMetFloater = 2, kMetHidden = 3, kMetBody = 4;
 
 // What the ray from the surface point at (view space) along dv (view space, per meter) has met t meters in, the frame's
 // pixel there in pixel: nothing while the frame's surface there lies beyond the ray's point; hidden where it lies more
 // than thick meters before it, as a leg standing in the water the ray passes behind, which the ray took for a hit and
-// drew smeared around the leg; else a solid, or something floating on the water at world height level that the ray
-// passes under.
+// drew smeared around the leg; a character's body, which it passes by; else a solid, or something floating on the water
+// at world height level that the ray passes under.
 uint bent_meets(float3 at, float3 dv, float t, float thick, float2 uv, float level, out int2 pixel)
 {
     float3 q = at + dv * t;
@@ -238,6 +257,9 @@ uint bent_meets(float3 at, float3 dv, float t, float thick, float2 uv, float lev
     float3 s = view_position((float2(pixel) + 0.5) * render_size.zw, d);
     if (length(s) > length(q))
         return kMetNothing;
+    // A character in the water is passed by: the bed it hides is the last one the ray saw.
+    if (character_at(pixel))
+        return kMetBody;
     if (length(s) < length(q) - thick)
         return kMetHidden;
     // Under the water the ray meets nothing above it: a character's body standing in the water at the depth of the
@@ -350,7 +372,8 @@ float4 main(float4 position : SV_Position) : SV_Target0
         traced = mirror_sums[uint(pixel.y) * uint(render_size.x) + uint(pixel.x)];
     bool has_traced = reflect_water_of(traced.w) && reflect_count_of(traced.w) > 0;
     float3 beyond = !has_traced ? open_sky * sky_seen : traced.w < 0 ? open_sky : traced.rgb / reflect_count_of(traced.w);
-    float4 met = reflected_scene(at, r, !has_traced);
+    float level = sky_world_from_view(at).y;
+    float4 met = reflected_scene(at, r, !has_traced, level);
     float3 mirrored = lerp(beyond, met.rgb, met.a);
 
     // The bed through the water: the opaque scene behind, dimmed by the water between.
@@ -408,11 +431,12 @@ float4 main(float4 position : SV_Position) : SV_Target0
     // something floating keeps going; where it meets the bed just past one, the bed it met lay under it, which the frame
     // does not hold: it is filled from the bed around (hidden_bed), as the bed's image beside the floater showed again in
     // its shape.
-    float level = sky_world_from_view(at).y;
     int2 bed_pixel = pixel;
+    // A character's body under the water is seen straight through it, as the game lit it: no bent ray, no relight.
+    bool character_body = bed_depth > 0 && character_at(pixel);
     bool filled = false;
     float3 filled_color = 0, filled_unlit = 0;
-    if (bed_depth > 0 && path < 30)
+    if (bed_depth > 0 && path < 30 && !character_body)
     {
         float3 bent = refract(v_down, n_world, 1 / kWaterIor);
         float3 dv = sky_view_from_world(bent);
@@ -496,7 +520,7 @@ float4 main(float4 position : SV_Position) : SV_Target0
     // surface, about 1.15 depths of water on average, and loses some 7% to Fresnel. A traced shot's shadows already
     // follow the light bent through the surface. Without the game's albedo and irradiance, the light's share is the
     // sun's and the sky's model.
-    if (shallow)
+    if (shallow && !character_body)
     {
         float2 bed_mask = mask_size.x > 0 ? shadow_mask.Load(int3(bed_pixel, 0)) : 1;
         float3 rest_factor = exp(-absorb * depth_m * 1.15) * 0.934;

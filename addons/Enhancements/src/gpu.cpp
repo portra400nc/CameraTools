@@ -3409,7 +3409,12 @@ namespace enhancements
         {
             water_albedo_.copy_from(context_.Get(), native(*albedo));
             water_irradiance_.copy_from(context_.Get(), native(*irradiance));
-        }
+        }        // The stencil marks characters, whose bodies under the water the water shows as they are, not as its bed.
+        const std::optional<Texture> &depth = map[Entry::depth];
+        water_depth_copied_ = depth && water_depth_.sync(device_.Get(), native(*depth), static_cast<DXGI_FORMAT>(depth->format), false)
+            && water_depth_.stencil_srv();
+        if (water_depth_copied_)
+            water_depth_.copy_from(context_.Get(), native(*depth));
     }
 
     bool Gpu::save_keep(ID3D11Resource *back_buffer, const std::array<float, 4> &rect)
@@ -3514,6 +3519,7 @@ namespace enhancements
         ours[26] = water_bed_copied_ ? water_albedo_.srv() : nullptr;
         ours[27] = water_bed_copied_ ? water_irradiance_.srv() : nullptr;
         ours[28] = mirror_frame_ == frame_ ? mirror_sums_.Get() : nullptr;
+        ours[29] = water_depth_copied_ ? water_depth_.stencil_srv() : nullptr;
         // The game draws some water in overlapping meshes, and the change added twice drew a straight, deeper blue strip
         // where two met (2026-11-24, Inazuma's harbor): the marks let each surface's water into a pixel once a frame. The
         // UAV takes the last slot, after any render target the game's water draw binds, and the mirrored rays the one

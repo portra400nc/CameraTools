@@ -655,7 +655,7 @@ namespace enhancements
 
     private:
         // The pixel shader resource slots a draw of the game's binds, which draw_in_place saves and puts back.
-        static constexpr UINT kGameSlots = 29;
+        static constexpr UINT kGameSlots = 30;
         // The stops the last tone map added, or null when it metered none.
         ID3D11ShaderResourceView *last_auto_exposure() const { return exposure_kept_ ? exposure_[exposure_at_ ^ 1].srv() : nullptr; }
         // Draws the game's draw with ps and srvs (kGameSlots of them) and our samplers and constants, at blend, or at the
@@ -756,6 +756,8 @@ namespace enhancements
         Mirror water_mask_;
         bool water_mask_copied_ = false;        // water_mask_ holds water_frame_'s shadow mask
         Mirror water_albedo_, water_irradiance_;
+        Mirror water_depth_;                    // water_frame_'s depth as the first water draw found it, for its stencil's characters
+        bool water_depth_copied_ = false;
         bool water_bed_copied_ = false;         // water_albedo_ and water_irradiance_ hold water_frame_'s albedo and diffuse irradiance
         Scratch water_marks_;
         Scratch water_mirror_;                  // R32_UINT: the ray each water pixel mirrors (reflect_common.hlsli), beside its mark
