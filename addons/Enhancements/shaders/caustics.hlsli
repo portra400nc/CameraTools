@@ -2,7 +2,8 @@
 // all the water the frame shows. The live view draws none: its grid could follow the ripples over a few meters only.
 //
 // The bed a pixel shows under the water takes its light from where that light entered flat water, its entry point. Square
-// tiles of the world, at eight levels of detail, each 1024 grid points a side, a level's step twice the last's, carry the
+// tiles of the world, at eight levels of detail, each 1024 grid points a side, a level's step twice the last's (1 cm at
+// level 0, core/caustics.h), carry the
 // light: caustic_runs_ps.hlsl refracts it at a tile's grid points and caustics_vs.hlsl lands each grid cell's two
 // triangles on a level bed at four depths, as bright as the patch shrank. caustic_need_vs.hlsl lists the tiles the frame's
 // pixels need, each at the level whose map texel is about the pixel's footprint and the next one up, and

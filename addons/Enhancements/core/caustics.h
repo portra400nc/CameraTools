@@ -12,8 +12,9 @@ namespace enhancements
     // As caustics.hlsli's: a tile's grid points a side, the points of its margin, the levels and the tiles a side of a
     // level's window.
     constexpr uint32_t kCausticPoints = 1024, kCausticMargin = 64, kCausticLevels = 8, kCausticWindow = 64;
-    // Level 0's meters between grid points: six to a three-centimeter ripple, the shortest.
-    constexpr float kCausticCell = 0.005f;
+    // Level 0's meters between grid points: twenty to a twenty-centimeter ripple, the shortest, and map texels half that,
+    // a little wider than the sun's disc spreads a focus under a meter of water.
+    constexpr float kCausticCell = 0.01f;
 
     struct CausticTile
     {

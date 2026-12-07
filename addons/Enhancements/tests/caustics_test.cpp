@@ -49,17 +49,17 @@ int main()
         check("a need map of another size lists no tiles", caustic_tiles(std::vector<uint8_t>(100, 1)).empty());
     }
     {
-        // Level 0: a step of 5 mm and 896 owned points, 4.48 m; the window's middle tile starts at the anchor.
+        // Level 0: a step of 1 cm and 896 owned points, 8.96 m; the window's middle tile starts at the anchor.
         const std::array<float, 4> middle = caustic_area({ 0, 32, 32 }, { 100, -50 });
         check("the window's middle tile at level 0 owns the square from the anchor, its grid 64 points before it",
-            near(middle[0], 100 - 64 * 0.005) && near(middle[1], -50 - 64 * 0.005) && near(middle[2], 0.005) && near(middle[3], 1024));
-        // Level 2: a step of 2 cm and 17.92 m owned; column 30 lies two tiles before the anchor, row 35 three after.
+            near(middle[0], 100 - 64 * 0.01) && near(middle[1], -50 - 64 * 0.01) && near(middle[2], 0.01) && near(middle[3], 1024));
+        // Level 2: a step of 4 cm and 35.84 m owned; column 30 lies two tiles before the anchor, row 35 three after.
         const std::array<float, 4> far = caustic_area({ 2, 30, 35 }, { 0, 0 });
         check("a level-2 tile lies whole owned squares from the anchor, with four times level 0's step",
-            near(far[0], -2 * 17.92 - 64 * 0.02, 1e-3) && near(far[1], 3 * 17.92 - 64 * 0.02, 1e-3) && near(far[2], 0.02));
+            near(far[0], -2 * 35.84 - 64 * 0.04, 1e-3) && near(far[1], 3 * 35.84 - 64 * 0.04, 1e-3) && near(far[2], 0.04));
         // Neighbors' owned squares meet: one's first owned point plus its side is the next's.
         const std::array<float, 4> next = caustic_area({ 1, 33, 32 }, { 0, 0 }), here = caustic_area({ 1, 32, 32 }, { 0, 0 });
-        check("neighboring tiles' owned squares meet edge to edge", near(next[0] - here[0], 896 * 0.01, 1e-3) && near(next[1], here[1]));
+        check("neighboring tiles' owned squares meet edge to edge", near(next[0] - here[0], 896 * 0.02, 1e-3) && near(next[1], here[1]));
     }
     {
         const CausticView drawn = view_at(10, 2, -3);

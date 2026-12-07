@@ -120,47 +120,53 @@ float2 wave_slope(float2 p, float pixel_m, float shortest, WaveField field)
 }
 
 // The ripple trains: the cosine and sine of each one's turn from the wind, its length in meters and its steepness at full
-// strength. Forty-eight lengths from three to sixty centimeters, one in each of as many equal steps of the logarithm,
-// at a jittered place in it, so no two share a period; their turns spread around the wind as a tent two radians to a
-// side wide, a few against it, each turn at a jittered place in a golden-ratio sequence over all of them, so no length
-// band runs one way alone; slope variance shared out in proportion to length, give or take a quarter. Sixteen trains in
-// six lengths drew a regular net of same-sized cells, like a honeycomb, on a traced shot's bed. The table comes from
-// a search over such draws for the one whose caustics on a bed half a meter to a meter down show no streaks.
+// strength. Forty-eight lengths from twenty centimeters to 2.5 meters, one in each of as many equal steps of the
+// logarithm, at a jittered place in it, so no two share a period; their turns spread around the wind as a tent two
+// radians to a side wide, a few against it, each turn at a jittered place in a golden-ratio sequence over all of them,
+// so no length band runs one way alone; slope variance shared out in proportion to length, give or take a quarter.
+// Sixteen trains in six lengths drew a regular net of same-sized cells, like a honeycomb, on a traced shot's bed, and
+// trains down to three centimeters a dense, harsh net of thin lines: the ripples under twenty centimeters curve the
+// surface most, and focused into lines a few centimeters apart. Longer trains draw the wide, soft cells of
+// sunlit shallows. The table comes from a search over such draws for one whose caustics on a bed half a meter to two
+// meters down show no streaks.
 static const uint kRippleTrains = 48;
 static const float4 kRipples[kRippleTrains] = {
-    float4(0.91377, -0.40623, 0.0309, 0.00690), float4(0.93299, 0.35991, 0.0330, 0.00648),
-    float4(0.96272, -0.27049, 0.0359, 0.00741), float4(0.32621, 0.94530, 0.0379, 0.00742),
-    float4(0.87168, 0.49007, 0.0400, 0.00663), float4(0.99793, -0.06425, 0.0422, 0.00660),
-    float4(-0.01314, -0.99991, 0.0452, 0.00830), float4(-0.95494, 0.29681, 0.0469, 0.00741),
-    float4(0.18768, 0.98223, 0.0507, 0.00883), float4(0.70456, 0.70964, 0.0535, 0.00743),
-    float4(0.84632, -0.53267, 0.0577, 0.00865), float4(0.46615, -0.88470, 0.0632, 0.00823),
-    float4(0.86628, 0.49956, 0.0636, 0.00995), float4(0.69708, -0.71699, 0.0680, 0.00943),
-    float4(0.41633, 0.90921, 0.0721, 0.01016), float4(0.84866, 0.52893, 0.0799, 0.01134),
-    float4(-0.86539, 0.50110, 0.0835, 0.01070), float4(0.68894, 0.72481, 0.0877, 0.00997),
-    float4(-0.97536, -0.22063, 0.0943, 0.01178), float4(0.49461, -0.86912, 0.0983, 0.01171),
-    float4(0.91780, 0.39705, 0.1085, 0.01188), float4(0.88669, -0.46237, 0.1149, 0.01342),
-    float4(0.59706, 0.80220, 0.1240, 0.01403), float4(0.98442, -0.17585, 0.1272, 0.01383),
-    float4(0.04679, -0.99890, 0.1393, 0.01376), float4(0.60786, 0.79404, 0.1481, 0.01389),
-    float4(0.86770, -0.49709, 0.1571, 0.01528), float4(0.58480, -0.81118, 0.1680, 0.01494),
-    float4(0.98602, 0.16660, 0.1802, 0.01609), float4(0.52807, -0.84920, 0.1841, 0.01639),
-    float4(0.20891, 0.97793, 0.2027, 0.01698), float4(0.95316, -0.30246, 0.2079, 0.01826),
-    float4(0.64749, -0.76208, 0.2250, 0.01612), float4(0.91151, 0.41127, 0.2410, 0.01815),
-    float4(0.83540, -0.54965, 0.2643, 0.02056), float4(0.61375, 0.78950, 0.2767, 0.01677),
-    float4(0.96629, 0.25745, 0.3002, 0.01754), float4(0.05334, 0.99858, 0.3121, 0.02158),
-    float4(0.99972, 0.02372, 0.3335, 0.01938), float4(0.90720, -0.42071, 0.3494, 0.02294),
-    float4(-0.53668, -0.84379, 0.3693, 0.02414), float4(-0.99953, -0.03050, 0.3895, 0.02244),
-    float4(0.21135, -0.97741, 0.4264, 0.02066), float4(0.34436, -0.93884, 0.4470, 0.02204),
-    float4(0.96638, 0.25712, 0.4683, 0.02538), float4(-0.08693, -0.99621, 0.5033, 0.02747),
-    float4(0.74609, 0.66584, 0.5495, 0.02528), float4(0.89152, -0.45298, 0.5932, 0.02614)
+    float4(0.91377, -0.40623, 0.2053, 0.01281), float4(0.93299, 0.35991, 0.2165, 0.01197),
+    float4(0.96272, -0.27049, 0.2330, 0.01359), float4(0.32621, 0.94530, 0.2435, 0.01355),
+    float4(0.87168, 0.49007, 0.2549, 0.01206), float4(0.99793, -0.06425, 0.2668, 0.01197),
+    float4(-0.01314, -0.99991, 0.2825, 0.01497), float4(-0.95494, 0.29681, 0.2914, 0.01332),
+    float4(0.18768, 0.98223, 0.3115, 0.01577), float4(0.70456, 0.70964, 0.3257, 0.01322),
+    float4(0.84632, -0.53267, 0.3474, 0.01529), float4(0.46615, -0.88470, 0.3748, 0.01445),
+    float4(0.86628, 0.49956, 0.3769, 0.01746), float4(0.69708, -0.71699, 0.3985, 0.01647),
+    float4(0.41633, 0.90921, 0.4188, 0.01765), float4(0.84866, 0.52893, 0.4566, 0.01955),
+    float4(-0.86539, 0.50110, 0.4742, 0.01838), float4(0.68894, 0.72481, 0.4940, 0.01706),
+    float4(-0.97536, -0.22063, 0.5252, 0.02004), float4(0.49461, -0.86912, 0.5441, 0.01986),
+    float4(0.91780, 0.39705, 0.5914, 0.01999), float4(0.88669, -0.46237, 0.6207, 0.02248),
+    float4(0.59706, 0.80220, 0.6615, 0.02337), float4(0.98442, -0.17585, 0.6761, 0.02299),
+    float4(0.04679, -0.99890, 0.7298, 0.02270), float4(0.60786, 0.79404, 0.7685, 0.02281),
+    float4(0.86770, -0.49709, 0.8079, 0.02499), float4(0.58480, -0.81118, 0.8546, 0.02429),
+    float4(0.98602, 0.16660, 0.9069, 0.02602), float4(0.52807, -0.84920, 0.9233, 0.02647),
+    float4(0.20891, 0.97793, 1.0015, 0.02721), float4(0.95316, -0.30246, 1.0229, 0.02920),
+    float4(0.64749, -0.76208, 1.0936, 0.02562), float4(0.91151, 0.41127, 1.1586, 0.02870),
+    float4(0.83540, -0.54965, 1.2522, 0.03228), float4(0.61375, 0.78950, 1.3019, 0.02622),
+    float4(0.96629, 0.25745, 1.3944, 0.02725), float4(0.05334, 0.99858, 1.4409, 0.03343),
+    float4(0.99972, 0.02372, 1.5236, 0.02987), float4(0.90720, -0.42071, 1.5849, 0.03522),
+    float4(-0.53668, -0.84379, 1.6605, 0.03690), float4(-0.99953, -0.03050, 1.7366, 0.03417),
+    float4(0.21135, -0.97741, 1.8745, 0.03123), float4(0.34436, -0.93884, 1.9504, 0.03320),
+    float4(0.96638, 0.25712, 2.0285, 0.03809), float4(-0.08693, -0.99621, 2.1556, 0.04099),
+    float4(0.74609, 0.66584, 2.3215, 0.03746), float4(0.89152, -0.45298, 2.4760, 0.03851)
 };
+// The slope variance of the ripples under twenty centimeters at full strength, which no train draws: they roughen the
+// glints only.
+static const float kCapillaryVariance = 0.0018;
 
-// The ripples a breeze raises on sheltered water, a millimeter or two high and three to sixty centimeters long, on the
-// waves: their slope at world (x, z), kRipples' trains, each at the speed gravity and surface tension give its length,
+// The ripples a breeze raises on sheltered water, a few millimeters high and twenty centimeters to 2.5 meters long, on
+// the waves: their slope at world (x, z), kRipples' trains, each at the speed gravity and surface tension give its length,
 // crossing into the net of bright lines they focus on a bed. They are as rough as the gusts and the Wave height make
 // them, and rougher or calmer in patches a few meters wide that drift down the wind, the cat's paws a breeze lays on a
 // pond. A train fades out where it spans fewer than six of footprint_m, the meters the surface's pixel or the caustics'
-// grid step covers, times water_grid_pixels; hidden collects the slope variance of what faded, for the glints'
-// roughness.
+// grid step covers, times water_grid_pixels; hidden collects the slope variance of what faded and of the capillary
+// ripples, for the glints' roughness.
 float2 ripple_slope(float2 p, float footprint_m, WaveField field, out float hidden)
 {
     float2 wind = float2(cos(water_wind), sin(water_wind));
@@ -168,7 +174,7 @@ float2 ripple_slope(float2 p, float footprint_m, WaveField field, out float hidd
     float strength = paws * field.gust * water_waves;
     float shortest = 6 * footprint_m * water_grid_pixels();
     float2 s = 0;
-    hidden = 0;
+    hidden = kCapillaryVariance * strength * strength;
     [unroll] for (uint i = 0; i < kRippleTrains; i++)
     {
         float4 train = kRipples[i];
