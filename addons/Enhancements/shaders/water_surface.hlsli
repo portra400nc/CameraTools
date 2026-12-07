@@ -156,16 +156,25 @@ static const float4 kRipples[kRippleTrains] = {
     float4(0.96638, 0.25712, 2.0285, 0.03809), float4(-0.08693, -0.99621, 2.1556, 0.04099),
     float4(0.74609, 0.66584, 2.3215, 0.03746), float4(0.89152, -0.45298, 2.4760, 0.03851)
 };
-// The slope variance of the ripples under twenty centimeters at full strength. kCapillaries draws most of it where the
-// surface shows them; the rest, and what fades, roughens the glints and the traced reflections.
-static const float kCapillaryVariance = 0.0018;
+// The slope variance of the ripples under twenty centimeters: kCapillaryCalm on any water the Wave height leaves rough,
+// and kCapillaryWind more for each unit of the ripples' strength, as Cox and Munk's mean square slope grows with the
+// wind. kCapillaries draws a little of it where the surface shows them; the rest, and what fades, roughens the glints
+// and the traced reflections. At 0.0018 times the strength squared, the water was glassier than the calmest sea Cox and
+// Munk measured, some 0.003 in all where a light breeze gives 0.018: each glint lobe was a degree wide, and the
+// sunlight off the water came in flat white patches the shape of the long waves' faces instead of glitter.
+static const float kCapillaryCalm = 0.002;
+static const float kCapillaryWind = 0.045;
+// The most it reaches, Cox and Munk's at some ten meters a second.
+static const float kCapillaryMost = 0.05;
 // The wavenumber of the ripples under kCapillaries' shortest, about a centimeter long, which nothing draws, per meter.
 static const float kCapillaryWavenumber = 6.2831853 / 0.01;
 
 // The capillary ripples a breeze raises with the longer ones, 1.5 to 17 centimeters long, as kRipples' trains: their turn
 // from the wind, length and steepness. Their turns spread wider, as far as 2.6 radians to a side, and three in ten run
 // against the wind, as surface tension, more than the wind, steers them; their slope variance is shared out evenly over
-// the lengths' logarithm, 0.0014 of kCapillaryVariance. Only the surface draws them: on the bed their caustics, a
+// the lengths' logarithm, 0.0014 at full strength. They stay that gentle where the capillary variance is far more:
+// drawn as steep as it, their few regular trains crossed the water in stripes, so the rest roughens the glints and
+// the traced reflections unseen, as the ripples too short to draw do. Only the surface draws them: on the bed their caustics, a
 // net of thin lines a few centimeters apart, were harsh where the sun's disc and the depth would blur them, and the
 // caustics' finest grid step is a centimeter.
 static const uint kCapillaryTrains = 24;
@@ -216,7 +225,8 @@ float2 ripple_slope(float2 p, float footprint_m, float2 lean, WaveField field, b
     float strength = paws * field.gust * water_waves;
     float shortest = 6 * footprint_m * water_grid_pixels();
     float2 s = 0;
-    hidden = kCapillaryVariance * strength * strength;
+    float capillary = min(kCapillaryCalm * water_waves + kCapillaryWind * strength, kCapillaryMost);
+    hidden = capillary;
     curved = hidden * kCapillaryWavenumber * kCapillaryWavenumber;
     [unroll] for (uint i = 0; i < kRippleTrains; i++)
     {
