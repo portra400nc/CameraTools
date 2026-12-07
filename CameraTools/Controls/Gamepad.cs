@@ -58,6 +58,13 @@ namespace CameraTools
         private static float nextScan;
         private static float rumbleUntil;
 
+        // A thread reads the pads every 4 ms and keeps every button held since the last frame: read once a frame, a tap
+        // shorter than a frame fell between two reads and was lost, while Unity still saw it as a joystick key.
+        private static readonly object gate = new();
+        private static Thread? reader;
+        private static PadState latest;
+        private static PadButtons heldSinceFrame;
+
         public static PadState Current { get; private set; }
         public static PadState Previous { get; private set; }
         public static bool Connected => Array.IndexOf(connected, true) >= 0;
@@ -73,6 +80,39 @@ namespace CameraTools
 
             if (Time.unscaledTime >= nextScan)
                 Scan();
+            if (reader == null)
+            {
+                reader = new Thread(ReadLoop) { IsBackground = true, Name = "CameraTools pad" };
+                reader.Start();
+            }
+            lock (gate)
+            {
+                Current = latest with { Buttons = latest.Buttons | heldSinceFrame };
+                heldSinceFrame = PadButtons.None;
+            }
+            if (!Connected)
+                rumbleUntil = 0;
+
+            if (rumbleUntil > 0 && Time.unscaledTime >= rumbleUntil)
+                StopRumble();
+        }
+
+        private static void ReadLoop()
+        {
+            while (true)
+            {
+                var state = ReadSlots();
+                lock (gate)
+                {
+                    latest = state;
+                    heldSinceFrame |= state.Buttons;
+                }
+                Thread.Sleep(4);
+            }
+        }
+
+        private static PadState ReadSlots()
+        {
             PadState? merged = null;
             for (uint index = 0; index < connected.Length; index++)
             {
@@ -86,12 +126,7 @@ namespace CameraTools
                 var state = Read(raw);
                 merged = merged is { } other ? Merge(other, state) : state;
             }
-            Current = merged ?? default;
-            if (merged == null)
-                rumbleUntil = 0;
-
-            if (rumbleUntil > 0 && Time.unscaledTime >= rumbleUntil)
-                StopRumble();
+            return merged ?? default;
         }
 
         public static void Rumble()
