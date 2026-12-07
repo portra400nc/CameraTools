@@ -1023,7 +1023,8 @@ typedef struct EnhancementsStatus
     uint32_t trace_mrays_x100;  // the last measured rays a second, in millions times 100
     uint32_t trace_generation;  // the scene's, one more for each scene uploaded since the add-on loaded
     uint32_t trace_target;      // the samples every traced pixel gets: with the gather, the larger of its samples and the sun's
-    uint32_t trace_converged;   // 1 when every traced pixel has trace_target samples and the last frame was written from them
+    uint32_t trace_converged;   // 1 when every traced pixel has trace_target samples and the last frame was written from them, with a
+                                // traced shot's caustics all in
     uint32_t trace_error_x10000;    // the gathered light's mean relative standard error at the last full pass, times 10000
     uint32_t trace_light;       // ENHANCEMENTS_TRACE_LIGHT_* of the traced scene
     uint32_t trace_restarts;    // times the trace's samples have started since the add-on's device was made, each scene's first

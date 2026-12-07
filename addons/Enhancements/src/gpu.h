@@ -6,6 +6,7 @@
 #pragma once
 
 #include "../core/accumulate.h"
+#include "../core/caustics.h"
 #include "../core/character_light.h"
 #include "../core/compare.h"
 #include "../core/dng.h"
@@ -21,6 +22,7 @@
 #include <d3d11_1.h>
 #include <wrl/client.h>
 
+#include <array>
 #include <memory>
 #include <string>
 #include <vector>
@@ -759,20 +761,34 @@ namespace enhancements
         Scratch water_mirror_;                  // R32_UINT: the ray each water pixel mirrors (reflect_common.hlsli), beside its mark
         ComPtr<ID3D11ShaderResourceView> mirror_sums_;  // the trace's reflect_sum while it traces the water's mirrored rays
         uint64_t mirror_frame_ = UINT64_MAX;    // the frame whose trace set mirror_sums_
-        // The caustics' map (caustics.hlsli): caustic_runs_ps.hlsl's runs, a texel a grid point, and caustics_vs.hlsl's
-        // light at four depths (R16G16B16A16_FLOAT), drawn in caustics_frame_'s sky pass for the next frame's water, over
-        // caustic_area_ (the finest cascade's first grid point's world x and z, the meters between points, the points a
-        // side), with the coarser cascades' squares beside it, from caustic_far_.
-        Scratch caustic_runs_, caustic_map_;
+        // A traced shot's caustics (caustics.hlsli), drawn in run_sky after the frame's last water draw, over some frames:
+        // the need map of the tiles the frame's pixels need, read back, then a few tiles a frame, each caustic_runs_ps.hlsl's
+        // runs (a texel a grid point), caustics_vs.hlsl's light at four depths (R16G16B16A16_FLOAT, two texels a grid
+        // step, with mips) and caustic_resolve_ps.hlsl's sum into caustic_seen_ (R16G16_FLOAT, the frame's size), which
+        // the water reads once every tile is in. None live.
+        enum class CausticStep : uint8_t { idle, need, reading, tiles, done };
+        Scratch caustic_runs_, caustic_map_, caustic_need_, caustic_seen_;
+        Readback caustic_need_back_;
         std::shared_ptr<struct Constants> caustic_constants_;  // the water's constants of water_frame_, for run_sky's caustics
         bool caustics_fine_ = false;
-        float caustic_area_[4] = {};
-        float caustic_far_[4] = {};     // the coarser cascades' first grid points, as water_caustic_far
-        uint64_t caustics_frame_ = ~0ull;
+        bool caustic_lens_ = false;             // water_frame_'s camera is a lens sample's
+        CausticStep caustic_step_ = CausticStep::idle;
+        CausticView caustic_view_;              // what the caustics under way or drawn are for
+        std::array<float, 2> caustic_anchor_ {};
+        float caustic_time_ = 0;                // the water's time they are drawn at
+        std::vector<CausticTile> caustic_tiles_;    // the tiles still to draw, the last first
+        size_t caustic_tile_count_ = 0;
         ComPtr<ID3D11PixelShader> caustic_runs_ps_;
         ComPtr<ID3D11VertexShader> caustics_vs_;
         ComPtr<ID3D11PixelShader> caustics_ps_;
-        void draw_caustics(const struct Constants &water, uint64_t frame, bool fine);
+        ComPtr<ID3D11VertexShader> caustic_need_vs_;
+        ComPtr<ID3D11PixelShader> caustic_need_ps_, caustic_resolve_ps_;
+        void draw_caustics(const struct Constants &water, bool fine);
+        void draw_caustic_tile(const struct Constants &water, const CausticTile &tile);
+    public:
+        // false while a traced shot's caustics are still being drawn: its picture is not final until they are in.
+        bool caustics_settled() const { return caustic_step_ == CausticStep::idle || caustic_step_ == CausticStep::done; }
+    private:
         uint64_t leaves_missed_ = 0;                // leaf passes that found no leaves of their frame
     public:
         uint64_t leaves_missed() const { return leaves_missed_; }

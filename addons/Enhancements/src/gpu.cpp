@@ -188,15 +188,15 @@ namespace enhancements
         float water_bed_traced;     // 1: the trace's gather carried the bed's light other than the sun's through the water
         float water_mirror_traced;  // 1: the reflection kernel traced the water's mirrored rays into reflect_sum (reflect.hlsli)
         float water_pad[2];
-        float water_caustic_far[4];
+        float water_caustic_tile[4];
     };
-    // The caustics' map's four depths, in meters below the water (caustics.hlsli): a pond's shallows to its deep middle.
+    // The caustics' tiles' four depths, in meters below the water (caustics.hlsli): a pond's shallows to its deep middle.
     // A bed between two takes their light by its depth; past the last, the last's.
     constexpr float kCausticDepths[4] = { 0.15f, 0.4f, 0.9f, 2.0f };
-    // The caustics' cascades side by side in the map, each with 4 times the last's grid step (caustics.hlsli).
-    constexpr UINT kCausticCascades = 3;
+    // The caustics' tiles a frame draws: some 30 ms each on the Deck.
+    constexpr size_t kCausticTilesAFrame = 6;
 
-    static_assert(sizeof(Constants) == 1152 && offsetof(Constants, water_caustic_far) == 1136 && offsetof(Constants, water_bed_traced) == 1120 && offsetof(Constants, water_mirror_traced) == 1124 && offsetof(Constants, water_caustic_area) == 1088 && offsetof(Constants, cloud_shadow_map) == 1072 && offsetof(Constants, accum_lift) == 1020 && offsetof(Constants, accum_lift_depth) == 1040 && offsetof(Constants, accum_chromatic) == 1008 && offsetof(Constants, cloud_mid_coverage) == 960 && offsetof(Constants, water_clarity) == 864 && offsetof(Constants, sky_aerial) == 848 && offsetof(Constants, sky_vegetation) == 852 && offsetof(Constants, sky_toward_sun) == 736 && offsetof(Constants, sky_cloud_illuminance) == 844 && offsetof(Constants, cloud_prev_world_to_view) == 576 && offsetof(Constants, cloud_phase) == 704
+    static_assert(sizeof(Constants) == 1152 && offsetof(Constants, water_caustic_tile) == 1136 && offsetof(Constants, water_bed_traced) == 1120 && offsetof(Constants, water_mirror_traced) == 1124 && offsetof(Constants, water_caustic_area) == 1088 && offsetof(Constants, cloud_shadow_map) == 1072 && offsetof(Constants, accum_lift) == 1020 && offsetof(Constants, accum_lift_depth) == 1040 && offsetof(Constants, accum_chromatic) == 1008 && offsetof(Constants, cloud_mid_coverage) == 960 && offsetof(Constants, water_clarity) == 864 && offsetof(Constants, sky_aerial) == 848 && offsetof(Constants, sky_vegetation) == 852 && offsetof(Constants, sky_toward_sun) == 736 && offsetof(Constants, sky_cloud_illuminance) == 844 && offsetof(Constants, cloud_prev_world_to_view) == 576 && offsetof(Constants, cloud_phase) == 704
         && sizeof(Constants) % 16 == 0 && offsetof(Constants, cloud_coverage) == 496 && offsetof(Constants, cloud_map_center) == 528
         && offsetof(Constants, cloud_toward_sun) == 560 && offsetof(Constants, tone_shadows) == 480 && offsetof(Constants, accum_gain) == 488 && offsetof(Constants, flare_sun_uv) == 456 && offsetof(Constants, wetness) == 408 && offsetof(Constants, shafts_anisotropy) == 432 && offsetof(Constants, label) == 272 && offsetof(Constants, sun_color) == 304
         && offsetof(Constants, sky_color) == 320 && offsetof(Constants, bloom_strength) == 352 && offsetof(Constants, sun_cascades) == 368
@@ -957,6 +957,9 @@ namespace enhancements
             && SUCCEEDED(device->CreatePixelShader(kCausticRunsPs, sizeof kCausticRunsPs, nullptr, &made.caustic_runs_ps_))
             && SUCCEEDED(device->CreateVertexShader(kCausticsVs, sizeof kCausticsVs, nullptr, &made.caustics_vs_))
             && SUCCEEDED(device->CreatePixelShader(kCausticsPs, sizeof kCausticsPs, nullptr, &made.caustics_ps_))
+            && SUCCEEDED(device->CreateVertexShader(kCausticNeedVs, sizeof kCausticNeedVs, nullptr, &made.caustic_need_vs_))
+            && SUCCEEDED(device->CreatePixelShader(kCausticNeedPs, sizeof kCausticNeedPs, nullptr, &made.caustic_need_ps_))
+            && SUCCEEDED(device->CreatePixelShader(kCausticResolvePs, sizeof kCausticResolvePs, nullptr, &made.caustic_resolve_ps_))
             && SUCCEEDED(device->CreatePixelShader(kSkyDomePs, sizeof kSkyDomePs, nullptr, &made.sky_dome_ps_))
             && SUCCEEDED(device->CreatePixelShader(kRainPs, sizeof kRainPs, nullptr, &made.rain_ps_))
             && SUCCEEDED(device->CreateVertexShader(kRainDropsVs, sizeof kRainDropsVs, nullptr, &made.rain_drops_vs_))
@@ -2715,9 +2718,9 @@ namespace enhancements
         ID3D11DeviceContext1 *c = context_.Get();
         scene_in_.copy_from(c, native(scene));
         depth_.copy_from(c, native(depth));
-        // The caustics' map, under the waves this frame's water drew, for the next frame's water.
+        // A traced shot's caustics, under the waves this frame's water drew, for later frames' water.
         if (marked && caustic_constants_)
-            draw_caustics(*caustic_constants_, frame_, caustics_fine_);
+            draw_caustics(*caustic_constants_, caustics_fine_);
         upload(constants);
         if (shaded)
         {
@@ -3471,19 +3474,17 @@ namespace enhancements
         k.water_time = seconds;
         k.water_wind = wind_radians;
         k.water_stamp = static_cast<uint32_t>(frame % 255) + 1;
-        std::memcpy(k.water_caustic_area, caustic_area_, sizeof k.water_caustic_area);
-        std::memcpy(k.water_caustic_far, caustic_far_, sizeof k.water_caustic_far);
-        std::memcpy(k.water_caustic_depths, kCausticDepths, sizeof k.water_caustic_depths);
         k.water_bed_traced = gathered_frame_ == frame_ ? 1.0f : 0.0f;
         k.water_mirror_traced = mirror_frame_ == frame_ ? 1.0f : 0.0f;
         if (!water_marks_.sync(device_.Get(), map.render, DXGI_FORMAT_R32_UINT, false, true)
             || !water_mirror_.sync(device_.Get(), map.render, DXGI_FORMAT_R32_UINT, false, true))
             return false;
-        // run_sky lands the caustics after the frame's last water draw with these constants, for the next frame's water.
+        // run_sky draws a traced shot's caustics after the frame's last water draw with these constants, for later frames' water.
         if (!caustic_constants_)
             caustic_constants_ = std::make_shared<Constants>();
         *caustic_constants_ = k;
         caustics_fine_ = fine;
+        caustic_lens_ = camera.lens.x != 0 || camera.lens.y != 0;
         ID3D11ShaderResourceView *game_depth = nullptr;
         context_->PSGetShaderResources(0, 1, &game_depth);
         // The stamp comes round again every 255 frames, so a pixel water left long ago would match it once more: the sky
@@ -3509,7 +3510,7 @@ namespace enhancements
         ours[22] = cloud_sky_frame_ + 8 >= frame && cloud_sky_frame_ != 0 ? cloud_sky_.srv() : nullptr;
         ours[23] = water_mask_copied_ ? water_mask_.srv() : nullptr;
         ours[24] = traced_sky_frame_ == frame_ ? traced_sky_.srv() : nullptr;
-        ours[25] = caustics_frame_ + 1 == frame ? caustic_map_.srv() : nullptr;
+        ours[25] = caustic_step_ == CausticStep::done ? caustic_seen_.srv() : nullptr;
         ours[26] = water_bed_copied_ ? water_albedo_.srv() : nullptr;
         ours[27] = water_bed_copied_ ? water_irradiance_.srv() : nullptr;
         ours[28] = mirror_frame_ == frame_ ? mirror_sums_.Get() : nullptr;
@@ -3534,86 +3535,176 @@ namespace enhancements
         return true;
     }
 
-    void Gpu::draw_caustics(const Constants &water, uint64_t frame, bool fine)
+    void Gpu::draw_caustics(const Constants &water, bool fine)
     {
-        if (!(water.sky_toward_sun[1] > 0.05f || water.sky_toward_moon[1] > 0.05f))
-            return;
-        // The map's grid: live, a point every 4 cm over 10.2 m; a traced shot's, every 1.25 cm over 12.8 m. Its square
-        // lies a third of its side ahead of the camera, where the view sees most water near enough for caustics, and
-        // moves in whole grid steps, so the waves' light stays put on the bed as the camera moves. Four map texels a
-        // cell side, so a cell's landed triangles cover texels rather than fall between them. Two coarser cascades
-        // beside it, each with 4 times the step and side, carry the caustics out to 164 m (205 m in a shot): their grids
-        // follow only the longer waves, as a far pixel shows the ripples' lines only as their mean.
-        const UINT points = fine ? 1024 : 256, texels = points * (fine ? 2 : 4);
-        const float fine_cell = fine ? 0.0125f : 0.04f;
-        const Vec3d at = camera_position(water.world_to_view);
-        const float eye[3] = { float(at[0]), float(at[1]), float(at[2]) };
-        const Vec3 forward = camera_forward(water.world_to_view);
-        const float ahead[2] = { forward[0], forward[2] };
-        const float ahead_length = std::sqrt(ahead[0] * ahead[0] + ahead[1] * ahead[1]);
-        ID3D11Device *d = device_.Get();
-        if (!caustic_runs_.sync(d, Size { points, points }, DXGI_FORMAT_R32G32B32A32_FLOAT)
-            || !caustic_map_.sync(d, Size { texels * kCausticCascades, texels }, DXGI_FORMAT_R16G16B16A16_FLOAT))
-            return;
-        float areas[kCausticCascades][4] = {};
-        const char *moved = nullptr;
+        const float *light = water.sky_toward_sun[1] > 0 ? water.sky_toward_sun : water.sky_toward_moon;
+        if (!fine || !(light[1] > 0.05f))
         {
-            StateGuard guard(context_.Get(), moved);
-            ID3D11DeviceContext1 *c = context_.Get();
-            // b7, the dome's camera turn, is past StateGuard's slots: the game's own buffer there is put back after.
-            ID3D11Buffer *game_vs_b7 = nullptr;
-            c->VSGetConstantBuffers(7, 1, &game_vs_b7);
-            const float zero[4] = {};
-            c->ClearRenderTargetView(caustic_map_.rtv(), zero);
-            for (UINT cascade = 0; cascade < kCausticCascades; cascade++)
+            caustic_step_ = CausticStep::idle;
+            return;
+        }
+        CausticView view;
+        const Vec3d eye = camera_position(water.world_to_view);
+        const Vec3 forward = camera_forward(water.world_to_view);
+        for (int i = 0; i < 3; i++)
+        {
+            view.eye[i] = eye[i];
+            view.forward[i] = forward[i];
+            view.toward_light[i] = light[i];
+        }
+        view.waves = water.water_waves;
+        view.size = water.water_size;
+        view.wind = water.water_wind;
+        view.width = static_cast<uint32_t>(water.render_size[0]);
+        view.height = static_cast<uint32_t>(water.render_size[1]);
+        view.lens_sampled = caustic_lens_;
+        if (caustic_step_ == CausticStep::idle || !caustics_hold(caustic_view_, view))
+        {
+            caustic_view_ = view;
+            caustic_anchor_ = { static_cast<float>(eye[0]), static_cast<float>(eye[2]) };
+            caustic_time_ = water.water_time;
+            caustic_step_ = CausticStep::need;
+        }
+        ID3D11Device *d = device_.Get();
+        const Size render { view.width, view.height };
+        Constants k = water;
+        k.water_time = caustic_time_;
+        k.water_caustic_tile[0] = caustic_anchor_[0];
+        k.water_caustic_tile[1] = caustic_anchor_[1];
+        k.water_caustic_tile[2] = kCausticCell;
+        k.water_caustic_tile[3] = 0;
+        std::memcpy(k.water_caustic_depths, kCausticDepths, sizeof k.water_caustic_depths);
+        const char *moved = nullptr;
+        if (caustic_step_ == CausticStep::need)
+        {
+            // A point a pixel and an instance (caustic_need_vs.hlsl), into the need map, which is read back frames later.
+            if (!caustic_need_.sync(d, Size { kCausticWindow, kCausticWindow * kCausticLevels }, DXGI_FORMAT_R8_UNORM))
+                return;
             {
-                const float cell = fine_cell * static_cast<float>(1u << (2 * cascade)), side = cell * points;
-                const float reach = ahead_length > 1e-3f ? side / 3 / ahead_length : 0;
-                const float center[2] = { eye[0] + ahead[0] * reach, eye[2] + ahead[1] * reach };
-                Constants k = water;
-                k.water_caustic_area[0] = std::floor(center[0] / cell) * cell - side / 2;
-                k.water_caustic_area[1] = std::floor(center[1] / cell) * cell - side / 2;
-                k.water_caustic_area[2] = cell;
-                k.water_caustic_area[3] = static_cast<float>(points);
-                std::memcpy(areas[cascade], k.water_caustic_area, sizeof areas[cascade]);
-                std::memcpy(k.water_caustic_depths, kCausticDepths, sizeof k.water_caustic_depths);
+                StateGuard guard(context_.Get(), moved);
+                ID3D11DeviceContext1 *c = context_.Get();
+                ID3D11Buffer *game_vs_b7 = nullptr;
+                c->VSGetConstantBuffers(7, 1, &game_vs_b7);
                 upload(k);
-                draw_fullscreen(caustic_runs_ps_.Get(), nullptr, 0, caustic_runs_.rtv(), Size { points, points });
+                const float zero[4] = {};
+                c->ClearRenderTargetView(caustic_need_.rtv(), zero);
                 ID3D11Buffer *const buffers[] = { constants_.Get() };
                 ID3D11Buffer *const sky[] = { sky_camera() };
-                // Each grid cell's two triangles, landed at each of the four depths (caustics_vs.hlsl), into the
-                // cascade's own square of the map: the viewport clips what lands past it.
-                const D3D11_VIEWPORT viewport = { static_cast<float>(texels * cascade), 0, static_cast<float>(texels), static_cast<float>(texels), 0, 1 };
-                ID3D11ShaderResourceView *const ran[] = { caustic_runs_.srv() };
-                ID3D11RenderTargetView *const target[] = { caustic_map_.rtv() };
+                ID3D11ShaderResourceView *const seen[] = { depth_.srv(), water_marks_.srv() };
+                ID3D11RenderTargetView *const target[] = { caustic_need_.rtv() };
+                const D3D11_VIEWPORT viewport = { 0, 0, static_cast<float>(kCausticWindow), static_cast<float>(kCausticWindow * kCausticLevels), 0, 1 };
                 c->IASetInputLayout(nullptr);
-                c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-                c->VSSetShader(caustics_vs_.Get(), nullptr, 0);
+                c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
+                c->VSSetShader(caustic_need_vs_.Get(), nullptr, 0);
                 c->VSSetConstantBuffers(0, 1, buffers);
                 c->VSSetConstantBuffers(7, 1, sky);
-                // The map is bound as the target before the runs are read: the runs, still the target, were bound to the
-                // vertex shader as null, and every triangle landed nowhere.
                 c->OMSetRenderTargets(1, target, nullptr);
-                c->VSSetShaderResources(0, 1, ran);
-                c->PSSetShader(caustics_ps_.Get(), nullptr, 0);
+                c->VSSetShaderResources(0, 2, seen);
+                c->PSSetShader(caustic_need_ps_.Get(), nullptr, 0);
                 c->RSSetViewports(1, &viewport);
                 c->RSSetState(no_cull_.Get());
-                c->OMSetBlendState(additive_.Get(), nullptr, 0xFFFFFFFF);
+                c->OMSetBlendState(opaque_.Get(), nullptr, 0xFFFFFFFF);
                 c->OMSetDepthStencilState(no_depth_.Get(), 0);
-                c->DrawInstanced((points - 1) * (points - 1) * 6, 4, 0, 0);
-                ID3D11ShaderResourceView *const none[1] = {};
-                c->VSSetShaderResources(0, 1, none);
+                c->DrawInstanced(view.width * view.height, 8, 0, 0);
+                ID3D11ShaderResourceView *const none[2] = {};
+                c->VSSetShaderResources(0, 2, none);
+                c->VSSetConstantBuffers(7, 1, &game_vs_b7);
+                if (game_vs_b7)
+                    game_vs_b7->Release();
             }
-            c->VSSetConstantBuffers(7, 1, &game_vs_b7);
-            if (game_vs_b7)
-                game_vs_b7->Release();
-        }
-        if (moved)
+            if (moved || !caustic_need_back_.copy_from(d, context_.Get(), caustic_need_.texture()))
+                return;
+            caustic_step_ = CausticStep::reading;
             return;
-        caustics_frame_ = frame;
-        std::memcpy(caustic_area_, areas[0], sizeof caustic_area_);
-        const float coarse[4] = { areas[1][0], areas[1][1], areas[2][0], areas[2][1] };
-        std::memcpy(caustic_far_, coarse, sizeof caustic_far_);
+        }
+        if (caustic_step_ == CausticStep::reading)
+        {
+            std::vector<uint8_t> need;
+            const Readback::Read read = caustic_need_back_.read(context_.Get(), need);
+            if (read == Readback::Read::not_ready)
+                return;
+            if (read == Readback::Read::failed)
+            {
+                caustic_step_ = CausticStep::need;
+                return;
+            }
+            caustic_tiles_ = caustic_tiles(need);
+            caustic_tile_count_ = caustic_tiles_.size();
+            std::reverse(caustic_tiles_.begin(), caustic_tiles_.end());
+            if (!caustic_seen_.sync(d, render, DXGI_FORMAT_R16G16_FLOAT))
+                return;
+            const float zero[4] = {};
+            context_->ClearRenderTargetView(caustic_seen_.rtv(), zero);
+            caustic_step_ = CausticStep::tiles;
+        }
+        if (caustic_step_ == CausticStep::tiles)
+        {
+            if (!caustic_runs_.sync(d, Size { kCausticPoints, kCausticPoints }, DXGI_FORMAT_R32G32B32A32_FLOAT)
+                || !caustic_map_.sync(d, Size { kCausticPoints * 2, kCausticPoints * 2 }, DXGI_FORMAT_R16G16B16A16_FLOAT, true)
+                || !caustic_seen_.sync(d, render, DXGI_FORMAT_R16G16_FLOAT))
+                return;
+            for (size_t n = 0; n < kCausticTilesAFrame && !caustic_tiles_.empty(); n++)
+            {
+                draw_caustic_tile(k, caustic_tiles_.back());
+                caustic_tiles_.pop_back();
+            }
+            if (caustic_tiles_.empty())
+                caustic_step_ = CausticStep::done;
+        }
+    }
+
+    void Gpu::draw_caustic_tile(const Constants &water, const CausticTile &tile)
+    {
+        Constants k = water;
+        const std::array<float, 4> area = caustic_area(tile, caustic_anchor_);
+        std::memcpy(k.water_caustic_area, area.data(), sizeof k.water_caustic_area);
+        k.water_caustic_tile[3] = static_cast<float>(tile.level);
+        const char *moved = nullptr;
+        StateGuard guard(context_.Get(), moved);
+        ID3D11DeviceContext1 *c = context_.Get();
+        // b7, the dome's camera turn, is past StateGuard's slots: the game's own buffer there is put back after.
+        ID3D11Buffer *game_vs_b7 = nullptr;
+        c->VSGetConstantBuffers(7, 1, &game_vs_b7);
+        upload(k);
+        draw_fullscreen(caustic_runs_ps_.Get(), nullptr, 0, caustic_runs_.rtv(), Size { kCausticPoints, kCausticPoints });
+        // Each grid cell's two triangles, landed at each of the four depths (caustics_vs.hlsl): the viewport clips what
+        // lands past the tile.
+        const float zero[4] = {};
+        c->ClearRenderTargetView(caustic_map_.rtv(), zero);
+        ID3D11Buffer *const buffers[] = { constants_.Get() };
+        ID3D11Buffer *const sky[] = { sky_camera() };
+        const D3D11_VIEWPORT viewport = { 0, 0, static_cast<float>(kCausticPoints * 2), static_cast<float>(kCausticPoints * 2), 0, 1 };
+        ID3D11ShaderResourceView *const ran[] = { caustic_runs_.srv() };
+        ID3D11RenderTargetView *const target[] = { caustic_map_.rtv() };
+        c->IASetInputLayout(nullptr);
+        c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        c->VSSetShader(caustics_vs_.Get(), nullptr, 0);
+        c->VSSetConstantBuffers(0, 1, buffers);
+        c->VSSetConstantBuffers(7, 1, sky);
+        // The map is bound as the target before the runs are read: the runs, still the target, were bound to the vertex
+        // shader as null, and every triangle landed nowhere.
+        c->OMSetRenderTargets(1, target, nullptr);
+        c->VSSetShaderResources(0, 1, ran);
+        c->PSSetShader(caustics_ps_.Get(), nullptr, 0);
+        c->RSSetViewports(1, &viewport);
+        c->RSSetState(no_cull_.Get());
+        c->OMSetBlendState(additive_.Get(), nullptr, 0xFFFFFFFF);
+        c->OMSetDepthStencilState(no_depth_.Get(), 0);
+        c->DrawInstanced((kCausticPoints - 1) * (kCausticPoints - 1) * 6, 4, 0, 0);
+        ID3D11ShaderResourceView *const none[1] = {};
+        c->VSSetShaderResources(0, 1, none);
+        c->VSSetConstantBuffers(7, 1, &game_vs_b7);
+        if (game_vs_b7)
+            game_vs_b7->Release();
+        ID3D11RenderTargetView *const unbound[1] = {};
+        c->OMSetRenderTargets(1, unbound, nullptr);
+        c->GenerateMips(caustic_map_.srv());
+        // The tile's light at the pixels whose entry point it owns, added into caustic_seen_ (caustic_resolve_ps.hlsl).
+        ID3D11ShaderResourceView *const resolve[] = { depth_.srv(), water_marks_.srv(), caustic_map_.srv() };
+        draw_fullscreen(caustic_resolve_ps_.Get(), resolve, 3, caustic_seen_.rtv(), Size { static_cast<UINT>(k.render_size[0]), static_cast<UINT>(k.render_size[1]) },
+            additive_.Get());
+        ID3D11ShaderResourceView *const unread[3] = {};
+        c->PSSetShaderResources(0, 3, unread);
     }
 
     bool Gpu::draw_sky_dome(const GameDraw &w, const FrameMap &map, const SkyDraw &sky, const Camera &camera, bool flip, bool game_direction)

@@ -2943,7 +2943,9 @@ namespace enhancements
             s.trace_mrays_x100 = static_cast<uint32_t>(std::min(trace_gpu.mrays() * 100, 4e9));
             s.trace_generation = static_cast<uint32_t>(trace_gpu.generation());
             s.trace_target = trace_gpu.target();
-            s.trace_converged = trace_gpu.state() == TraceState::ready && trace_wrote && trace_gpu.target() != 0 && trace_gpu.passes() >= trace_gpu.target();
+            // A traced shot's caustics take some frames after the trace begins; the picture is not final before they are in.
+            s.trace_converged = trace_gpu.state() == TraceState::ready && trace_wrote && trace_gpu.target() != 0 && trace_gpu.passes() >= trace_gpu.target()
+                && gpu.caustics_settled();
             s.trace_error_x10000 = static_cast<uint32_t>(std::min(trace_gpu.error() * 10000, 4e9));
             s.trace_light = trace_gpu.light() ? trace_gpu.light()->flags() : 0;
             s.trace_restarts = static_cast<uint32_t>(trace_gpu.starts());

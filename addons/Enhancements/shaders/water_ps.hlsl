@@ -4,7 +4,7 @@
 // and, by Fresnel's law, what the surface mirrors on small waves: the scene in front of it where the frame shows it,
 // else the physical sky and the clouds in it, and the sun's and the moon's glints. The frame lights the bed as if no
 // water lay over it, so the bed's light is put back as the water passes it on: the light's share focused by the surface
-// into caustics (caustics_cs.hlsl) and absorbed on the way down, and the sky's share absorbed too; a traced shot's shadows on the bed
+// into caustics (caustics.hlsli) and absorbed on the way down, and the sky's share absorbed too; a traced shot's shadows on the bed
 // already follow the light bent through the surface. The glints and the light in the water's own color take the shadow at the
 // surface. In a traced shot the sky's light in the water's own color takes the share of the sky the bed under the pixel
 // sees, so water under a deck or a bridge darkens with it instead of glowing as open water. Where the frame does not show
@@ -29,7 +29,7 @@ Texture2D<float4> view_rest : register(t21);
 Texture2D<float4> cloud_sky : register(t22);        // cloud_sky_ps.hlsl's: the clouds' light and opacity by direction
 Texture2D<float2> shadow_mask : register(t23);      // the game's shadow mask as the first water draw found it: .x the light
 Texture2D<float> traced_sky : register(t24);        // apply_trace_ps.hlsl's share of the sky each pixel sees, in a traced shot
-Texture2D<float4> caustic_map : register(t25);      // caustics.hlsli's map of the frame before
+Texture2D<float2> caustics_seen : register(t25);    // caustic_resolve_ps.hlsl's light by bed pixel, a traced shot's
 Texture2D<float4> bed_albedo : register(t26);       // the game's albedo as the first water draw found it, as stored
 Texture2D<float3> bed_irradiance : register(t27);   // the game's diffuse irradiance as the first water draw found it
 StructuredBuffer<float4> mirror_sums : register(t28); // the reflection kernel's reflect_sum, water_mirror_traced set
@@ -320,7 +320,7 @@ float4 main(float4 position : SV_Position) : SV_Target0
     float pixel_m = length(at) / max(projection_scale, 1);
     WaveField field = wave_field(world.xz);
     // One surface, the waves' and the ripples' on them, for the reflections, the glints, the bed through it and, in
-    // caustics_cs.hlsl, the caustics.
+    // caustics.hlsli, the caustics.
     float hidden;
     float2 slope = surface_slope(world.xz, pixel_m, water_footprint(at, v_world), field, hidden);
     float3 n_world = normalize(float3(-slope.x, 1, -slope.y));
@@ -491,7 +491,7 @@ float4 main(float4 position : SV_Position) : SV_Target0
     // rest is what the game's combine pass lit the bed with apart from the light: its albedo times the diffuse
     // irradiance times the occlusion (the shadow mask's .y), the sky's and the bounce's light, which a traced shot
     // writes there too. The light's share is all the bed shows besides, so a bed the frame shaded keeps the game's
-    // shade. The waves and ripples focus the light into caustics (caustics_cs.hlsl), it loses what Fresnel reflects as
+    // shade. The waves and ripples focus the light into caustics (caustics.hlsli), it loses what Fresnel reflects as
     // it enters, and the water absorbs it on the way down as on the way up; the rest comes from every side through the
     // surface, about 1.15 depths of water on average, and loses some 7% to Fresnel. A traced shot's shadows already
     // follow the light bent through the surface. Without the game's albedo and irradiance, the light's share is the
@@ -503,12 +503,13 @@ float4 main(float4 position : SV_Position) : SV_Target0
         float light_factor = 0;
         if (toward_light.y > 0.05)
         {
-            // The caustics' map (caustics.hlsli) at the point where the light reaching this bed point entered flat
-            // water, between the two depths around the bed's.
+            // The caustics at the bed pixel (caustics.hlsli): a traced shot's, which hold the sum of their weights in .y;
+            // without them, as through flat water.
             float bed_at = game_depth.Load(int3(bed_pixel, 0));
             float3 bed_view = view_position((float2(bed_pixel) + 0.5) * render_size.zw, bed_at);
             float3 bed_rel = sky_world_from_view(bed_view);
-            float focus = caustic_focus(caustic_map, water_world_of(bed_view).xz - flat_run(toward_light) * depth_m, depth_m);
+            float2 seen = caustics_seen.Load(int3(bed_pixel, 0));
+            float focus = seen.y > 0.5 ? seen.x / seen.y : 1;
             float enter = 1 - (kWaterF0 + (1 - kWaterF0) * pow(1 - toward_light.y, 5));
             // What floats overhead holds the light back, tested at four points over the pixel's patch of bed, so a shadow's
             // edge takes the share of the patch it covers instead of a staircase of whole pixels.

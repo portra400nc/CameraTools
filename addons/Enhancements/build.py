@@ -36,13 +36,13 @@ SOURCES = [
     "src/addon.cpp", "src/plugins.cpp", "src/gpu.cpp", "src/scene_gpu.cpp", "src/trace_gpu.cpp", "core/recipe.cpp", "core/plan.cpp", "core/sky.cpp", "core/sun.cpp", "core/png.cpp", "core/compare.cpp",
     "core/accumulate.cpp", "core/dxbc.cpp", "core/shaders.cpp", "core/scene.cpp", "core/scene_files.cpp", "core/trace_scene.cpp",
     "core/bvh.cpp", "core/kernel.cpp", "core/trace.cpp", "core/trace_files.cpp", "core/shex.cpp", "core/grade.cpp", "core/alpha.cpp",
-    "core/alpha_bake.cpp", "core/light.cpp", "core/dof.cpp", "core/flare.cpp", "core/character_light.cpp", "core/night_lamps.cpp", "core/dng.cpp", "core/jpeg.cpp",
+    "core/alpha_bake.cpp", "core/light.cpp", "core/dof.cpp", "core/flare.cpp", "core/character_light.cpp", "core/night_lamps.cpp", "core/dng.cpp", "core/jpeg.cpp", "core/caustics.cpp",
 ]
 # The stub keeps the game's shaders in core/shaders.cpp's registry.
 STUB_SOURCES = ["src/stub.cpp", "core/shaders.cpp"]
 # (symbol in enhancements_shaders.h, source in shaders/, profile)
 SHADERS = [
-    ("kFullscreenVs", "fullscreen_vs.hlsl", "vs_5_0"), ("kAoPs", "ao_ps.hlsl", "ps_5_0"), ("kAmbientPs", "ambient_ps.hlsl", "ps_5_0"), ("kAmbientSpecularPs", "ambient_specular_ps.hlsl", "ps_5_0"), ("kAerialLitPs", "aerial_lit_ps.hlsl", "ps_5_0"), ("kWaterPs", "water_ps.hlsl", "ps_5_0"), ("kCausticRunsPs", "caustic_runs_ps.hlsl", "ps_5_0"), ("kCausticsVs", "caustics_vs.hlsl", "vs_5_0"), ("kCausticsPs", "caustics_ps.hlsl", "ps_5_0"), ("kSkyDomePs", "sky_dome_ps.hlsl", "ps_5_0"), ("kRainPs", "rain_ps.hlsl", "ps_5_0"), ("kRainDropsVs", "rain_drops_vs.hlsl", "vs_5_0"), ("kRainDropsPs", "rain_drops_ps.hlsl", "ps_5_0"), ("kSceneLightPs", "scene_light_ps.hlsl", "ps_5_0"), ("kTracedFoliagePs", "traced_foliage_ps.hlsl", "ps_5_0"), ("kLeafCapturePs", "leaf_capture_ps.hlsl", "ps_5_0"), ("kTransmissionPs", "transmission_ps.hlsl", "ps_5_0"),
+    ("kFullscreenVs", "fullscreen_vs.hlsl", "vs_5_0"), ("kAoPs", "ao_ps.hlsl", "ps_5_0"), ("kAmbientPs", "ambient_ps.hlsl", "ps_5_0"), ("kAmbientSpecularPs", "ambient_specular_ps.hlsl", "ps_5_0"), ("kAerialLitPs", "aerial_lit_ps.hlsl", "ps_5_0"), ("kWaterPs", "water_ps.hlsl", "ps_5_0"), ("kCausticRunsPs", "caustic_runs_ps.hlsl", "ps_5_0"), ("kCausticsVs", "caustics_vs.hlsl", "vs_5_0"), ("kCausticsPs", "caustics_ps.hlsl", "ps_5_0"), ("kCausticNeedVs", "caustic_need_vs.hlsl", "vs_5_0"), ("kCausticNeedPs", "caustic_need_ps.hlsl", "ps_5_0"), ("kCausticResolvePs", "caustic_resolve_ps.hlsl", "ps_5_0"), ("kSkyDomePs", "sky_dome_ps.hlsl", "ps_5_0"), ("kRainPs", "rain_ps.hlsl", "ps_5_0"), ("kRainDropsVs", "rain_drops_vs.hlsl", "vs_5_0"), ("kRainDropsPs", "rain_drops_ps.hlsl", "ps_5_0"), ("kSceneLightPs", "scene_light_ps.hlsl", "ps_5_0"), ("kTracedFoliagePs", "traced_foliage_ps.hlsl", "ps_5_0"), ("kLeafCapturePs", "leaf_capture_ps.hlsl", "ps_5_0"), ("kTransmissionPs", "transmission_ps.hlsl", "ps_5_0"),
     ("kContactPs", "contact_ps.hlsl", "ps_5_0"), ("kContactShadowsPs", "contact_shadows_ps.hlsl", "ps_5_0"),
     ("kSunPs", "sun_ps.hlsl", "ps_5_0"), ("kSunShadowsPs", "sun_shadows_ps.hlsl", "ps_5_0"),
     ("kAtmospherePs", "atmosphere_ps.hlsl", "ps_5_0"),
