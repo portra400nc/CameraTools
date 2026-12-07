@@ -3484,7 +3484,7 @@ namespace enhancements
     constexpr UINT kWaterMirrorSlot = 6;  // u6 and u7 in water_ps.hlsl: the mirrored rays and the marks
 
     bool Gpu::draw_water(const GameDraw &w, const FrameMap &map, const SkyDraw &sky, const PhysicalWaterSettings &water, const Camera &camera,
-        bool flip, uint64_t frame, float seconds, float wind_radians, bool fine)
+        bool flip, uint64_t frame, float seconds, float wind_radians, bool fine, const SunShadowConstants *sun)
     {
         // A frame whose forward step came after some of its water copies the scene at its first water draw instead, so
         // no water of the frame is left to the game.
@@ -3502,6 +3502,14 @@ namespace enhancements
         k.water_stamp = static_cast<uint32_t>(frame % 255) + 1;
         k.water_bed_traced = gathered_frame_ == frame_ ? 1.0f : 0.0f;
         k.water_mirror_traced = mirror_frame_ == frame_ ? 1.0f : 0.0f;
+        // No cascades tells the water there is no atlas to read, and it takes the light at its surface from the shadow mask.
+        const bool shaded = sun && sun_ready_;
+        k.sun_cascades = shaded ? sun->cascades : 0;
+        if (shaded)
+        {
+            k.sun_columns = sun->columns;
+            k.sun_rows = sun->rows;
+        }
         if (!water_marks_.sync(device_.Get(), map.render, DXGI_FORMAT_R32_UINT, false, true)
             || !water_mirror_.sync(device_.Get(), map.render, DXGI_FORMAT_R32_UINT, false, true))
             return false;
@@ -3541,6 +3549,7 @@ namespace enhancements
         ours[27] = water_bed_copied_ ? water_irradiance_.srv() : nullptr;
         ours[28] = mirror_frame_ == frame_ ? mirror_sums_.Get() : nullptr;
         ours[29] = water_depth_copied_ ? water_depth_.stencil_srv() : nullptr;
+        ours[5] = shaded ? sun_atlas_.srv() : nullptr;
         // The game draws some water in overlapping meshes, and the change added twice drew a straight, deeper blue strip
         // where two met (2026-11-24, Inazuma's harbor): the marks let each surface's water into a pixel once a frame. The
         // UAV takes the last slot, after any render target the game's water draw binds, and the mirrored rays the one
@@ -3552,7 +3561,16 @@ namespace enhancements
         context_->PSGetConstantBuffers(7, 1, &game_b7);
         ID3D11Buffer *const sky_turn[] = { sky_camera() };
         context_->PSSetConstantBuffers(7, 1, sky_turn);
+        // b1 to b4 the game's constants at its shadow-mask draw, for the atlas; the game's own put back after.
+        ID3D11Buffer *game_b1_b4[4] = {};
+        context_->PSGetConstantBuffers(1, 4, game_b1_b4);
+        ID3D11Buffer *const sun_constants[] = { game_sun_[0].Get(), game_sun_[1].Get(), game_sun_[2].Get(), game_sun_[3].Get() };
+        context_->PSSetConstantBuffers(1, 4, sun_constants);
         draw_in_place(w, water_ps_.Get(), ours, water_blend_.Get());
+        context_->PSSetConstantBuffers(1, 4, game_b1_b4);
+        for (ID3D11Buffer *buffer : game_b1_b4)
+            if (buffer)
+                buffer->Release();
         context_->PSSetConstantBuffers(7, 1, &game_b7);
         if (game_b7)
             game_b7->Release();

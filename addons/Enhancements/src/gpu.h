@@ -542,9 +542,10 @@ namespace enhancements
         // One of the game's water draws, with its own geometry and state, drawn with our water pixel shader in place of
         // its own; the pixel shader's bindings are the game's again after. The first of a frame that has no copy of the
         // scene yet takes one. false, and nothing drawn, when no copy could be made or the sky's tables are not there. fine
-        // for a traced shot's frames: the caustics on the water's own grid, not the live view's coarser one.
+        // for a traced shot's frames: the caustics on the water's own grid, not the live view's coarser one. sun: the shadow-mask
+        // constants, so the glints take the light at the surface from the sun atlas; null leaves them the shadow mask's.
         bool draw_water(const GameDraw &draw, const FrameMap &map, const SkyDraw &sky, const PhysicalWaterSettings &water, const Camera &camera,
-            bool flip, uint64_t frame, float seconds, float wind_radians, bool fine);
+            bool flip, uint64_t frame, float seconds, float wind_radians, bool fine, const SunShadowConstants *sun);
         // The game's sky dome draw, drawn with our pixel shader in place of its own, so what the game draws over its sky
         // after it lands on the physical sky; the sky's tables are the last sky pass's. With game_direction, the dome's
         // vertex shader gives the direction (sky_dome_view_ps.hlsl), so the sky, sun and moon stay put as the camera

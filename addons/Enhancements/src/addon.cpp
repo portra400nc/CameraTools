@@ -1973,7 +1973,7 @@ namespace enhancements
                 // The game's own time, so the waves stand still while it is paused.
                 const float seconds = celestial ? celestial->water_seconds : 0.0f;
                 return gpu.draw_water(draw, tracker.map(), *sky_draw, settings.water, camera, settings.flip, frames, seconds,
-                    settings.clouds.wind_direction * 0.01745329f, shot_frame);
+                    settings.clouds.wind_direction * 0.01745329f, shot_frame, sun_frame == SunCheck::ok ? &sun_parse.constants : nullptr);
             }
             default:
                 water_scene_stale = true;

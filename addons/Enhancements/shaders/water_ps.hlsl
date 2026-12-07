@@ -11,7 +11,7 @@
 // mirrored ray (reflect.hlsli), blurred by the ripples too small to draw, and shows the mean of what it meets and the sky;
 // without one, where the frame does not show what the surface mirrors, the sky darkened by that share. Everything is in the physical sky's units, so the water darkens with the night as
 // the sky does.
-#include "common.hlsli"
+#include "sun.hlsli"
 #include "sky.hlsli"
 #include "sky_octahedron.hlsli"
 #include "sky_camera.hlsli"
@@ -35,6 +35,9 @@ Texture2D<float3> bed_irradiance : register(t27);   // the game's diffuse irradi
 StructuredBuffer<float4> mirror_sums : register(t28); // the reflection kernel's reflect_sum, water_mirror_traced set
 Texture2D<uint2> scene_stencil : register(t29);     // the game's stencil as the first water draw found it, in .g
 SamplerState linear_wrap : register(s3);
+Texture2D<float> atlas : register(t5);              // mirror of the game's sun atlas, copied at its shadow-mask draw
+SamplerComparisonState lit_compare : register(s2);  // bilinear, GREATER_EQUAL: lit where the receiver is at least as
+                                                    // near the sun as what the atlas holds
 
 static const float kWaterF0 = 0.02;                 // Fresnel at normal incidence, water against air
 static const uint kReflectSteps = 48;
@@ -415,6 +418,38 @@ bool hidden_bed(int2 pixel, float level, out float3 color, out float3 unlit, out
 RWTexture2D<uint> water_mirror : register(u6); // the ray each pixel's water mirrors, as mirror_bits_of packs it, for the trace
 RWTexture2D<uint> water_marks : register(u7);  // the frame (top 8 bits) and depth (low 24) of the water each pixel took
 
+// The main light at the surface itself, from the game's sun atlas, where the surface at the device depth z over uv lies
+// in a cascade: four bilinear taps two texels apart, as soft as the shadow mask. The mask holds the light on the bed under
+// the water, which rocks and weed under the surface shade as well, and the glints over them went dark in the rocks'
+// shapes though the sun reaches the surface there. -1 where the atlas cannot say: draw_water bound none (no cascades),
+// or the surface lies outside the cascades or past the shadow distance.
+float surface_sun(float2 uv, float z)
+{
+    if (sun_cascades == 0)
+        return -1;
+    float3 view = game_view_at(uv, z);
+    if (-view.z > game_b0[10].x)
+        return -1;
+    float3 p = game_world(view);
+    float edge;
+    int c = cascade_of(p, 0, edge);
+    if (c < 0)
+        return -1;
+    CascadeTransform t = cascade_transform(c);
+    float4 tile = cascade_tile(c);
+    float3 q = p - t.origin;
+    float4 a = q.x * t.m0 + q.y * t.m1 + q.z * t.m2 + t.m3;
+    float2 texel = game_b0[0].xy * 2;
+    float lit = 0;
+    [unroll] for (int i = 0; i < 4; i++)
+    {
+        float2 offset = float2(i & 1, i >> 1) - 0.5;
+        // Raised by the atlas's 16-bit step toward lit, as rain_drops_vs.hlsl's sun_visibility is.
+        lit += atlas.SampleCmpLevelZero(lit_compare, clamp(a.xy / a.w + offset * texel, tile.xy, tile.zw), a.z / a.w + 2e-5);
+    }
+    return lit / 4;
+}
+
 // Early depth, so a mesh's water hidden behind the scene leaves no mark.
 [earlydepthstencil]
 float4 main(float4 position : SV_Position) : SV_Target0
@@ -549,6 +584,10 @@ float4 main(float4 position : SV_Position) : SV_Target0
     // shadow's edge on the surface.
     float tolerance = max(0.15, 0.3 * depth_m);
     float lit_surface = shallow && mask_size.x > 0 && toward_light.y > 0.05 ? mask_at(at, flat * (depth_m / max(-flat.y, 0.05)), tolerance, lit) : lit;
+    // The atlas at the surface where it can say, since the mask's light is the bed's.
+    float atlas_lit = surface_sun(uv, position.z);
+    if (atlas_lit >= 0)
+        lit_surface = atlas_lit;
 
     // The bed is seen along the view ray bent by the surface, so ripples wobble it and still water lifts it. The bent ray
     // is marched through the frame (bent_meets) to the first surface it passes behind, bed, a bank's slope or a rock's

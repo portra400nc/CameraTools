@@ -1036,6 +1036,9 @@ namespace enhancements
     {
         if (!settings.enabled)
             return false;
+        // Physical water reads the atlas at its surface; it is drawn in place of the game's water, not as a pass.
+        if (settings.water.enabled)
+            return true;
         for (const PassSpec &spec : kPasses)
             if (spec.sun != SunUse::none && spec.wanted(settings))
                 return true;

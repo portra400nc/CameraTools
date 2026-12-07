@@ -611,7 +611,8 @@ namespace enhancements
 
     Plan plan(Step step, const FrameMap &map, const Settings &settings, const Inputs &inputs);
 
-    // Whether a wanted pass reads the game's sun shadow constants, so the shell copies them and the atlas this frame.
+    // Whether a wanted pass or Physical water reads the game's sun shadow constants, so the shell copies them and the atlas
+    // this frame.
     bool wants_sun(const Settings &settings);
 
     // The steps a frame must reach for these settings: the steps of wanted passes, the view's snapshot step, and
