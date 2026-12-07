@@ -187,7 +187,8 @@ float source_gain_of(float seen, float2 source)
 // 0.9 or its own if brighter: the game stores its albedos dark and lights them brightly, so its surfaces would bounce little light. Paths whose
 // light has faded end at random, and the survivors count for those that ended, so that 15 bounces cost little more than the
 // few that matter. Without pictures (the physical method, gather_counts.z), every hit takes that second way: its albedo
-// times the sun, the lamps and what the next ray brings, a path tracer's, and surface is 1.
+// times the sun, the lamps and what the next ray brings, a path tracer's, and surface is 1. The light from the second hit on
+// counts onward times: a reflection's hit is lit as the screen's surfaces, whose bounce from hits the apply draw scales.
 //
 // A ray that starts wet, under the water at world height level, travels in it: the water absorbs along its way, and where it climbs
 // to the surface it leaves into the air with Fresnel's transmission, its radiance n^2 times what it brings (radiance over
@@ -206,7 +207,8 @@ float source_gain_of(float seen, float2 source)
 #define ENHANCEMENTS_GATHER_WATER 1
 #endif
 static const bool kGatherWater = ENHANCEMENTS_GATHER_WATER;
-GatherData gather_ray_of(GatherData r, float3 o, float3 d, float3 eye, uint seed, uint index, float2 source, uint bounces, float surface, uint classes,
+GatherData gather_ray_of(GatherData r, float3 o, float3 d, float3 eye, uint seed, uint index, float2 source, uint bounces, float surface, float onward,
+    uint classes,
     uint lane, bool pictures, bool wet, float level)
 {
     float t_max = kSunReach;
@@ -286,6 +288,8 @@ GatherData gather_ray_of(GatherData r, float3 o, float3 d, float3 eye, uint seed
                 light = light + through * sky_at(d);
                 break;
             }
+            if (bounce == 1u)
+                through = through * onward;
             uint4 r0 = triangle_row(h.prim, 0u);
             uint4 r1 = triangle_row(h.prim, 1u);
             uint4 r2 = triangle_row(h.prim, 2u);
@@ -578,7 +582,8 @@ GatherData gather_pixel_of(int2 pixel, uint index, uint lane)
         d = d - ng * (2.0f * below);
     bool pictures = gather_counts.z == kGatherHybrid;
     float surface = pictures ? max(gather_ambient[1].w, 1.0f) : 1.0f;
-    return gather_ray_of(r, o, d, eye, seed, index, float2(1.0f, 0.0f), max(gather_counts.y, 1u), surface, classes, lane, pictures, o.y < level, level);
+    return gather_ray_of(r, o, d, eye, seed, index, float2(1.0f, 0.0f), max(gather_counts.y, 1u), surface, 1.0f, classes, lane, pictures, o.y < level,
+        level);
 }
 
 // A pixel's sample in a dispatch: none once it has gather_counts.x of them, else the next of its sequence.

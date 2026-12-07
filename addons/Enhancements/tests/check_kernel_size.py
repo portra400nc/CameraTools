@@ -54,7 +54,10 @@ MAX_GROUP_SHARED = 64 * 24 * 4 + 32 * 4
 # second 4K shot settled in 80 s against 82 to 87 s; a first one after loading the kernel took some 15 s more, its compile.
 # The water's mirrored rays turned by the ripples too small to draw, a draw from their GGX lobe shared with the G-buffer's
 # reflections, and the count of samples that met something beside the samples, took the reflection kernel to 2,266.
-KERNELS = (("trace_cs", 50, 1830), ("gather_cs", 61, 2570), ("reflect_cs", 51, 2270))
+# The physical method's reflections lit at their hits as the screen's surfaces are, by the sun, the lamps and the gather's
+# bounces after them with the bounce strength (reflect.hlsli), took the reflection kernel to 53 temporaries and 2,316
+# instructions, and the gather kernel to 2,572. At a bridge over the water the 4K shot took 158 s against 136 to 138 s.
+KERNELS = (("trace_cs", 50, 1830), ("gather_cs", 61, 2572), ("reflect_cs", 53, 2316))
 
 
 def measure(asm):

@@ -98,7 +98,13 @@ GatherData reflect_pixel_of(int2 pixel, uint index, uint lane)
             d = d - ng * (2.0f * below);
     }
     d = normalize(d);
-    return gather_ray_of(r, o, d, eye, seed, index, float2(reflect_params.y, gather_sun.w), 1u, 1.0f, trace_counts.z, lane, true, false, 0.0f);
+    // The hybrid's hits show the faces' pictures, as its screen does. The physical method's are lit as its screen's surfaces
+    // are, by the sun, the lamps and the gather's bounces after them: the pictures hold the game's light, and a bridge
+    // the trace shaded stood in the water as the game lit it, its posts' reflections as bright as the open water's
+    // (2026-12-07).
+    bool pictures = gather_counts.z == kGatherHybrid;
+    return gather_ray_of(r, o, d, eye, seed, index, float2(reflect_params.y, gather_sun.w), pictures ? 1u : max(gather_counts.y, 1u) + 1u, 1.0f,
+        pictures ? 1.0f : gather_ambient[2].w, trace_counts.z, lane, pictures, false, 0.0f);
 }
 
 // A pixel's sum with sample r added, as reflect_common.hlsli keeps it.

@@ -850,6 +850,46 @@ int main()
         check("rough water of slope variance 0.01 meets the card with some samples, not all", rough_hits >= 12 && rough_hits <= 44
             && -rough[3] - 1 - 4096 * rough_hits == 64);
         check("without the water's flag a pixel under it takes no sample", run({ 1, 0.3f, 0 }, ReflectConstants {})[0] == -1);
+        // Two white walls facing each other at x = 3 and x = -3 under a black sky, ambient light 0.25. The hybrid's mirrored ray
+        // takes the wall's light at its hit. The physical method's lights the hit as its screen's surfaces are: one bounce,
+        // to the other wall, whose light from a hit the bounce strength of 3 scales as the apply draw scales the screen's.
+        {
+            std::vector<TraceTriangle> walls;
+            quad(walls, { 3, -100, -100 }, { 3, 100, -100 }, { 3, 100, 100 }, { 3, -100, 100 }, white);
+            quad(walls, { -3, -100, -100 }, { -3, 100, -100 }, { -3, 100, 100 }, { -3, -100, 100 }, white);
+            const Bvh facing = build_bvh(walls);
+            GatherSettings method;
+            method.samples = 64;
+            method.hit_ambient = 1;
+            method.strength = 3;
+            method.bounces = 1;
+            AmbientFit fit;
+            fit.rows[0] = { 0.25f, 0.25f, 0.25f };
+            const GatherConstants hybrid = gather_constants(method, SunLight {}, fit);
+            method.method = GatherMethod::physical;
+            const GatherConstants physical = gather_constants(method, SunLight {}, fit);
+            const std::vector<float> black = even_sky(0);
+            f.image.mirror.assign(f.image.depth.size(), kernel_mirror_bits(unit({ 1, 0.3f, 0 }), 0));
+            std::array<float, 4> by_hybrid {}, by_physical {};
+            for (int i = 0; i < 64; i++)
+            {
+                by_hybrid = reflect_pixel(facing, f.image, c, hybrid, water, black, 4, 4, by_hybrid).sum;
+                by_physical = reflect_pixel(facing, f.image, c, physical, water, black, 4, 4, by_physical).sum;
+            }
+            std::printf("INFO a mirrored ray's wall between walls: hybrid %.4f, physical at strength 3 %.4f\n", by_hybrid[0] / 64, by_physical[0] / 64);
+            check("a mirrored ray's hit takes the hybrid's light at the hit, 0.25, and the physical method's bounce from the other wall times "
+                  "the strength, 0.75 less the rays that pass its edges",
+                near(by_hybrid[0] / 64, 0.25f, 1e-3f) && by_physical[0] / 64 > 0.72f && by_physical[0] / 64 <= 0.75f + 1e-4f);
+            ReflectConstants none;
+            GatherSettings stronger = method;
+            stronger.strength = 4;
+            const GatherConstants physical4 = gather_constants(stronger, SunLight {}, fit);
+            check("a new bounce strength starts the samples again while the physical method's reflections are traced, and only then",
+                trace_reset(trace_key(1, { 8, 8 }, f.camera, { 0, 1, 0 }, TraceSettings {}, &physical, {}, water),
+                    trace_key(1, { 8, 8 }, f.camera, { 0, 1, 0 }, TraceSettings {}, &physical4, {}, water))
+                && !trace_reset(trace_key(1, { 8, 8 }, f.camera, { 0, 1, 0 }, TraceSettings {}, &physical, {}, none),
+                    trace_key(1, { 8, 8 }, f.camera, { 0, 1, 0 }, TraceSettings {}, &physical4, {}, none)));
+        }
         bool round = true;
         for (const Vec3 &d : { Vec3 { 0, 1, 0 }, Vec3 { 0.6f, 0.8f, 0 }, Vec3 { -0.3f, 0.1f, -0.95f }, Vec3 { 0.2f, -0.9f, 0.4f } })
         {

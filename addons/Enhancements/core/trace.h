@@ -127,7 +127,9 @@ namespace enhancements
                                     // square slope, GGX's alpha^2, 0 without it
         float ambient[4][4];        // rgb: the ambient light at a hit of normal n, rows[0] + rows[1] n.x + rows[2] n.y + rows[3] n.z,
                                     // the game's times hit_ambient. rows[0]'s a: how many of these the faces' pictures hold;
-                                    // rows[1]'s a: how many times more light a hit surface reflects, strength above 1
+                                    // rows[1]'s a: how many times more light a hit surface reflects, strength above 1; rows[2]'s a:
+                                    // what a reflection's ray takes the light of its hit's own gather rays that hit times, the
+                                    // physical method's strength, as the apply draw takes the screen's (reflect.hlsli)
         uint32_t counts[4];         // samples a pixel, the bounces, the method, then the physical water's clarity as a float's bits, 0 without it
     };
     static_assert(sizeof(GatherConstants) == 112);
@@ -245,6 +247,7 @@ namespace enhancements
         uint32_t bounces = 0;
         float faces_ambient = 0;
         float surface = 0;
+        float onward = 0;           // the gather's ambient[2][3] while reflections are traced, else 0
         GatherLights lights {};     // the traced lights; any change starts the samples again
         ReflectConstants reflect;   // and the reflections'
         uint64_t sky = 0;           // TraceGpu::sky_version: the sky map the gather's rays meet
