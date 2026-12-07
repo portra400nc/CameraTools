@@ -159,6 +159,8 @@ static const float4 kRipples[kRippleTrains] = {
 // The slope variance of the ripples under twenty centimeters at full strength. kCapillaries draws most of it where the
 // surface shows them; the rest, and what fades, roughens the glints and the traced reflections.
 static const float kCapillaryVariance = 0.0018;
+// The wavenumber of the ripples under kCapillaries' shortest, about a centimeter long, which nothing draws, per meter.
+static const float kCapillaryWavenumber = 6.2831853 / 0.01;
 
 // The capillary ripples a breeze raises with the longer ones, 1.5 to 17 centimeters long, as kRipples' trains: their turn
 // from the wind, length and steepness. Their turns spread wider, as far as 2.6 radians to a side, and three in ten run
@@ -204,9 +206,10 @@ float2 train_slope(float2 p, float2 d, float4 train, float steep, float seen, fl
 // covers along it, times water_grid_pixels: footprint_m across the view, longer along it by the length of lean, the
 // view's level direction times how much longer, as a low view stretches a pixel along it. Fading every train by the
 // stretched length hid at a low view the short ripples that run across it and that the pixels show. hidden collects the
-// slope variance of what faded and of the capillary ripples, for the glints' and the traced reflections' roughness.
-// With fine, the capillary ripples are drawn too.
-float2 ripple_slope(float2 p, float footprint_m, float2 lean, WaveField field, bool fine, out float hidden)
+// slope variance of what faded and of the capillary ripples, for the glints' and the traced reflections' roughness, and
+// curved the variance of their curvature, which sets how many sparkles the glints break into. With fine, the
+// capillary ripples are drawn too.
+float2 ripple_slope(float2 p, float footprint_m, float2 lean, WaveField field, bool fine, out float hidden, out float curved)
 {
     float2 wind = float2(cos(water_wind), sin(water_wind));
     float paws = saturate(0.45 + 0.8 * noise3(float3((p - wind * 1.2 * water_time) / 3.5, water_time * 0.07 + 41.3)));
@@ -214,6 +217,7 @@ float2 ripple_slope(float2 p, float footprint_m, float2 lean, WaveField field, b
     float shortest = 6 * footprint_m * water_grid_pixels();
     float2 s = 0;
     hidden = kCapillaryVariance * strength * strength;
+    curved = hidden * kCapillaryWavenumber * kCapillaryWavenumber;
     [unroll] for (uint i = 0; i < kRippleTrains; i++)
     {
         float4 train = kRipples[i];
@@ -221,7 +225,9 @@ float2 ripple_slope(float2 p, float footprint_m, float2 lean, WaveField field, b
         float steep = train.w * strength;
         float along = dot(d, lean);
         float seen = saturate(train.z / (shortest * sqrt(1 + along * along)) - 1);
+        float k = 6.2831853 / train.z;
         hidden += (1 - seen) * steep * steep * 0.5;
+        curved += (1 - seen) * steep * steep * 0.5 * k * k;
         // Faded trains are skipped, as the waves' faded layers are: far water would otherwise pay for all forty-eight.
         [branch] if (seen > 0)
             s += train_slope(p, d, train, steep, seen, frac(i * 0.7548777));
@@ -235,7 +241,9 @@ float2 ripple_slope(float2 p, float footprint_m, float2 lean, WaveField field, b
             float steep = train.w * strength;
             float along = dot(d, lean);
             float seen = saturate(train.z / (shortest * sqrt(1 + along * along)) - 1);
+            float k = 6.2831853 / train.z;
             hidden -= seen * steep * steep * 0.5;
+            curved -= seen * steep * steep * 0.5 * k * k;
             [branch] if (seen > 0)
                 s += train_slope(p, d, train, steep, seen, frac(j * 0.5698403 + 0.37));
         }
@@ -244,9 +252,10 @@ float2 ripple_slope(float2 p, float footprint_m, float2 lean, WaveField field, b
 }
 
 // The surface's slope at world (x, z): the waves' and the ripples' on them, with the capillary ripples where fine.
-float2 surface_slope(float2 p, float pixel_m, float footprint_m, float2 lean, WaveField field, bool fine, out float hidden)
+float2 surface_slope(float2 p, float pixel_m, float footprint_m, float2 lean, WaveField field, bool fine, out float hidden,
+    out float curved)
 {
-    return wave_slope(p, pixel_m, 0, field) + ripple_slope(p, footprint_m, lean, field, fine, hidden);
+    return wave_slope(p, pixel_m, 0, field) + ripple_slope(p, footprint_m, lean, field, fine, hidden, curved);
 }
 
 #endif
