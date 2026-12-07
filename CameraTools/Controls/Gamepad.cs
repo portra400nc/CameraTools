@@ -105,9 +105,20 @@ namespace CameraTools
                 StopRumble();
         }
 
+        private static volatile bool stopping;
+
+        // Ends the reading thread, for hot reload.
+        public static void Stop()
+        {
+            stopping = true;
+            reader?.Join(200);
+            reader = null;
+            StopRumble();
+        }
+
         private static void ReadLoop()
         {
-            while (true)
+            while (!stopping)
             {
                 var state = ReadSlots();
                 lock (gate)
