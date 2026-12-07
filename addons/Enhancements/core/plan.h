@@ -102,6 +102,7 @@ namespace enhancements
         float clarity = 6;
         float waves = 1;
         float size = 1;
+        bool sparkles = true;                   // false: the glints' smooth mean, EnhancementsWaterSparkles.smooth
     };
 
     struct ContactShadowSettings

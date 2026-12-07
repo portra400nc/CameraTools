@@ -7,7 +7,7 @@
 
 #include <stdint.h>
 
-#define ENHANCEMENTS_VERSION 65
+#define ENHANCEMENTS_VERSION 66
 
 // The native tests compile this header on macOS, where there is nothing to export.
 #ifdef _WIN32
@@ -530,6 +530,13 @@ typedef struct EnhancementsLensGlare
     uint32_t diffusion;         // ENHANCEMENTS_DIFFUSION_*; unknown values read as NONE, the default
 } EnhancementsLensGlare;
 
+// Physical water's sparkles: the sun's and the moon's glints drawn as single bright points, where facets of the ripples
+// mirror the light, or as their mean, a smooth sheen of the same light. Version 66 added it.
+typedef struct EnhancementsWaterSparkles
+{
+    uint32_t smooth;            // 0 (the default) sparkles, 1 the smooth sheen
+} EnhancementsWaterSparkles;
+
 // The tonemap pass's auto exposure, a block of its own because EnhancementsTonemap keeps its size: the HDR scene is metered
 // each frame by the mean of its log2 luminance, the sky left out, and the exposure moves toward the one that brings that mean
 // to middle gray (0.18) by strength's share of the way, at most 2 stops down and 3 up from the game's, then exposure_ev on
@@ -781,6 +788,7 @@ typedef struct EnhancementsSettings
     EnhancementsLeafLook leaf_look;
     EnhancementsOvercastLight overcast_light;
     EnhancementsLensGlare lens_glare;
+    EnhancementsWaterSparkles water_sparkles;
 } EnhancementsSettings;
 
 // Lens-sampled depth of field: over several frames, the caller moves the camera to points of a virtual aperture and

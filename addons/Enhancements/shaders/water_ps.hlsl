@@ -145,8 +145,9 @@ float3 glint(float3 n, float3 v, float3 l, float3 light, float hidden, float cur
     float2 radii = float2(1, stretch) * (pixel_m * 0.5641896);
     uint level = uint(max(ceil(log2(2 * radii.y / kGlintCell)), 0));
     float cell = kGlintCell * exp2(float(level));
-    // Below one sparkle in a hundred thousand pixels the glint is too faint to matter.
-    [branch] if (density * area < 1e-5)
+    // Below one sparkle in a hundred thousand pixels the glint is too faint to matter; with the sparkles off, every glint
+    // is its mean.
+    [branch] if (density * area < 1e-5 || water_sparkles == 0)
         return mean_glint;
     // The brightest octaves are drawn as points, as many as an eighth of kGlintMost in a square as wide as the footprint
     // is long; the fainter ones, too many to draw, are their mean. Averaging every sparkle where a pixel held more than

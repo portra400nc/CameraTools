@@ -91,7 +91,7 @@ namespace enhancements
             && offsetof(EnhancementsSettings, ambient_color) == 400 && offsetof(EnhancementsSettings, tones) == 404
             && offsetof(EnhancementsSettings, lens_softness) == 412 && offsetof(EnhancementsSettings, auto_exposure) == 416
             && offsetof(EnhancementsSettings, sky) == 420 && offsetof(EnhancementsSettings, clouds) == 428 && offsetof(EnhancementsSettings, aerial) == 484
-            && offsetof(EnhancementsSettings, water) == 488 && offsetof(EnhancementsSettings, sunset) == 504 && offsetof(EnhancementsSettings, cloud_pattern) == 508 && offsetof(EnhancementsSettings, rain) == 512 && offsetof(EnhancementsSettings, mist) == 520 && offsetof(EnhancementsSettings, scene_light) == 528 && offsetof(EnhancementsSettings, transmission) == 532 && offsetof(EnhancementsSettings, grass) == 536 && sizeof(EnhancementsGrass) == 20 && offsetof(EnhancementsSettings, leaves) == 556 && offsetof(EnhancementsSettings, cloud_layers) == 560 && sizeof(EnhancementsCloudLayers) == 40 && offsetof(EnhancementsSettings, leaf_look) == 600 && offsetof(EnhancementsSettings, overcast_light) == 608 && offsetof(EnhancementsSettings, lens_glare) == 612 && sizeof(EnhancementsSettings) == 620);
+            && offsetof(EnhancementsSettings, water) == 488 && offsetof(EnhancementsSettings, sunset) == 504 && offsetof(EnhancementsSettings, cloud_pattern) == 508 && offsetof(EnhancementsSettings, rain) == 512 && offsetof(EnhancementsSettings, mist) == 520 && offsetof(EnhancementsSettings, scene_light) == 528 && offsetof(EnhancementsSettings, transmission) == 532 && offsetof(EnhancementsSettings, grass) == 536 && sizeof(EnhancementsGrass) == 20 && offsetof(EnhancementsSettings, leaves) == 556 && offsetof(EnhancementsSettings, cloud_layers) == 560 && sizeof(EnhancementsCloudLayers) == 40 && offsetof(EnhancementsSettings, leaf_look) == 600 && offsetof(EnhancementsSettings, overcast_light) == 608 && offsetof(EnhancementsSettings, lens_glare) == 612 && offsetof(EnhancementsSettings, water_sparkles) == 620 && sizeof(EnhancementsSettings) == 624);
         static_assert(ENHANCEMENTS_CLOUD_TYPE_STRATOCUMULUS == static_cast<int>(CloudType::stratocumulus) && ENHANCEMENTS_CLOUD_TYPE_STRATUS == static_cast<int>(CloudType::stratus)
             && ENHANCEMENTS_CLOUD_TYPE_CUMULONIMBUS == static_cast<int>(CloudType::cumulonimbus)
             && ENHANCEMENTS_CLOUD_TYPE_TOWERING == static_cast<int>(CloudType::towering) && ENHANCEMENTS_CLOUD_TYPE_COUNT == static_cast<int>(CloudType::count));
@@ -544,6 +544,8 @@ namespace enhancements
         }
         if (knows(offsetof(EnhancementsSettings, water) + offsetof(EnhancementsWater, size), sizeof raw.water.size))
             s.water.size = finite_or(raw.water.size, PhysicalWaterSettings {}.size, 0.25f, 4.0f);
+        if (knows(offsetof(EnhancementsSettings, water_sparkles), sizeof raw.water_sparkles))
+            s.water.sparkles = raw.water_sparkles.smooth == 0;
         if (knows(offsetof(EnhancementsSettings, sunset), sizeof raw.sunset))
             s.sky.sunset = finite_or(raw.sunset.strength, 0.0f, 0.0f, 1.0f);
         if (knows(offsetof(EnhancementsSettings, clouds), offsetof(EnhancementsClouds, type)))

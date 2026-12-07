@@ -250,6 +250,13 @@ namespace CameraToolsEnhancements
         public EnhancementsDiffusion Diffusion;
     }
 
+    // EnhancementsWaterSparkles in enhancements.h, field for field.
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct EnhancementsWaterSparkles
+    {
+        public uint Smooth;                 // 0 (the default) sparkles, 1 the glints' smooth mean
+    }
+
     // EnhancementsAutoExposure in enhancements.h, field for field.
     [StructLayout(LayoutKind.Sequential)]
     internal struct EnhancementsAutoExposure
@@ -450,6 +457,7 @@ namespace CameraToolsEnhancements
         public EnhancementsLeafLook LeafLook;
         public EnhancementsOvercastLight OvercastLight;
         public EnhancementsLensGlare LensGlare;
+        public EnhancementsWaterSparkles WaterSparkles;
 
         // The add-on's defaults: everything off, game targets upside down, and when switched on ambient level 0.6, AO
         // strength 0.5 at a 1 m radius, half that strength on grass, vegetation and foliage, full-strength contact
@@ -758,7 +766,7 @@ namespace CameraToolsEnhancements
     internal static class Enhancements
     {
         private const string ModuleName = "CameraToolsEnhancements.addon64";
-        private const uint Version = 65;
+        private const uint Version = 66;
         private const float LookInterval = 1f;
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]

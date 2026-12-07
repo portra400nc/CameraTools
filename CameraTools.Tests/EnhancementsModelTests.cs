@@ -13,8 +13,8 @@ internal static class EnhancementsModelTests
         var outside = new LensView(false, 1.6f, 1, ShotStage.None);
         var inside = new LensView(true, 1.6f, 1, ShotStage.None);
         EnhancementsSettings Settings(EnhancementValues values) => EnhancementsModel.Settings(values, outside);
-        check("the table holds 121 fields, each at its own id's place, with the master switch and sixteen effects' switches, and 23 of the depth of field",
-            EnhancementsModel.Fields.Length == 121 && EnhancementsModel.Fields.Select((field, at) => (int)field.Id == at).All(ok => ok)
+        check("the table holds 122 fields, each at its own id's place, with the master switch and sixteen effects' switches, and 23 of the depth of field",
+            EnhancementsModel.Fields.Length == 122 && EnhancementsModel.Fields.Select((field, at) => (int)field.Id == at).All(ok => ok)
             && EnhancementsModel.Fields.Count(field => field.Lens) == 23
             && string.Join(",", EnhancementsModel.Effects.Select(field => field.Label)) == "Ambient light,Contact shadows,Light through leaves,Leaf shading,Skill light,Grass,Soft sun shadows,Haze,Light shafts,Wet surfaces,Tone map,Lens flare,Physical sky,Physical water,Clouds,Weather");
         {
@@ -191,6 +191,9 @@ internal static class EnhancementsModelTests
                 Settings(physical.With(Enhancement.PhysicalWater, 1).With(Enhancement.WaterClarity, 2.5f).With(Enhancement.WaterWaves, 150f).With(Enhancement.WaterSize, 200f)).Water
                     is { Enabled: 1u, Clarity: 2.5f, Waves: 1.5f, Size: 2f }
                 && Settings(fresh.With(Enhancement.Enabled, 1).With(Enhancement.PhysicalWater, 1)).Water.Enabled == 0u && Settings(physical).Water.Enabled == 0u);
+            check("Sparkles is on by default under Physical water, and off sends the smooth sheen",
+                Field(Enhancement.WaterSparkles) is { Kind: EnhancementKind.Switch, Effect: Enhancement.PhysicalWater, Default: 1f, Label: "Sparkles" }
+                && Settings(physical).WaterSparkles.Smooth == 0u && Settings(physical.With(Enhancement.WaterSparkles, 0)).WaterSparkles.Smooth == 1u);
             check("Distance haze reaches the aerial block while the physical sky runs, at 8 by default, and shows Off at 0",
                 Settings(physical).Aerial.Distance == 8f && Settings(physical.With(Enhancement.DistanceHaze, 20f)).Aerial.Distance == 20f
                 && Settings(fresh.With(Enhancement.DistanceHaze, 20f)).Aerial.Distance == 0f
@@ -312,7 +315,7 @@ internal static class EnhancementsModelTests
             check("the values write as name=number pairs and read back the same",
                 text.StartsWith("Enabled=0;AmbientLight=0;AmbientLevel=0.6;AmbientColor=1;AmbientOcclusion=0.5;AmbientOcclusionRadius=1;") && text.Contains(";Haze=1;HazeDensity=2.5;")
                 && text.Contains(";ToneMap=0;ToneMapCurve=1;ToneMapExposure=0;ToneMapAutoExposure=0;ToneMapBloom=1;ToneMapSaturation=1;ToneMapContrast=1;ToneMapShadows=0;ToneMapHighlights=0;LensFlare=0;LensFlareSource=0;")
-                && text.Contains(";LensFlareWarmth=0.5;LensFlareRedFringe=1;LensFlareTexture=1;PhysicalSky=0;Sunlight=0;SkyHaziness=0.1;SunsetColor=0;DistanceHaze=8;NightBrightness=85;HideGameMist=1;PhysicalWater=0;WaterClarity=6;WaterWaves=100;WaterSize=100;Clouds=0;")
+                && text.Contains(";LensFlareWarmth=0.5;LensFlareRedFringe=1;LensFlareTexture=1;PhysicalSky=0;Sunlight=0;SkyHaziness=0.1;SunsetColor=0;DistanceHaze=8;NightBrightness=85;HideGameMist=1;PhysicalWater=0;WaterClarity=6;WaterWaves=100;WaterSize=100;WaterSparkles=1;Clouds=0;")
                 && text.EndsWith(";HighlightDiscs=0;HighlightBoost=2;HighlightThreshold=2;BokehContrast=0;LensSoftness=0;LensGlare=0;DiffusionFilter=0")
                 && EnhancementsModel.Parse(text, skipped).Equals(fresh.With(Enhancement.Haze, 1f).With(Enhancement.HazeDensity, 2.5f)) && skipped.Count == 0);
             var partial = EnhancementsModel.Parse("Haze=1; nonsense; Fog=3; HazeDensity=x; ToneMapBloom=0", skipped);
