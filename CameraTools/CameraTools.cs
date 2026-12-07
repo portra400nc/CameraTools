@@ -22,6 +22,8 @@ namespace CameraTools
         public static Freecam freecam;
         public static bool freecamActive;
         private static bool callbacksRegistered;
+        private static Camera.CameraCallback preCull;
+        private static Canvas.WillRenderCanvases willRender;
         private static bool preCullSeen;
         private static readonly HashSet<string> logged = new();
         private static MelonPreferences_Entry<bool> pauseInFreecam;
@@ -56,6 +58,53 @@ namespace CameraTools
         public override void OnApplicationQuit()
         {
             Gamepad.StopRumble();
+        }
+
+        // The loader's hot reload replaces CameraTools with a new copy. The old copy gives the camera back and stops
+        // every callback and thread, so none of its code runs once the new copy starts, and it removes the objects it
+        // made, which the new copy makes again.
+        public override void OnDeinitializeMelon()
+        {
+            SetFreecam(false);
+            // The HUD shows again only in a frame's update, and the old copy gets no more frames.
+            GameHud.Update(false);
+            if (preCull != null)
+                Camera.onPreCull = Camera.onPreCull - preCull;
+            if (willRender != null)
+                Canvas.remove_willRenderCanvases(willRender);
+            preCull = null;
+            willRender = null;
+            callbacksRegistered = false;
+            Gamepad.Stop();
+            DestroyOwnObjects();
+        }
+
+        [DevCommand("probe.precull", "TEMP: Camera.onPreCull's invocation list and a trial removal of CameraTools' callback.")]
+        private static object ProbePreCull()
+        {
+            var list = Camera.onPreCull?.GetInvocationList();
+            var entries = new List<object>();
+            if (list != null)
+                foreach (var d in list)
+                    entries.Add(new { ptr = d.Pointer.ToString("X"), target = d.m_target?.Pointer.ToString("X"), method = d.method.ToString("X"), method_ptr = d.method_ptr.ToString("X"), same = preCull != null && d.Pointer == preCull.Pointer, equals = preCull != null && d.Equals(preCull) });
+            var after = preCull == null || Camera.onPreCull == null ? null : (Camera.onPreCull - preCull)?.GetInvocationList();
+            return new { count = list?.Length ?? 0, mine = preCull?.Pointer.ToString("X"), mine_target = preCull?.m_target?.Pointer.ToString("X"), entries, after_remove = after?.Length ?? 0 };
+        }
+
+        // Every root object whose name starts with "CameraTools", in the loaded scenes and among the objects kept
+        // across scene loads.
+        private static void DestroyOwnObjects()
+        {
+            var scenes = new List<UnityEngine.SceneManagement.Scene>();
+            for (int index = 0; index < UnityEngine.SceneManagement.SceneManager.sceneCount; index++)
+                scenes.Add(UnityEngine.SceneManagement.SceneManager.GetSceneAt(index));
+            var probe = new GameObject("CameraTools probe");
+            UnityEngine.Object.DontDestroyOnLoad(probe);
+            scenes.Add(probe.scene);
+            foreach (var scene in scenes.Where(scene => scene.isLoaded))
+                foreach (GameObject root in scene.GetRootGameObjects())
+                    if (root.name.StartsWith("CameraTools"))
+                        UnityEngine.Object.DestroyImmediate(root);
         }
 
         // Genshin's OnUpdate comes from a frame hook that appears to stop while the game speed is 0, and the game moves
@@ -301,11 +350,12 @@ namespace CameraTools
             if (callbacksRegistered)
                 return;
             callbacksRegistered = true;
-            Camera.CameraCallback preCull = new Action<Camera>(OnPreCull);
+            preCull = new Action<Camera>(OnPreCull);
             Camera.onPreCull = Camera.onPreCull == null ? preCull : Camera.onPreCull + preCull;
             try
             {
-                Canvas.add_willRenderCanvases(new Action(OnWillRenderCanvases));
+                willRender = new Action(OnWillRenderCanvases);
+                Canvas.add_willRenderCanvases(willRender);
             }
             catch (Exception e)
             {

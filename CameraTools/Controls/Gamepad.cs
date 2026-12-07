@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Runtime.InteropServices;
 using UnityEngine;
 
@@ -58,9 +59,21 @@ namespace CameraTools
         private static float nextScan;
         private static float rumbleUntil;
 
+        // A thread reads the pads every 4 ms and keeps every button held and every press since the last frame. Read once a
+        // frame, a tap shorter than a frame was lost, and at 20 fps a release and the next press fell in one frame and made
+        // one press of two quick taps.
+        private static readonly object gate = new();
+        private static Thread reader;
+        private static PadState latest;
+        private static PadButtons heldSinceFrame, downSinceFrame;
+        private static readonly int[] pressesSinceFrame = new int[32], presses = new int[32];
+
         public static PadState Current { get; private set; }
         public static PadState Previous { get; private set; }
         public static bool Connected => Array.IndexOf(connected, true) >= 0;
+
+        // How many times one button went down between the last frame and this one.
+        public static int Presses(PadButtons button) => presses[BitOperations.TrailingZeroCount((uint)button)];
 
         // Polling an empty slot is slow, so a missing pad is looked for at most every two seconds.
         public static void Poll()
@@ -73,6 +86,56 @@ namespace CameraTools
 
             if (Time.unscaledTime >= nextScan)
                 Scan();
+            if (reader == null)
+            {
+                reader = new Thread(ReadLoop) { IsBackground = true, Name = "CameraTools pad" };
+                reader.Start();
+            }
+            lock (gate)
+            {
+                Current = latest with { Buttons = latest.Buttons | heldSinceFrame, Down = downSinceFrame };
+                heldSinceFrame = downSinceFrame = PadButtons.None;
+                Array.Copy(pressesSinceFrame, presses, presses.Length);
+                Array.Clear(pressesSinceFrame);
+            }
+            if (!Connected)
+                rumbleUntil = 0;
+
+            if (rumbleUntil > 0 && Time.unscaledTime >= rumbleUntil)
+                StopRumble();
+        }
+
+        private static volatile bool stopping;
+
+        // Ends the reading thread, for hot reload.
+        public static void Stop()
+        {
+            stopping = true;
+            reader?.Join(200);
+            reader = null;
+            StopRumble();
+        }
+
+        private static void ReadLoop()
+        {
+            while (!stopping)
+            {
+                var state = ReadSlots();
+                lock (gate)
+                {
+                    var down = state.Buttons & ~latest.Buttons;
+                    for (var bits = (uint)down; bits != 0; bits &= bits - 1)
+                        pressesSinceFrame[BitOperations.TrailingZeroCount(bits)]++;
+                    downSinceFrame |= down;
+                    latest = state;
+                    heldSinceFrame |= state.Buttons;
+                }
+                Thread.Sleep(4);
+            }
+        }
+
+        private static PadState ReadSlots()
+        {
             PadState? merged = null;
             for (uint index = 0; index < connected.Length; index++)
             {
@@ -86,12 +149,7 @@ namespace CameraTools
                 var state = Read(raw);
                 merged = merged is { } other ? Merge(other, state) : state;
             }
-            Current = merged ?? default;
-            if (merged == null)
-                rumbleUntil = 0;
-
-            if (rumbleUntil > 0 && Time.unscaledTime >= rumbleUntil)
-                StopRumble();
+            return merged ?? default;
         }
 
         public static void Rumble()

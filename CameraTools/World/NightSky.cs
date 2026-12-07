@@ -82,7 +82,7 @@ namespace CameraTools
             return 0.2126f * linear.r + 0.7152f * linear.g + 0.0722f * linear.b;
         }
 
-        // Sets the day count, for the probe until the World tab has a row.
+        // Sets the day count, for tests until the World tab has a row.
         public static void SetDays(int value)
         {
             days = value;
@@ -234,12 +234,12 @@ namespace CameraTools
             Enhancements.SetGameLights(EnhancementsShot.GameLightsNear(camera.transform.position, SceneLights.Current));
         }
 
-        // The ambient pass's multiple this frame, for the probe.
+        // The ambient pass's multiple this frame, for tests.
         public static float AmbientScale { get; private set; } = 1f;
 
         // The share of the game's light the characters keep this frame: 1 while the physical sky is off.
         public static float CharacterScale { get; private set; } = 1f;
-        // For the probe: the game's lamps' light on the active character, and the share of the sky it sees.
+        // For tests: the game's lamps' light on the active character, and the share of the sky it sees.
         public static float LampLight { get; private set; }
         public static float SkyOpenness { get; private set; } = 1f;
 

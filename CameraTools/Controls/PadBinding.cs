@@ -41,6 +41,9 @@ namespace CameraTools
     public readonly record struct PadState(PadButtons Buttons, float LeftX, float LeftY, float RightX, float RightY,
         float LeftTrigger, float RightTrigger)
     {
+        // The buttons that went down since the frame before, though some may be up again.
+        public PadButtons Down { get; init; }
+
         public float Axis(PadAxis axis) => axis switch
         {
             PadAxis.LeftStickUp => Math.Max(LeftY, 0f),
@@ -121,7 +124,7 @@ namespace CameraTools
         {
             if (Axis != PadAxis.None)
                 return Held(state) && !Held(previous);
-            return Held(state) && (state.Buttons & ~previous.Buttons & Chord) != 0;
+            return Held(state) && (state.Down & Chord) != 0;
         }
     }
 }

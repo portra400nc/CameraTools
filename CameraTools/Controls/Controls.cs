@@ -108,14 +108,23 @@ namespace CameraTools
             MelonPreferences.Save();
         }
 
-        // After Gamepad.Poll. Unity may also report a pad button as a key, so the pad wins a tie. On the Deck, holding LB or
-        // RB switched the hints to the keyboard until release, so a held button or tilted stick counts as pad use every frame.
+        // After Gamepad.Poll. Unity reports pad buttons as joystick keys, at times a frame after XInput, so those are not
+        // keyboard use. On the Deck, holding LB or RB switched the hints to the keyboard until release, so a held button or
+        // tilted stick counts as pad use every frame.
         public static void Update()
         {
-            if (!TextCapture && Input.anyKeyDown || Input.GetAxis("Mouse X") != 0f || Input.GetAxis("Mouse Y") != 0f)
+            if (!TextCapture && Input.anyKeyDown && !JoystickKeyDown() || Input.GetAxis("Mouse X") != 0f || Input.GetAxis("Mouse Y") != 0f)
                 lastUsed = InputDevice.Keyboard;
             if (Gamepad.Current != Gamepad.Previous || Gamepad.Current != default)
                 lastUsed = InputDevice.Pad;
+        }
+
+        private static bool JoystickKeyDown()
+        {
+            for (var key = KeyCode.JoystickButton0; key <= KeyCode.JoystickButton19; key++)
+                if (Input.GetKeyDown(key))
+                    return true;
+            return false;
         }
 
         public static (KeyCode Key, PadBinding Pad) Binding(CamAction action) => (keys[(int)action], pads[(int)action]);

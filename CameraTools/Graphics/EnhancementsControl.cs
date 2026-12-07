@@ -256,7 +256,7 @@ namespace CameraTools
 
         private static void Change(Enhancement id, float value) => Set(EnhancementsModel.Edit(Values, id, value));
 
-        // The Sunlight row from the probe's A/B switch.
+        // The Sunlight row from an A/B switch for tests.
         public static void SetSunlight(int choice) => Change(Enhancement.Sunlight, choice);
 
         // Every switch and value of the category back to its default: everything off. The depth of field has no row here
