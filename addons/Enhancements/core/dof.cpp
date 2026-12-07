@@ -264,8 +264,8 @@ namespace enhancements
         }
 
         // Each pyramid level's share of the light (shaders/dof.hlsli's glare). Level m read through its B-spline is the
-        // picture under a Gaussian of variance 11/12 + 5/12 4^(m+1) render pixels: the half size's 4x4 box, each mip's 2x2
-        // and the spline. It takes each profile's light between the radii halfway, geometrically, to its neighbors' mean
+        // picture under a Gaussian of variance 11/12 4^(m+1) - 7/12 render pixels: each level's degree-6 B-spline weights,
+        // 7/4 of a texel below squared, and the spline's third of a texel squared. It takes each profile's light between the radii halfway, geometrically, to its neighbors' mean
         // radii, sigma sqrt(pi / 2); level 0 from the center, the coarsest the picture has (at most kDofGlareLevels) to
         // infinity.
         void glare_levels(const DepthOfFieldSettings &s, Size render, uint32_t half_w, uint32_t half_h, float (&levels)[kDofGlareLevels])
@@ -275,7 +275,7 @@ namespace enhancements
             const uint32_t count = std::min<uint32_t>(kDofGlareLevels, 1 + static_cast<uint32_t>(std::log2(double(std::max(half_w, half_h)))));
             const double to_rows = kDofSoftnessRows / double(render.height);
             const auto mean_radius = [to_rows](uint32_t level) {
-                return std::sqrt((11.0 + 5.0 * std::pow(4.0, level + 1)) / 12.0) * std::sqrt(3.14159265358979 / 2) * to_rows;
+                return std::sqrt((11.0 * std::pow(4.0, level + 1) - 7.0) / 12.0) * std::sqrt(3.14159265358979 / 2) * to_rows;
             };
             double inner = 0;
             for (uint32_t m = 0; m < count; m++)
@@ -572,6 +572,50 @@ namespace enhancements
             return bad;
         }
 
+        // The glare's levels above levels' first, each from the one below through dof_glare_down's weights, as
+        // dof_glare_mip_ps.hlsl draws them: each halves, rounded down, stored as R16F. Returns how many channels are not
+        // finite.
+        uint32_t glare_mips(std::vector<std::vector<shader::float4>> &levels, std::vector<shader::uint2> &sizes)
+        {
+            uint32_t bad = 0;
+            while (sizes.back().x > 1 || sizes.back().y > 1)
+            {
+                const shader::uint2 below = sizes.back(), size = { std::max(1u, below.x / 2), std::max(1u, below.y / 2) };
+                const std::vector<shader::float4> &from = levels.back();
+                // SampleLevel with a linear sampler that clamps, at a position in the level below's texels.
+                const auto sample = [&from, below](float px, float py) {
+                    const float x = px - 0.5f, y = py - 0.5f;
+                    const int x0 = int(std::floor(x)), y0 = int(std::floor(y));
+                    const float fx = x - std::floor(x), fy = y - std::floor(y);
+                    shader::float4 c;
+                    for (int j = 0; j < 2; j++)
+                        for (int i = 0; i < 2; i++)
+                        {
+                            const int xi = std::clamp(x0 + i, 0, int(below.x) - 1), yi = std::clamp(y0 + j, 0, int(below.y) - 1);
+                            c = c + from[size_t(yi) * below.x + size_t(xi)] * ((i == 0 ? 1 - fx : fx) * (j == 0 ? 1 - fy : fy));
+                        }
+                    return c;
+                };
+                std::vector<shader::float4> level(size_t(size.x) * size.y);
+                for (uint32_t y = 0; y < size.y; y++)
+                    for (uint32_t x = 0; x < size.x; x++)
+                    {
+                        const float cx = float(x) * 2 + 1, cy = float(y) * 2 + 1;
+                        shader::float4 sum;
+                        const float at[4] = { -2.625f, -0.875f, 0.875f, 2.625f }, w[4] = { 8, 56, 56, 8 };
+                        for (int j = 0; j < 4; j++)
+                            for (int i = 0; i < 4; i++)
+                                sum = sum + sample(cx + at[i], cy + at[j]) * (w[i] * w[j]);
+                        sum = sum * (1.0f / 16384.0f);
+                        level[size_t(y) * size.x + x] = shader::float4(sum.x, sum.y, sum.z, 0.0f);
+                    }
+                bad += store_half(level);
+                levels.push_back(std::move(level));
+                sizes.push_back(size);
+            }
+            return bad;
+        }
+
         void set_constants(const DofConstants &c)
         {
             const auto f4 = [](const float *v) { return shader::float4(v[0], v[1], v[2], v[3]); };
@@ -614,7 +658,7 @@ namespace enhancements
                 thread.join();
         }
 
-        // The chain's picture through dof_glare_down_ps.hlsl, its mips and dof_glare_ps.hlsl, while the glare is on.
+        // The chain's picture through dof_glare_down_ps.hlsl, dof_glare_mip_ps.hlsl and dof_glare_ps.hlsl, while the glare is on.
         // stored: the picture lies in the chain's R16F target, which only the scene does not while the rest is off.
         DofOutput glared(DofOutput out, Size size, const DofConstants &c, bool stored)
         {
@@ -633,7 +677,7 @@ namespace enhancements
             t.glare = { std::vector<float4>(size_t(half.x) * half.y) };
             t.glare_sizes = { half };
             draw(half.x, half.y, c, t, [&t, half](uint32_t x, uint32_t y) { t.glare[0][size_t(y) * half.x + x] = dof_glare_down(int2(int(x), int(y))); });
-            out.nonfinite += store_half(t.glare[0]) + generate_mips(t.glare, t.glare_sizes);
+            out.nonfinite += store_half(t.glare[0]) + glare_mips(t.glare, t.glare_sizes);
             out.rgb.resize(lit.rgb.size());
             const uint32_t width = size.width;
             draw(width, size.height, c, t, [&out, width](uint32_t x, uint32_t y) {

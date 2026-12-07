@@ -22,6 +22,7 @@
 #include <d3d11_1.h>
 #include <wrl/client.h>
 
+#include <algorithm>
 #include <array>
 #include <memory>
 #include <string>
@@ -189,6 +190,31 @@ namespace enhancements
         ComPtr<ID3D11RenderTargetView> rtv_;
         ComPtr<ID3D11RenderTargetView> layer_rtvs_[kScratchLayers - 1];
         ComPtr<ID3D11UnorderedAccessView> uav_;
+    };
+
+    // A texture with its whole mip chain that our shaders draw a level at a time: each level has an RTV, and an SRV of it
+    // alone to read while the next is drawn; the whole SRV reads them all.
+    class Pyramid
+    {
+    public:
+        static constexpr UINT kMaxLevels = 16;
+        // false when creation failed, as Scratch::sync.
+        bool sync(ID3D11Device *device, Size size, DXGI_FORMAT format);
+        ID3D11ShaderResourceView *srv() const { return srv_.Get(); }
+        ID3D11ShaderResourceView *srv(UINT level) const { return level_srvs_[level].Get(); }
+        ID3D11RenderTargetView *rtv(UINT level) const { return level_rtvs_[level].Get(); }
+        UINT levels() const { return levels_; }
+        // A level's size: each halves the one below, rounded down, as mips do.
+        Size size(UINT level) const { return { std::max(1u, size_.width >> level), std::max(1u, size_.height >> level) }; }
+
+    private:
+        Size size_;
+        DXGI_FORMAT format_ = DXGI_FORMAT_UNKNOWN;
+        UINT levels_ = 0;
+        ComPtr<ID3D11Texture2D> texture_;
+        ComPtr<ID3D11ShaderResourceView> srv_;
+        ComPtr<ID3D11ShaderResourceView> level_srvs_[kMaxLevels];
+        ComPtr<ID3D11RenderTargetView> level_rtvs_[kMaxLevels];
     };
 
     // A back buffer copy for the comparison capture in a CPU-readable texture, read presents later so the copy is done
@@ -710,7 +736,7 @@ namespace enhancements
         ComPtr<ID3D11ComputeShader> dof_scatter_cs_, cloud_shape_cs_, cloud_sky_cs_;
         ComPtr<ID3D11PixelShader> ao_ps_, ambient_ps_, ambient_specular_ps_, contact_ps_, contact_shadows_ps_, sun_ps_, sun_shadows_ps_, atmosphere_ps_, cloud_map_ps_, clouds_ps_, cloud_sky_ps_, cloud_shadows_ps_, clouds_apply_ps_, clouds_resolve_ps_, clouds_painted_ps_,
             tonemap_ps_, view_ps_, accumulate_ps_, present_ps_, trails_delta_ps_, trails_ps_, lift_ps_, wetness_ps_, shafts_ps_, light_shafts_ps_, traced_lights_ps_, character_light_ps_, character_pool_ps_, character_pool_coarse_ps_, character_shadow_ps_, character_sun_ps_, grass_capture_ps_, grass_ps_, grass_apply_ps_, character_balance_ps_, character_balance_adapt_ps_, sky_dome_view_ps_, game_clouds_ps_, game_cloud_layer_ps_, sky_direction_ps_, apply_trace_ps_, gather_average_ps_, gather_filter_ps_, gather_noise_ps_, gather_fit_ps_, gather_refine_ps_,
-            apply_gather_ps_, reflect_apply_ps_, dof_focus_ps_, dof_prefilter_ps_, dof_tiles_ps_, dof_dilate_ps_, dof_gather_ps_, dof_post_ps_, dof_composite_ps_, dof_soften_ps_, dof_glare_down_ps_, dof_glare_ps_, dof_behind_ps_,
+            apply_gather_ps_, reflect_apply_ps_, dof_focus_ps_, dof_prefilter_ps_, dof_tiles_ps_, dof_dilate_ps_, dof_gather_ps_, dof_post_ps_, dof_composite_ps_, dof_soften_ps_, dof_glare_down_ps_, dof_glare_mip_ps_, dof_glare_ps_, dof_behind_ps_,
             dof_sprite_ps_, dof_lift_ps_, dof_display_in_ps_, dof_display_out_ps_, dof_near_ps_, dof_near_mask_ps_, dof_near_fill_ps_, flare_visibility_ps_, flare_ps_,
             dng_ps_, dng_flare_ps_, exposure_meter_ps_, exposure_adapt_ps_;
         ComPtr<ID3D11SamplerState> point_, linear_, lit_compare_, wrap_, anisotropic_wrap_;
@@ -971,7 +997,7 @@ namespace enhancements
         Scratch dof_near_layer_;    // half size, R16G16B16A16_FLOAT: dof_near_ps's near plane, premultiplied, and its alpha
         Scratch dof_soft_;          // full size, R16G16B16A16_FLOAT: the lens softness's scene, which the blur reads
         Scratch dof_unglared_;      // full size, R16G16B16A16_FLOAT: the chain's picture before the glare
-        Scratch dof_glare_;         // half size with mips, R16G16B16A16_FLOAT: the glare's pyramid
+        Pyramid dof_glare_;         // half size, R16G16B16A16_FLOAT: the glare's pyramid
         // The display place: the main depth at the bloom step; at the back buffer's size, its decoded color (R16G16B16A16_FLOAT,
         // with its alpha), the main depth resampled (R32_FLOAT) and the composite (R16G16B16A16_FLOAT); and the autofocus there.
         Mirror dof_depth_;

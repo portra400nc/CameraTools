@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <iterator>
 #include <string>
+#include <utility>
 
 using namespace enhancements;
 
@@ -469,20 +470,21 @@ int main(int argc, char **argv)
         float levels = 0;
         for (const float share : glare.glare)
             levels += share;
-        check("lens glare 1 spreads 2% of the light over the 10 levels a 512x256 pyramid has: 1.32% into the finest, none past the coarsest",
-            near(levels, 0.02f, 1e-7f) && near(glare.glare[0], 0.013184f, 1e-6f) && glare.glare[9] > 0 && glare.glare[10] == 0 && glare.glare[11] == 0);
+        check("lens glare 1 spreads 2% of the light over the 10 levels a 512x256 pyramid has: 1.41% into the finest, none past the coarsest",
+            near(levels, 0.02f, 1e-7f) && near(glare.glare[0], 0.014135f, 1e-6f) && glare.glare[9] > 0 && glare.glare[10] == 0 && glare.glare[11] == 0);
         bool falls = true;
         for (uint32_t x = 512; x + 1 < width; x++)
             falls = falls && green(glared, x + 1, 256) <= green(glared, x, 256);
         check("through lens glare 1 a point keeps 98.3% of its light, the 98% the glare leaves and the finest level's share of it, falls off "
-              "to the frame's edge without a step up, and the frame keeps its light within 0.001%",
-            near(float(kept(glared)), 0.983f, 0.0005f) && kept(glared) > 0.98f && falls && std::fabs(sum_green(glared) - 1) < 1e-5 && glared.nonfinite == 0);
+              "to the frame's edge without a step up, and the frame keeps its light within 0.01%",
+            near(float(kept(glared)), 0.983f, 0.0005f) && kept(glared) > 0.98f && falls && std::fabs(sum_green(glared) - 1) < 1e-4 && glared.nonfinite == 0);
         lens.glare = 0;
         lens.diffusion = Diffusion::black_mist_half;
         const DofOutput mist = render_dof(point, *dof_constants(lens, camera, point.size, true, 0, 0), 0);
-        check("Black mist 1/2 keeps 81% at the point and spreads 11% within 40 pixels of a 2160-row picture, where lens glare 1 spreads 1.4%",
-            near(float(kept(mist)), 0.8098f, 0.001f) && near(float(within(mist, 9.48f)), 0.110f, 0.002f) && near(float(within(glared, 9.48f)), 0.0141f, 0.0005f)
-                && std::fabs(sum_green(mist) - 1) < 1e-4);
+        check("Black mist 1/2 keeps 81% at the point and spreads 12.3% within 40 pixels of a 2160-row picture, where lens glare 1 spreads 1.5%, "
+              "and the frame keeps its light within 0.1%",
+            near(float(kept(mist)), 0.8098f, 0.001f) && near(float(within(mist, 9.48f)), 0.1233f, 0.002f) && near(float(within(glared, 9.48f)), 0.0150f, 0.0005f)
+                && std::fabs(sum_green(mist) - 1) < 1e-3);
         lens.glare = 1;
         lens.diffusion = Diffusion::black_mist_quarter;
         float both = 0;
@@ -501,8 +503,30 @@ int main(int argc, char **argv)
             sunlit.rgb[i] = sunlit.rgb[i] > 0 ? 1000 : 1;
         lens.diffusion = Diffusion::black_mist_half;
         const DofOutput lit = render_dof(sunlit, *dof_constants(lens, camera, point.size, true, 0, 0), 0);
-        check("under Black mist 1/2 a white frame stays white 200 pixels from the sun and the sun lifts the white 8 pixels away by 63%",
-            near(green(lit, 312, 256), 1, 0.002f) && near(green(lit, 520, 256), 1.63f, 0.02f));
+        check("under Black mist 1/2 a white frame stays white 200 pixels from the sun and the sun lifts the white 8 pixels away by 67%",
+            near(green(lit, 312, 256), 1, 0.002f) && near(green(lit, 520, 256), 1.67f, 0.02f));
+        // A one-pixel sun at eight places 5 pixels apart across and 3 down, as a turning camera moves it over the pyramid's
+        // texels: the glow around it keeps its brightness at each distance, or the sun's glow swells and shrinks as it moves.
+        // Under GenerateMips' 2x2 means it swung tenfold.
+        float steadiest = 1;
+        for (const auto &[ox, oy] : { std::pair(3u, 0u), std::pair(0u, 6u), std::pair(12u, 0u), std::pair(17u, 17u), std::pair(0u, 40u) })
+        {
+            float low = INFINITY, high = 0;
+            for (int k = 0; k < 8; k++)
+            {
+                DofImage moved = point;
+                std::fill(moved.rgb.begin(), moved.rgb.end(), 0.0f);
+                const uint32_t px = 480 + uint32_t(k) * 5, py = 220 + uint32_t(k) * 3;
+                for (int c = 0; c < 3; c++)
+                    moved.rgb[(size_t(py) * width + px) * 3 + c] = 1;
+                const float v = green(render_dof(moved, *dof_constants(lens, camera, point.size, true, 0, 0), 0), px + ox, py + oy);
+                low = std::min(low, v);
+                high = std::max(high, v);
+            }
+            steadiest = std::min(steadiest, low / high);
+        }
+        check("under Black mist 1/2 the glow 3 to 40 pixels around a one-pixel sun moving over the pyramid keeps its brightness within 10%",
+            steadiest > 0.9f);
     }
     {
         Scene edge(30);

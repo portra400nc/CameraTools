@@ -631,6 +631,46 @@ namespace enhancements
         return true;
     }
 
+    bool Pyramid::sync(ID3D11Device *device, Size size, DXGI_FORMAT format)
+    {
+        if (texture_ && size == size_ && format == format_)
+            return true;
+        *this = Pyramid {};
+        UINT levels = 1;
+        while (levels < kMaxLevels && ((size.width >> levels) > 0 || (size.height >> levels) > 0))
+            levels++;
+        D3D11_TEXTURE2D_DESC desc = {};
+        desc.Width = size.width;
+        desc.Height = size.height;
+        desc.MipLevels = levels;
+        desc.ArraySize = 1;
+        desc.Format = format;
+        desc.SampleDesc.Count = 1;
+        desc.Usage = D3D11_USAGE_DEFAULT;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+        if (FAILED(device->CreateTexture2D(&desc, nullptr, &texture_)) || FAILED(device->CreateShaderResourceView(texture_.Get(), nullptr, &srv_)))
+            return *this = Pyramid {}, false;
+        for (UINT level = 0; level < levels; level++)
+        {
+            D3D11_SHADER_RESOURCE_VIEW_DESC read = {};
+            read.Format = format;
+            read.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+            read.Texture2D.MostDetailedMip = level;
+            read.Texture2D.MipLevels = 1;
+            D3D11_RENDER_TARGET_VIEW_DESC write = {};
+            write.Format = format;
+            write.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+            write.Texture2D.MipSlice = level;
+            if (FAILED(device->CreateShaderResourceView(texture_.Get(), &read, &level_srvs_[level]))
+                || FAILED(device->CreateRenderTargetView(texture_.Get(), &write, &level_rtvs_[level])))
+                return *this = Pyramid {}, false;
+        }
+        size_ = size;
+        format_ = format;
+        levels_ = levels;
+        return true;
+    }
+
     bool Staging::copy_from(ID3D11Device *device, ID3D11DeviceContext *context, ID3D11Resource *back_buffer)
     {
         ComPtr<ID3D11Texture2D> game;
@@ -937,6 +977,7 @@ namespace enhancements
             && SUCCEEDED(device->CreatePixelShader(kDofCompositePs, sizeof kDofCompositePs, nullptr, &made.dof_composite_ps_))
             && SUCCEEDED(device->CreatePixelShader(kDofSoftenPs, sizeof kDofSoftenPs, nullptr, &made.dof_soften_ps_))
             && SUCCEEDED(device->CreatePixelShader(kDofGlareDownPs, sizeof kDofGlareDownPs, nullptr, &made.dof_glare_down_ps_))
+            && SUCCEEDED(device->CreatePixelShader(kDofGlareMipPs, sizeof kDofGlareMipPs, nullptr, &made.dof_glare_mip_ps_))
             && SUCCEEDED(device->CreatePixelShader(kDofGlarePs, sizeof kDofGlarePs, nullptr, &made.dof_glare_ps_))
             && SUCCEEDED(device->CreatePixelShader(kDofBehindPs, sizeof kDofBehindPs, nullptr, &made.dof_behind_ps_))
             && SUCCEEDED(device->CreatePixelShader(kDofNearPs, sizeof kDofNearPs, nullptr, &made.dof_near_ps_))
@@ -2934,7 +2975,7 @@ namespace enhancements
             && dof_near_filled_.sync(d, half, DXGI_FORMAT_R16G16B16A16_FLOAT, true, false, kScratchLayers)
             && dof_near_cover_.sync(d, half, DXGI_FORMAT_R16G16_FLOAT)
             && (!(dof.eye[2] > 0 && dof.eye[3] > 0) || dof_soft_.sync(d, { dof.counts[1], dof.counts[2] }, DXGI_FORMAT_R16G16B16A16_FLOAT))
-            && (!(dof.glare[0] > 0) || (dof_glare_.sync(d, half, DXGI_FORMAT_R16G16B16A16_FLOAT, true)
+            && (!(dof.glare[0] > 0) || (dof_glare_.sync(d, half, DXGI_FORMAT_R16G16B16A16_FLOAT)
                 && (!(dof.eye[2] > 0 || dof.eye[3] > 0) || dof_unglared_.sync(d, { dof.counts[1], dof.counts[2] }, DXGI_FORMAT_R16G16B16A16_FLOAT))));
     }
 
@@ -2973,9 +3014,14 @@ namespace enhancements
         {
             c->OMSetRenderTargets(0, nullptr, nullptr);
             ID3D11ShaderResourceView *const down_in[] = { soften || blur ? dof_unglared_.srv() : scene };
-            draw_fullscreen(dof_glare_down_ps_.Get(), down_in, 1, dof_glare_.rtv(), { dof.sizes[0], dof.sizes[1] });
+            draw_fullscreen(dof_glare_down_ps_.Get(), down_in, 1, dof_glare_.rtv(0), dof_glare_.size(0));
+            for (UINT level = 1; level < dof_glare_.levels(); level++)
+            {
+                c->OMSetRenderTargets(0, nullptr, nullptr);
+                ID3D11ShaderResourceView *const below[] = { dof_glare_.srv(level - 1) };
+                draw_fullscreen(dof_glare_mip_ps_.Get(), below, 1, dof_glare_.rtv(level), dof_glare_.size(level));
+            }
             c->OMSetRenderTargets(0, nullptr, nullptr);
-            c->GenerateMips(dof_glare_.srv());
             ID3D11ShaderResourceView *const glare_in[] = { down_in[0], dof_glare_.srv() };
             draw_fullscreen(dof_glare_ps_.Get(), glare_in, 2, out, size);
         }

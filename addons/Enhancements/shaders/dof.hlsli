@@ -31,7 +31,8 @@
 //                   their levels
 //   DOF_NEAR:       the same over dof_near_fill's, dof_load_dilated
 //   DOF_SOFTEN:     dof_load_scene
-//   DOF_GLARE_DOWN: dof_sample_scene, the picture the glare spreads
+//   DOF_GLARE_DOWN: dof_sample_scene, the picture the glare spreads, or the level below the one drawn, bilinear at a
+//                   position in its texels
 //   DOF_GLARE:      dof_load_scene, the same, and float3 dof_sample_glare(float2 uv, float lod), bilinear in a level of the
 //                   glare's pyramid
 //   DOF_COMPOSITE:  dof_load_scene, dof_load_depth, dof_load_far, dof_load_near (the post-filter's, with the sprites),
@@ -1165,15 +1166,27 @@ float3 dof_soften(int2 pixel)
 #endif
 
 #ifdef DOF_GLARE_DOWN
-// A texel of the glare's pyramid at half size: the full-size picture under a 4x4 box, four bilinear reads around its
-// center, so the mips generated from it start smooth.
+// A texel of a level of the glare's pyramid from the level below, or the half size's from the full-size picture: the
+// 8x8 texels below it weighted 1 7 21 35 35 21 7 1 across each axis, sixteen bilinear reads. The weights are the degree-6
+// B-spline's at half the size, so every texel below gives half its light to the texels over it, centered where it lies
+// and spread as wide wherever it lies, and the levels hold little of the steps between texels: a small bright light,
+// such as the sun, keeps its glow as it moves across the texels. GenerateMips' 2x2 means gave all of a texel's light to
+// the one texel over it, and the sun's glow swelled and shrank tenfold as the camera turned.
 float4 dof_glare_down(int2 h)
 {
     float cx = float(h.x) * 2.0f + 1.0f;
     float cy = float(h.y) * 2.0f + 1.0f;
-    float3 sum = dof_sample_scene(float2(cx - 1.0f, cy - 1.0f)) + dof_sample_scene(float2(cx + 1.0f, cy - 1.0f))
-        + dof_sample_scene(float2(cx - 1.0f, cy + 1.0f)) + dof_sample_scene(float2(cx + 1.0f, cy + 1.0f));
-    return float4(sum.x * 0.25f, sum.y * 0.25f, sum.z * 0.25f, 0.0f);
+    // Each read takes a pair of weights: 1 and 7 at 3.5 and 2.5 texels from the center, 21 and 35 at 1.5 and 0.5.
+    float3 sum = float3(0.0f, 0.0f, 0.0f);
+    float at[4] = { -2.625f, -0.875f, 0.875f, 2.625f };
+    float w[4] = { 8.0f, 56.0f, 56.0f, 8.0f };
+    UNROLL for (int j = 0; j < 4; j++)
+    {
+        UNROLL for (int i = 0; i < 4; i++)
+            sum = sum + dof_sample_scene(float2(cx + at[i], cy + at[j])) * (w[i] * w[j]);
+    }
+    sum = sum / 16384.0f;
+    return float4(sum.x, sum.y, sum.z, 0.0f);
 }
 #endif
 
