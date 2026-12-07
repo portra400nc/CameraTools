@@ -57,7 +57,7 @@ namespace CameraTools
 
         public static bool Active => Enabled && Enhancements.Connected;
 
-        // Whether characters take the world's light while Enhancements is on; the probe switches it for comparisons.
+        // Whether characters take the world's light while Enhancements is on; tests switch it for comparisons.
         public static bool WorldLight { get; set; } = true;
 
         // After the lights are placed.

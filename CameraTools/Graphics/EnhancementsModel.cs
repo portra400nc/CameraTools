@@ -557,16 +557,16 @@ namespace CameraTools
         // Whether the add-on draws the lens flare for these values, and the game's own sun flare is to stay off.
         public static bool FlareRuns(EnhancementValues values) => values.On(Enhancement.Enabled) && values.On(Enhancement.LensFlare);
 
-        // A debug view of the add-on's, for the probe only: the panel has no row for it.
+        // A debug view of the add-on's, for tests through the dev bridge (enh.view): the panel has no row for it.
         public static EnhancementsView ProbeView { get; set; }
 
-        // For the probe only: Azurite's painted patterns in place of the volume clouds, the fallback the user keeps.
+        // For tests only, set through the dev bridge: Azurite's painted patterns in place of the volume clouds, the fallback the user keeps.
         public static bool ProbePaintedClouds { get; set; }
 
-        // For the probe only: the coverage in place of the RDR2 sky's own, or null.
+        // For tests only, set through the dev bridge: the coverage in place of the RDR2 sky's own, or null.
         public static float? ProbeCoverage { get; set; }
 
-        // For the probe only until the style picker: the RDR2 style's skies (Bauer, SIGGRAPH 2019), each a low layer, a middle
+        // For tests only, set through the dev bridge, until the style picker: the RDR2 style's skies (Bauer, SIGGRAPH 2019), each a low layer, a middle
         // layer over it or none, and the painted cirrus, as his cloud map holds two layers under a cirrus. Wide and flat but
         // for the storm: his clouds stand several kilometers across and about one tall.
         public readonly record struct RdrLayer(EnhancementsCloudType Type, float Base, float Thickness, float Size, float Coverage);
@@ -615,7 +615,7 @@ namespace CameraTools
             }
         }
 
-        // The add-on's pattern for a cloud type: its own, or its Azurite painting while the probe asks for the fallback.
+        // The add-on's pattern for a cloud type: its own, or its Azurite painting while a test asks for the fallback.
         public static EnhancementsCloudPatternKind PatternOf(CloudKind kind) => ProbePaintedClouds ? kind.Painted : kind.Pattern;
 
         // Whether Grass's custom texture files are there, null while that is not known: CustomGrass.Found in the game.
