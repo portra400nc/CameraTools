@@ -1236,6 +1236,12 @@ namespace enhancements
         {
             c->CopyResource(p->gather_hit.Get(), gather_hit_.Get());
             c->CopyResource(p->gather_sky.Get(), gather_sky_.Get());
+            // The sky the rays met, a raw buffer, which the structured staging twin takes by region; left out when it fails.
+            ComPtr<ID3D11Resource> sky;
+            if (sky_srv())
+                sky_srv()->GetResource(&sky);
+            if (sky && SUCCEEDED(staging_buffer(device_.Get(), 16, kSkyMapSide * kSkyMapSide, p->sky_map)))
+                c->CopySubresourceRegion(p->sky_map.Get(), 0, 0, 0, 0, sky.Get(), 0, nullptr);
             p->save.gather_constants = uploaded_gather_;
             p->save.lights = uploaded_lights_;
         }
@@ -1338,6 +1344,23 @@ namespace enhancements
             into->resize(pixels * 4);
             std::memcpy(into->data(), mapped.pData, pixels * 16);
             c->Unmap(buffer, 0);
+        }
+        if (p.sky_map)
+        {
+            D3D11_MAPPED_SUBRESOURCE mapped;
+            const HRESULT hr = c->Map(p.sky_map.Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped);
+            if (hr == DXGI_ERROR_WAS_STILL_DRAWING)
+            {
+                p.save = std::move(save);
+                save_ = std::move(pending);
+                return std::nullopt;
+            }
+            if (SUCCEEDED(hr))
+            {
+                save.sky_map.resize(size_t(kSkyMapSide) * kSkyMapSide * 4);
+                std::memcpy(save.sky_map.data(), mapped.pData, save.sky_map.size() * 4);
+                c->Unmap(p.sky_map.Get(), 0);
+            }
         }
         save.albedo = std::move(albedo);
         save.irradiance_out = std::move(irradiance_out);

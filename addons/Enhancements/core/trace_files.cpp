@@ -159,6 +159,8 @@ namespace enhancements
         {
             write_vector(failed, folder, "gather-hit.f32", s.gather_hit);
             write_vector(failed, folder, "gather-sky.f32", s.gather_sky);
+            if (!s.sky_map.empty())
+                write_vector(failed, folder, "sky-map.f32", s.sky_map);
             if (!write_bytes(folder / "gather.bin", &s.gather_constants, sizeof s.gather_constants))
                 failed.push_back("gather.bin");
             if (s.lights.info[0] != 0 && !write_bytes(folder / "lights.bin", &s.lights, sizeof s.lights))
@@ -266,6 +268,7 @@ namespace enhancements
             if (read_vector(folder / "lights.bin", sizeof s.lights, lights))
                 std::memcpy(&s.lights, lights.data(), sizeof s.lights);
             read_vector(folder / "light-history.f32", pixels * 4, s.light_history);
+            read_vector(folder / "sky-map.f32", size_t(kSkyMapSide) * kSkyMapSide * 4, s.sky_map);
         }
         s.gather.enabled = get("gather.enabled") == "1";
         for (size_t i = 0; i < kGatherSkyNames.size(); i++)

@@ -203,7 +203,7 @@ namespace enhancements
         struct PendingSave
         {
             TraceSave save;
-            ComPtr<ID3D11Buffer> history, gather_hit, gather_sky, light_history, reflect;    // CPU-readable
+            ComPtr<ID3D11Buffer> history, gather_hit, gather_sky, light_history, reflect, sky_map;   // CPU-readable
             Readback normals, depth, mask, irradiance, albedo, irradiance_out, hdr, specular, smoothness, material, ambient_specular;
             bool hdr_copied = false;
         };

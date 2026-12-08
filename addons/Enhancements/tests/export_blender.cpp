@@ -1,7 +1,11 @@
 // Writes a saved scene folder for tests/blender_water_reference.py, which builds the scene in Blender and renders it with
 // Cycles, the game's water a real medium: refraction, Fresnel, absorption and scattering, waves, caustics.
 //
-//   export_blender <scene folder> <out folder>
+//   export_blender <scene folder> <out folder> [trace folder]
+//
+// With the trace folder a traced shot saved beside the scene (trace-*), the sky and the sun are the ones the shot's gather
+// traced with: sky-map.f32, our physical sky with its clouds while it was up, and gather.bin's sun; and scene.json names
+// the shot's physical water, its mean square slope and its clarity. Without it, the scene's own sky map and sun, the game's.
 //
 // The scene is loaded as export_mitsuba loads it, from the scene folder alone, the game's lights baked into its triangles.
 // Out folder gets plain little-endian arrays, every triangle in the BVH's order:
@@ -21,6 +25,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <fstream>
+#include <cstring>
 #include <map>
 #include <string>
 #include <thread>
@@ -51,12 +56,33 @@ namespace
 
 int main(int argc, char **argv)
 {
-    if (argc != 3)
+    if (argc != 3 && argc != 4)
     {
-        std::fprintf(stderr, "usage: export_blender <scene folder> <out folder>\n");
+        std::fprintf(stderr, "usage: export_blender <scene folder> <out folder> [trace folder]\n");
         return 2;
     }
     const fs::path folder = argv[1], out = argv[2];
+    // The shot's sky, sun and water when a trace folder is given.
+    std::vector<float> sky = {};
+    std::optional<GatherConstants> gather;
+    if (argc == 4)
+    {
+        std::vector<float> traced;
+        const fs::path trace = argv[3];
+        if (!scene_light::read_raw(trace / "sky-map.f32", size_t(kSkyMapSide) * kSkyMapSide * 4, traced))
+        {
+            std::printf("FAIL %s holds no sky-map.f32 (a trace saved before 2026-12-09, or one that did not gather)\n", trace.u8string().c_str());
+            return 1;
+        }
+        std::vector<GatherConstants> constants;
+        if (!scene_light::read_raw(trace / "gather.bin", 1, constants))
+        {
+            std::printf("FAIL %s holds no gather.bin\n", trace.u8string().c_str());
+            return 1;
+        }
+        sky = std::move(traced);
+        gather = constants[0];
+    }
     std::optional<TraceSceneFile> scene = parse_trace_scene(scene_light::slurp(folder / "trace-scene.bin"));
     std::optional<LightFile> light = parse_light(scene_light::slurp(folder / "trace-light.bin"));
     if (!scene || !light || light->words.size() != scene->triangles.size())
@@ -117,7 +143,7 @@ int main(int argc, char **argv)
 
     fs::create_directories(out);
     bool ok = write(out / "triangles.f32", triangles) && write(out / "albedo.f32", albedo) && write(out / "lamps.f32", lamps)
-        && write(out / "class.u8", classes) && write(out / "sky.f32", light->light.sky.texels) && (view.empty() || write(out / "view.f32", view));
+        && write(out / "class.u8", classes) && write(out / "sky.f32", sky.empty() ? light->light.sky.texels : sky) && (view.empty() || write(out / "view.f32", view));
     std::map<std::string, std::string> camera;
     for (const auto &row : scene_light::tsv_rows(folder / "scene.tsv"))
         if (row.count("face") && row.at("face") == "6")
@@ -132,16 +158,23 @@ int main(int argc, char **argv)
             std::printf("FAIL %s has no view face's %s\n", folder.u8string().c_str(), key);
             return 1;
         }
-    const SunLight &sun = light->light.sun;
+    Vec3 sun_color = light->light.sun.color, sun_toward = light->light.sun.shade;
+    if (gather)
+        for (int k = 0; k < 3; k++)
+            sun_color[size_t(k)] = gather->sun[k], sun_toward[size_t(k)] = gather->shade[k];
+    float clarity = 0;
+    if (gather)
+        std::memcpy(&clarity, &gather->counts[3], sizeof clarity);
     std::ofstream json(out / "scene.json", std::ios::trunc);
     json.precision(9);
     json << "{\n  \"triangles\": " << bvh.triangles.size() << ", \"game_lights\": " << lamps_count << ",\n  \"classes\": {";
     for (size_t c = 0; c < per_class.size(); c++)
         json << (c ? ", " : "") << "\"" << kTraceClassNames[c] << "\": " << per_class[c];
     json << "},\n  \"reference\": [" << scene->reference[0] << ", " << scene->reference[1] << ", " << scene->reference[2]
-         << "],\n  \"sky_side\": " << kSkyMapSide << ", \"sky_fallback\": " << (light->light.sky.fallback ? "true" : "false")
-         << ",\n  \"sun_color\": [" << sun.color[0] << ", " << sun.color[1] << ", " << sun.color[2] << "],\n  \"sun_toward\": [" << sun.shade[0]
-         << ", " << sun.shade[1] << ", " << sun.shade[2] << "],\n  \"view_width\": " << (view.empty() ? 0 : view_width)
+         << "],\n  \"light\": \"" << (gather ? "shot" : "game") << "\", \"sky_side\": " << kSkyMapSide
+         << ",\n  \"sun_color\": [" << sun_color[0] << ", " << sun_color[1] << ", " << sun_color[2] << "],\n  \"sun_toward\": [" << sun_toward[0]
+         << ", " << sun_toward[1] << ", " << sun_toward[2] << "],\n  \"water_mss\": " << (gather ? gather->shade[3] : 0.0f)
+         << ", \"water_clarity\": " << clarity << ",\n  \"view_width\": " << (view.empty() ? 0 : view_width)
          << ", \"view_height\": " << (view.empty() ? 0 : view_height) << ",\n  \"camera_position\": [" << camera["position"]
          << "], \"camera_forward\": [" << camera["forward"] << "], \"camera_up\": [" << camera["up"] << "],\n  \"view_to_clip\": ["
          << camera["view_to_clip"] << "]\n}\n";

@@ -50,6 +50,9 @@ namespace enhancements
         GatherConstants gather_constants {};
         GatherLights lights {};             // the traced lights the gather took; lights.bin, none in saves from before T6
         std::vector<float> gather_hit, gather_sky;
+        // The sky map the gather's rays met, kSkyMapSide x kSkyMapSide texels of 4 floats: the physical sky's with the clouds
+        // folded in while it was up, else the scene's own; sky-map.f32, none in saves from before 2026-12-09.
+        std::vector<float> sky_map;
         uint32_t target = 0;
         double error = 0;
         uint32_t light = 0;                 // kLightAlbedo and the rest
@@ -67,7 +70,7 @@ namespace enhancements
 
     // history.f32, depth.r32, stencil.r8, normals.r10g10b10a2, mask.r8g8 and irradiance.r11g11b10 (each when the save
     // holds it), constants.bin (160 bytes), sun.bin (2224 bytes, when there were constants) and trace.tsv (one key and value
-    // a line); when it gathered, gather-hit.f32, gather-sky.f32 and gather.bin (112 bytes); and albedo.rgba8,
+    // a line); when it gathered, gather-hit.f32, gather-sky.f32, gather.bin (112 bytes) and sky-map.f32; and albedo.rgba8,
     // hdr.r11g11b10 and irradiance-out.r11g11b10 when it holds them. Creates the folder.
     // Returns the names of the files that could not be written.
     std::vector<std::string> write_trace_folder(const std::filesystem::path &folder, const TraceSave &save);

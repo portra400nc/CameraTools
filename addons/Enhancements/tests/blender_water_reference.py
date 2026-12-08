@@ -17,9 +17,10 @@ are a height map on the top, a wind-driven spectrum scaled to Cox and Munk's mea
 Options:
   --spp N            samples a pixel (256)
   --size WxH         render size (1920x1080; the camera keeps the view's vertical field of view)
-  --wind U           wind speed in m/s for the waves (2); 0 for a flat mirror
+  --wind U           wind speed in m/s for the waves; 0 for a flat mirror. Without it, the wind whose Cox and Munk slope is
+                     the shot's physical water's (an export with a trace folder), else 2
   --wind-dir DEG     the wind's heading from +x toward +z in Unity's axes (30)
-  --clarity C        the add-on's WaterClarity (4): absorption (0.45, 0.07, 0.035) * 6 / C + 0.01 per meter
+  --clarity C        the add-on's WaterClarity (the shot's, else 4): absorption (0.45, 0.07, 0.035) * 6 / C + 0.01 per meter
   --absorb R,G,B     absorption per meter instead of the clarity's
   --scatter B        scattering per meter (0.2), Henyey-Greenstein
   --g G              its anisotropy (0.9)
@@ -267,9 +268,9 @@ def main():
     parser.add_argument("out")
     parser.add_argument("--spp", type=int, default=256)
     parser.add_argument("--size", default="1920x1080")
-    parser.add_argument("--wind", type=float, default=2)
+    parser.add_argument("--wind", type=float)
     parser.add_argument("--wind-dir", type=float, default=30)
-    parser.add_argument("--clarity", type=float, default=4)
+    parser.add_argument("--clarity", type=float)
     parser.add_argument("--absorb")
     parser.add_argument("--scatter", type=float, default=0.2)
     parser.add_argument("--g", type=float, default=0.9)
@@ -283,6 +284,12 @@ def main():
     start = time.time()
     os.makedirs(args.out, exist_ok=True)
     info = json.load(open(os.path.join(args.folder, "scene.json")))
+    # The shot's physical water, when the export came with its trace: the wind whose clean-surface slope is its slope.
+    if args.wind is None:
+        mss = info.get("water_mss", 0)
+        args.wind = max((mss - 0.003) / 0.00512, 0.5) if mss > 0 else 2
+    if args.clarity is None:
+        args.clarity = info.get("water_clarity", 0) or 4
     load = lambda name, dtype=np.float32: np.fromfile(os.path.join(args.folder, name), dtype)
     corners = blender(load("triangles.f32").reshape(-1, 3, 3))
     albedo, lamps = load("albedo.f32").reshape(-1, 3), load("lamps.f32").reshape(-1, 3)
@@ -337,7 +344,7 @@ def main():
         boxes.append((np.array([*low, level - args.depth]), np.array([*high, level])))
         collection.objects.link(water_box(f"Water at {level:+.2f} m", low, high, level, args.depth, surface, wall))
     print(f"INFO {len(boxes)} water bodies, absorption {', '.join(f'{a:.3f}' for a in absorb)} per meter, scattering "
-          f"{args.scatter} (g {args.g})" + (f", waves for {args.wind} m/s: mean square slope {stats[0]:.4f}, significant height {100 * stats[1]:.1f} cm"
+          f"{args.scatter} (g {args.g})" + (f", waves for {args.wind:.2f} m/s: mean square slope {stats[0]:.4f}, significant height {100 * stats[1]:.1f} cm"
                                              if stats else ", flat"))
 
     # The sky and the sun.
