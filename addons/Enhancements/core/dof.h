@@ -100,7 +100,7 @@ namespace enhancements
     // The folder back. Empty, with why, when a file is missing or of the wrong size.
     std::optional<FrameSave> read_frame_folder(const std::filesystem::path &folder, std::string &why);
 
-    // shaders/dof.cbuffer.hlsli's cbuffer Dof at b1: 208 bytes.
+    // shaders/dof.cbuffer.hlsli's cbuffer Dof at b1: 256 bytes.
     struct DofConstants
     {
         float optics[4];    // focal length in mm, f-number, half-size pixels per mm of sensor, largest CoC radius in half-size pixels
@@ -120,8 +120,10 @@ namespace enhancements
         float eye[4];       // the eye's surface as the caller reckons it, in meters along the view axis (0: no eye), and the pixels
                             // between its window's samples; the lens softness's sigma in render pixels (0: off), and 1 when the
                             // depth of field blurs (0: the lens softness alone)
+        float glare[12];    // the share of the light the lens glare and the diffusion filter spread into each level of their
+                            // pyramid, level 0 at half size; level 0 takes some whenever any is spread (0: no glare)
     };
-    static_assert(sizeof(DofConstants) == 208);
+    static_assert(sizeof(DofConstants) == 256);
 
     // The autofocus on an eye: its window's samples along each side, and the window's least and largest width in pixels,
     // the largest as a share of the render height, so a far eye still gets a few pixels and a near one stays a point.
@@ -132,6 +134,9 @@ namespace enhancements
     // The picture height the lens softness's sigma is given for, and the sigma diffraction adds at f/16 there.
     constexpr float kDofSoftnessRows = 2160;
     constexpr float kDofDiffraction = 0.3f;
+
+    // The levels of the glare's pyramid the composite reads at most; a larger picture's coarser levels go unread.
+    constexpr uint32_t kDofGlareLevels = 12;
 
     // Pixels a tile holds along each side of the half-size picture; shaders/dof.hlsli's tiles say the same.
     constexpr uint32_t kDofTile = 8;
@@ -173,9 +178,9 @@ namespace enhancements
 
     // Every pass of shaders/dof.hlsli over the image, as the GPU runs them, on the machine's threads: the autofocus from
     // previous_focus, the prefilter, its highlights' detection into sprites, its levels, the tiles and their dilation, the
-    // gather, the post-filter, the sprites added into the fields, and the composite. The sprites take their buffers' slots
-    // in row order, where the GPU's take them in the order its threads come. Every half-float target is rounded as R16F
-    // stores it, overflow to infinity included.
+    // gather, the post-filter, the sprites added into the fields, the composite, and the glare. The sprites take their
+    // buffers' slots in row order, where the GPU's take them in the order its threads come. Every half-float target is
+    // rounded as R16F stores it, overflow to infinity included.
     DofOutput render_dof(const DofImage &image, const DofConstants &constants, float previous_focus);
 
     // What the depth of field's pass does at the bloom step.

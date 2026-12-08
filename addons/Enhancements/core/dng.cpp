@@ -166,6 +166,44 @@ namespace enhancements
             return out;
         }
 
+        IfdEntry floats(uint16_t tag, const std::vector<float> &values)
+        {
+            IfdEntry e { tag, kFloat, {} };
+            for (const float v : values)
+            {
+                uint32_t bits;
+                std::memcpy(&bits, &v, sizeof bits);
+                put32(e.data, bits);
+            }
+            return e;
+        }
+
+        IfdEntry tone_curve(float headroom, DngLook look)
+        {
+            std::vector<float> values;
+            for (const auto &[x, y] : dng_tone_curve(headroom, look))
+                values.insert(values.end(), { x, y });
+            return floats(50940, values);
+        }
+
+        // An extra profile of one of the looks, as a .dcp file's bytes: the color matrix, its curve and its look table.
+        std::vector<uint8_t> look_profile(const char *name, float headroom, DngLook look)
+        {
+            std::vector<uint8_t> out = { 'I', 'I', 'R', 'C' };
+            put32(out, 8);
+            put_ifd(out, {
+                color_matrix(),
+                shorts(50778, { 21 }),          // CalibrationIlluminant1: D65
+                ascii(50936, name),             // ProfileName
+                tone_curve(headroom, look),     // ProfileToneCurve
+                longs(50941, { 0 }),            // ProfileEmbedPolicy: allow copying
+                longs(50981, { kDngLookHues, kDngLookSats, kDngLookVals }),   // ProfileLookTableDims
+                floats(50982, dng_look_table(headroom, look)),               // ProfileLookTableData
+                longs(51108, { 1 }),            // ProfileLookTableEncoding: the value divisions sRGB-encoded
+            });
+            return out;
+        }
+
         // ExposureTime as a camera writes it, FNumber in hundredths, ISOSpeedRatings, ExifVersion 0231, DateTimeOriginal,
         // SubjectDistance in centimeters, FocalLength in tenths and FocalLengthIn35mmFilm; those of 0, or no date, left out.
         std::vector<IfdEntry> exif_ifd(const DngExif &exif)
@@ -341,22 +379,54 @@ namespace enhancements
         return static_cast<int32_t>(std::lround(std::log2(headroom))) - 1;
     }
 
-    std::vector<std::pair<float, float>> dng_tone_curve(float headroom)
-    {
-        std::vector<std::pair<float, float>> curve;
-        for (int i = 0; i <= 256; i++)
-        {
-            const double t = i / 256.0;
-            const double x = t * t;
-            curve.emplace_back(static_cast<float>(x), static_cast<float>(std::min(1.0, game_tone(headroom * x))));
-        }
-        return curve;
-    }
-
     namespace
     {
         using Rgb = std::array<double, 3>;
         using Matrix = std::array<Rgb, 3>;
+
+        // Blender 4's AgX as three.js writes it, its GLSL columns as rows here.
+        Rgb agx(const Rgb &scene, bool punchy)
+        {
+            static const Matrix rec709_to_rec2020 = { Rgb { 0.6274, 0.3293, 0.0433 }, Rgb { 0.0691, 0.9195, 0.0113 }, Rgb { 0.0164, 0.0880, 0.8956 } };
+            static const Matrix inset = { Rgb { 0.856627153315983, 0.0951212405381588, 0.0482516061458583 },
+                Rgb { 0.137318972929847, 0.761241990602591, 0.101439036467562 }, Rgb { 0.11189821299995, 0.0767994186031903, 0.811302368396859 } };
+            static const Matrix outset = { Rgb { 1.1271005818144368, -0.11060664309660323, -0.016493938717834573 },
+                Rgb { -0.1413297634984383, 1.157823702216272, -0.016493938717834257 }, Rgb { -0.14132976349843826, -0.11060664309660294, 1.2519364065950405 } };
+            static const Matrix rec2020_to_rec709 = { Rgb { 1.6605, -0.5876, -0.0728 }, Rgb { -0.1246, 1.1329, -0.0083 }, Rgb { -0.0182, -0.1006, 1.1187 } };
+            constexpr double min_ev = -12.47393, max_ev = 4.026069;
+            const auto times = [](const Matrix &m, const Rgb &v) {
+                return Rgb { m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2], m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2],
+                    m[2][0] * v[0] + m[2][1] * v[1] + m[2][2] * v[2] };
+            };
+            Rgb c = times(inset, times(rec709_to_rec2020, scene));
+            for (double &x : c)
+            {
+                const double t = std::clamp((std::log2(std::max(x, 1e-10)) - min_ev) / (max_ev - min_ev), 0.0, 1.0);
+                const double t2 = t * t, t4 = t2 * t2;
+                x = 15.5 * t4 * t2 - 40.14 * t4 * t + 31.96 * t4 - 6.868 * t2 * t + 0.4298 * t2 + 0.1191 * t - 0.00232;
+            }
+            if (punchy)
+            {
+                for (double &x : c)
+                    x = std::pow(std::max(x, 0.0), 1.35);
+                const double luma = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+                for (double &x : c)
+                    x = luma + 1.4 * (x - luma);
+            }
+            c = times(outset, c);
+            for (double &x : c)
+                x = std::pow(std::max(x, 0.0), 2.2);
+            c = times(rec2020_to_rec709, c);
+            for (double &x : c)
+                x = std::clamp(x, 0.0, 1.0);
+            return c;
+        }
+
+        // What the look shows of a gray scene light s.
+        double neutral(DngLook look, double s)
+        {
+            return dng_shown(look, { s, s, s })[1];
+        }
 
         Rgb times(const Matrix &m, const Rgb &v)
         {
@@ -425,13 +495,13 @@ namespace enhancements
         }
 
         // The file value the profile's curve turns into y, by halving: the curve rises.
-        double curve_input(double y, double headroom)
+        double curve_input(double y, double headroom, DngLook look)
         {
             double lo = 0, hi = 1;
             for (int i = 0; i < 48; i++)
             {
                 const double mid = 0.5 * (lo + hi);
-                (std::min(1.0, game_tone(headroom * mid)) < y ? lo : hi) = mid;
+                (neutral(look, headroom * mid) < y ? lo : hi) = mid;
             }
             return 0.5 * (lo + hi);
         }
@@ -442,7 +512,32 @@ namespace enhancements
         }
     }
 
-    std::vector<float> dng_look_table(float headroom)
+    Rgb dng_shown(DngLook look, const Rgb &scene)
+    {
+        if (look != DngLook::standard)
+            return agx(scene, look == DngLook::agx_punchy);
+        Rgb shown {};
+        for (int k = 0; k < 3; k++)
+            shown[k] = std::min(1.0, game_tone(std::max(scene[k], 0.0)));
+        return shown;
+    }
+
+    std::vector<std::pair<float, float>> dng_tone_curve(float headroom, DngLook look)
+    {
+        std::vector<std::pair<float, float>> curve;
+        float last = 0;
+        for (int i = 0; i <= 256; i++)
+        {
+            const double t = i / 256.0;
+            const double x = t * t;
+            // Never falling, as Adobe takes a curve: AgX's polynomial dips below 0 at its foot.
+            last = std::max(last, static_cast<float>(neutral(look, headroom * x)));
+            curve.emplace_back(static_cast<float>(x), last);
+        }
+        return curve;
+    }
+
+    std::vector<float> dng_look_table(float headroom, DngLook look)
     {
         const Matrix to_prophoto = rec709_to_prophoto(), to_rec709 = inverse(to_prophoto);
         // Each node's change, and the value it is for, by its place: value, hue, saturation.
@@ -461,11 +556,10 @@ namespace enhancements
                     if (s > 0 && v > 0)
                     {
                         // What the game shows of this color, as ProPhoto light.
-                        const Rgb scene = times(to_rec709, from_hsv(h, s, v));
-                        Rgb shown {};
-                        for (int k = 0; k < 3; k++)
-                            shown[k] = std::min(1.0, game_tone(std::max(scene[k], 0.0) * headroom));
-                        Rgb want = times(to_prophoto, shown);
+                        Rgb scene = times(to_rec709, from_hsv(h, s, v));
+                        for (double &c : scene)
+                            c = std::max(c, 0.0) * headroom;
+                        Rgb want = times(to_prophoto, dng_shown(look, scene));
                         for (double &c : want)
                             c = std::clamp(c, 0.0, 1.0);
                         // The color the hue-preserving curve takes there: the largest and smallest through the curve's
@@ -473,7 +567,7 @@ namespace enhancements
                         std::array<int, 3> order = { 0, 1, 2 };
                         std::sort(order.begin(), order.end(), [&want](int a, int b) { return want[a] < want[b]; });
                         const double lo = want[order[0]], mid = want[order[1]], top = want[order[2]];
-                        const double lo2 = curve_input(lo, headroom), top2 = curve_input(top, headroom);
+                        const double lo2 = curve_input(lo, headroom, look), top2 = curve_input(top, headroom, look);
                         Rgb before {};
                         before[order[0]] = lo2;
                         before[order[2]] = top2;
@@ -616,21 +710,6 @@ namespace enhancements
                 tiles.push_back(dng_lossless_jpeg(tile.data(), kDngTile, kDngTile));
             }
 
-        IfdEntry curve { 50940, kFloat, {} };
-        for (const auto &[x, y] : dng_tone_curve(headroom))
-            for (const float v : { x, y })
-            {
-                uint32_t bits;
-                std::memcpy(&bits, &v, sizeof bits);
-                put32(curve.data, bits);
-            }
-        IfdEntry look { 50982, kFloat, {} };
-        for (const float v : dng_look_table(headroom))
-        {
-            uint32_t bits;
-            std::memcpy(&bits, &v, sizeof bits);
-            put32(look.data, bits);
-        }
         IfdEntry tile_offsets { 324, kLong, {} }, tile_bytes { 325, kLong, {} };
         for (const std::vector<uint8_t> &t : tiles)
         {
@@ -644,7 +723,7 @@ namespace enhancements
 
         // IFD0 is the thumbnail and holds the camera and the profile, its SubIFDs the raw image and then the preview, as
         // Adobe's DNG Converter lays a file out. Each IFD in tag order, as TIFF requires. The offsets of the thumbnail (273),
-        // the SubIFDs (330), the EXIF IFD (34665), the extra profile (50933), the preview (273) and the tiles (324) get their values once the layout is known.
+        // the SubIFDs (330), the EXIF IFD (34665), the extra profiles (50933), the preview (273) and the tiles (324) get their values once the layout is known.
         IfdEntry version { 50706, kByte, { 1, 4, 0, 0 } };
         IfdEntry backward { 50707, kByte, { 1, 4, 0, 0 } };
         std::vector<IfdEntry> entries = {
@@ -671,12 +750,12 @@ namespace enhancements
             rationals(50728, kRational, { { 1, 1 }, { 1, 1 }, { 1, 1 } }),     // AsShotNeutral
             rationals(50730, kSrational, { { 0, 1 } }),  // BaselineExposure: the profile's curve holds the game's white
             shorts(50778, { 21 }),              // CalibrationIlluminant1: D65
-            longs(50933, { 0 }),                // ExtraCameraProfiles: Adobe Standard
-            ascii(50936, "CameraTools"),        // ProfileName
-            std::move(curve),                   // ProfileToneCurve
+            longs(50933, { 0, 0, 0 }),          // ExtraCameraProfiles: Adobe Standard, CameraTools AgX, CameraTools AgX Punchy
+            ascii(50936, "CameraTools Standard"),   // ProfileName
+            tone_curve(headroom, DngLook::standard),    // ProfileToneCurve
             longs(50941, { 0 }),                // ProfileEmbedPolicy: allow copying
             longs(50981, { kDngLookHues, kDngLookSats, kDngLookVals }),   // ProfileLookTableDims
-            std::move(look),                    // ProfileLookTableData
+            floats(50982, dng_look_table(headroom, DngLook::standard)),  // ProfileLookTableData
             longs(51108, { 1 }),                // ProfileLookTableEncoding: the value divisions sRGB-encoded
         };
         std::vector<IfdEntry> raw_entries = {
@@ -712,17 +791,24 @@ namespace enhancements
         };
         const std::vector<IfdEntry> exif_entries = exif_ifd(exif);
 
-        // The header, the four IFDs with their values, the extra profile, the thumbnail, the preview, then the tiles, each padded to an even length.
+        // The header, the four IFDs with their values, the extra profiles, the thumbnail, the preview, then the tiles, each padded to an even length.
         const auto padded = [](size_t size) { return static_cast<uint32_t>(size + size % 2); };
         const uint32_t exif_at = 8 + ifd_size(entries), raw_at = exif_at + ifd_size(exif_entries), preview_at = raw_at + ifd_size(raw_entries);
-        const std::vector<uint8_t> profile = adobe_standard_profile(headroom);
-        const uint32_t profile_at = preview_at + ifd_size(preview_entries), thumbnail_at = profile_at + padded(profile.size());
+        const std::vector<std::vector<uint8_t>> profiles = { adobe_standard_profile(headroom), look_profile("CameraTools AgX", headroom, DngLook::agx),
+            look_profile("CameraTools AgX Punchy", headroom, DngLook::agx_punchy) };
+        std::vector<uint32_t> profile_at;
+        uint32_t thumbnail_at = preview_at + ifd_size(preview_entries);
+        for (const std::vector<uint8_t> &profile : profiles)
+        {
+            profile_at.push_back(thumbnail_at);
+            thumbnail_at += padded(profile.size());
+        }
         const uint32_t preview_jpeg_at = thumbnail_at + padded(thumbnail.pixels.size());
         uint32_t tile_at = preview_jpeg_at + padded(preview.size());
         set(entries, longs(273, { thumbnail_at }));
         set(entries, longs(330, { raw_at, preview_at }));
         set(entries, longs(34665, { exif_at }));
-        set(entries, longs(50933, { profile_at }));
+        set(entries, longs(50933, { profile_at[0], profile_at[1], profile_at[2] }));
         set(preview_entries, longs(273, { preview_jpeg_at }));
         IfdEntry offsets { 324, kLong, {} };
         for (const std::vector<uint8_t> &t : tiles)
@@ -739,7 +825,8 @@ namespace enhancements
         put_ifd(out, exif_entries);
         put_ifd(out, raw_entries);
         put_ifd(out, preview_entries);
-        put_bytes(out, profile);
+        for (const std::vector<uint8_t> &profile : profiles)
+            put_bytes(out, profile);
         put_bytes(out, thumbnail.pixels);
         put_bytes(out, preview);
         for (const std::vector<uint8_t> &t : tiles)

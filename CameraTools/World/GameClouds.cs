@@ -117,10 +117,10 @@ namespace CameraTools
         }
 
         // Once a frame: whether CameraTools' clouds run, whether the physical sky does, and whether the world's cloud effects
-        // and the wind's dust go under either (Hide game mist).
+        // and the wind's dust go under the physical sky (Hide game mist).
         public static void Update(bool ours, bool physical, bool mist)
         {
-            if ((ours || physical) && mist)
+            if (physical && mist)
                 HideWorldClouds();
             else if (world.Count > 0 || seenEffects.Count > 0)
                 ShowWorldClouds();

@@ -61,6 +61,10 @@ namespace enhancements
 
     // The camera's position in the world, from its world_to_view, in double.
     Vec3d camera_position(const Camera &camera);
+    // The same from Unity's world_to_view alone, column-major as Unity stores it: NAN where it does not invert.
+    Vec3d camera_position(const float world_to_view[16]);
+    // The way the camera looks in the world, unit length: its view's -z.
+    Vec3 camera_forward(const float world_to_view[16]);
 
     // A traced light, parsed from EnhancementsShotLight: every value finite and in range.
     struct TraceLight
@@ -123,7 +127,9 @@ namespace enhancements
                                     // square slope, GGX's alpha^2, 0 without it
         float ambient[4][4];        // rgb: the ambient light at a hit of normal n, rows[0] + rows[1] n.x + rows[2] n.y + rows[3] n.z,
                                     // the game's times hit_ambient. rows[0]'s a: how many of these the faces' pictures hold;
-                                    // rows[1]'s a: how many times more light a hit surface reflects, strength above 1
+                                    // rows[1]'s a: how many times more light a hit surface reflects, strength above 1; rows[2]'s a:
+                                    // what a reflection's ray takes the light of its hit's own gather rays that hit times, the
+                                    // physical method's strength, as the apply draw takes the screen's (reflect.hlsli)
         uint32_t counts[4];         // samples a pixel, the bounces, the method, then the physical water's clarity as a float's bits, 0 without it
     };
     static_assert(sizeof(GatherConstants) == 112);
@@ -241,6 +247,7 @@ namespace enhancements
         uint32_t bounces = 0;
         float faces_ambient = 0;
         float surface = 0;
+        float onward = 0;           // the gather's ambient[2][3] while reflections are traced, else 0
         GatherLights lights {};     // the traced lights; any change starts the samples again
         ReflectConstants reflect;   // and the reflections'
         uint64_t sky = 0;           // TraceGpu::sky_version: the sky map the gather's rays meet
@@ -429,9 +436,10 @@ namespace enhancements
     float kernel_source_gain(float seen, float gain, float above);
     // shaders/reflect_common.hlsli's reflect_roughness_of.
     float kernel_reflect_roughness(float smoothness, float keep);
-    // reflect_common.hlsli's packing of the water's mirrored rays, and back.
-    uint32_t kernel_mirror_bits(const Vec3 &d);
+    // reflect_common.hlsli's packing of the water's mirrored rays with their slope variance, and back.
+    uint32_t kernel_mirror_bits(const Vec3 &d, float variance);
     Vec3 kernel_mirror_direction(uint32_t bits);
+    float kernel_mirror_variance(uint32_t bits);
 
     // Its hdr_rgb_of: an R11G11B10_FLOAT value as the kernel reads a face's picture.
     Vec3 kernel_hdr_rgb(uint32_t stored);

@@ -36,7 +36,8 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID, uint lane :
         uint at = uint(pixel.y) * trace_render.x + uint(pixel.x);
         float4 sum = reflect_sum[at];
         float count = reflect_count_of(sum.w);
-        if (count < float(gather_counts.x) * reflect_params.w)
+        float cap = float(gather_counts.x) * reflect_params.w;
+        if (count < (reflect_water_of(sum.w) ? min(cap, kWaterSampleCap) : cap))
         {
             GatherData r = reflect_pixel_of(pixel, uint(count), lane);
             if (r.world != 0u)

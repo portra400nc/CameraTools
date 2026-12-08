@@ -1099,11 +1099,12 @@ namespace enhancements
             // A shot's traced lights, in the scene's frame; none outside a shot.
             const GatherLights lights = gathered && shot_frame ? gather_lights(shot_lights, trace_scene.reference) : GatherLights {};
             ReflectConstants reflect = gathered ? reflect_constants(settings.reflect) : ReflectConstants {};
-            // The physical water's reflections, traced where the frame does not show what its surface mirrors.
+            // The physical water's reflections, traced over all its pixels, eight runs of the kernel a pass: their lobe, the
+            // ripples too small to draw, is wide, and one run left a 4K shot of 16 samples grainy.
             if (gathered && settings.water.enabled)
             {
                 reflect.params[2] = 1;
-                reflect.params[3] = std::max(reflect.params[3], 1.0f);
+                reflect.params[3] = std::max(reflect.params[3], 8.0f);
             }
             trace_frame = trace_gpu.preview(trace_key(trace_gpu.generation(), map.render, camera, toward, settings.trace, gathered, lights, reflect,
                 trace_gpu.sky_version()), settings.trace,
@@ -1972,7 +1973,7 @@ namespace enhancements
                 // The game's own time, so the waves stand still while it is paused.
                 const float seconds = celestial ? celestial->water_seconds : 0.0f;
                 return gpu.draw_water(draw, tracker.map(), *sky_draw, settings.water, camera, settings.flip, frames, seconds,
-                    settings.clouds.wind_direction * 0.01745329f, shot_frame);
+                    settings.clouds.wind_direction * 0.01745329f, shot_frame, sun_frame == SunCheck::ok ? &sun_parse.constants : nullptr);
             }
             default:
                 water_scene_stale = true;
@@ -2943,7 +2944,9 @@ namespace enhancements
             s.trace_mrays_x100 = static_cast<uint32_t>(std::min(trace_gpu.mrays() * 100, 4e9));
             s.trace_generation = static_cast<uint32_t>(trace_gpu.generation());
             s.trace_target = trace_gpu.target();
-            s.trace_converged = trace_gpu.state() == TraceState::ready && trace_wrote && trace_gpu.target() != 0 && trace_gpu.passes() >= trace_gpu.target();
+            // A traced shot's caustics take some frames after the trace begins; the picture is not final before they are in.
+            s.trace_converged = trace_gpu.state() == TraceState::ready && trace_wrote && trace_gpu.target() != 0 && trace_gpu.passes() >= trace_gpu.target()
+                && gpu.caustics_settled();
             s.trace_error_x10000 = static_cast<uint32_t>(std::min(trace_gpu.error() * 10000, 4e9));
             s.trace_light = trace_gpu.light() ? trace_gpu.light()->flags() : 0;
             s.trace_restarts = static_cast<uint32_t>(trace_gpu.starts());

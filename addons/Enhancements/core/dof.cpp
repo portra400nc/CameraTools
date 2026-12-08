@@ -17,6 +17,7 @@
 namespace enhancements::shader
 {
     thread_local float4 dof_optics, dof_focus, dof_depth, dof_shape, dof_lens, dof_bokeh, dof_sampling, dof_highlight, dof_contrast, dof_display, dof_eye;
+    thread_local float4 dof_glare[3];
     thread_local uint4 dof_sizes, dof_counts;
 
     // The images the passes read on this thread, as the shaders' textures hold them.
@@ -42,6 +43,9 @@ namespace enhancements::shader
         const std::vector<float> *back = nullptr, *main_depth = nullptr;
         std::vector<float4> display;
         std::vector<float> blurred;
+        // The glare's pyramid: dof_glare_down's levels.
+        std::vector<std::vector<float4>> glare;
+        std::vector<uint2> glare_sizes;
     };
     thread_local const DofTextures *textures = nullptr;
 
@@ -114,6 +118,11 @@ namespace enhancements::shader
     float4 dof_load_near_layer(int2 p) { return textures->near_layer[at(p, half_size())]; }
     float2 dof_load_near_cover(int2 p) { return textures->near_cover[at(p, half_size())]; }
     float4 dof_sample_far(float2 position, float lod) { return sample_levels(textures->far_levels, textures->far_sizes, position, lod); }
+    float3 dof_sample_glare(float2 uv, float lod)
+    {
+        const float4 c = sample_levels(textures->glare, textures->glare_sizes, float2(uv.x * float(textures->glare_sizes[0].x), uv.y * float(textures->glare_sizes[0].y)), lod);
+        return { c.x, c.y, c.z };
+    }
 
     float4 dof_load_back(int2 p)
     {
@@ -143,6 +152,8 @@ namespace enhancements::shader
 #define DOF_NEAR_FILL
 #define DOF_COMPOSITE
 #define DOF_SOFTEN
+#define DOF_GLARE_DOWN
+#define DOF_GLARE
 #define LOOP
 #define UNROLL
 #include "../shaders/dof.hlsli"
@@ -227,6 +238,55 @@ namespace enhancements
             for (size_t i = 0; i < count; i++)
                 out += (i == 0 ? "" : ",") + number(values[i]);
             return out;
+        }
+
+        // A glare's spread of the light, its radii in pixels of a kDofSoftnessRows-row picture: core of it a Gaussian of
+        // core_sigma, the rest a tail falling as (1 + (r / tail_radius)^2)^-tail_power.
+        struct GlareProfile
+        {
+            double core, core_sigma, tail_radius, tail_power;
+        };
+        // A lens's glare: a halo whose light per octave of radius falls by 2^-0.8 past 3 pixels, 99% of it within 1000. A
+        // Black Pro-Mist's: 70% in a glow of sigma 28 pixels, the rest in a tail.
+        constexpr GlareProfile kLensGlare = { 0, 1, 3, 1.4 };
+        constexpr GlareProfile kBlackMist = { 0.7, 28, 6, 1.3 };
+        // The light the lens's glare spreads at a strength of 1, and each Black Pro-Mist's, by Diffusion.
+        constexpr double kLensGlareShare = 0.02;
+        constexpr double kDiffusionShares[] = { 0, 0.05, 0.1, 0.2 };
+        static_assert(std::size(kDiffusionShares) == static_cast<size_t>(Diffusion::count));
+
+        // The share of a profile's light within r of its center.
+        double encircled(const GlareProfile &p, double r)
+        {
+            const double core = 1 - std::exp(-r * r / (2 * p.core_sigma * p.core_sigma));
+            const double tail = 1 - std::pow(1 + (r / p.tail_radius) * (r / p.tail_radius), 1 - p.tail_power);
+            return p.core * core + (1 - p.core) * tail;
+        }
+
+        // Each pyramid level's share of the light (shaders/dof.hlsli's glare). Level m read through its B-spline is the
+        // picture under a Gaussian of variance 11/12 4^(m+1) - 7/12 render pixels: each level's degree-6 B-spline weights,
+        // 7/4 of a texel below squared, and the spline's third of a texel squared. It takes each profile's light between the radii halfway, geometrically, to its neighbors' mean
+        // radii, sigma sqrt(pi / 2); level 0 from the center, the coarsest the picture has (at most kDofGlareLevels) to
+        // infinity.
+        void glare_levels(const DepthOfFieldSettings &s, Size render, uint32_t half_w, uint32_t half_h, float (&levels)[kDofGlareLevels])
+        {
+            const std::pair<double, const GlareProfile *> kernels[] = { { kLensGlareShare * s.glare, &kLensGlare },
+                { kDiffusionShares[static_cast<size_t>(s.diffusion)], &kBlackMist } };
+            const uint32_t count = std::min<uint32_t>(kDofGlareLevels, 1 + static_cast<uint32_t>(std::log2(double(std::max(half_w, half_h)))));
+            const double to_rows = kDofSoftnessRows / double(render.height);
+            const auto mean_radius = [to_rows](uint32_t level) {
+                return std::sqrt((11.0 * std::pow(4.0, level + 1) - 7.0) / 12.0) * std::sqrt(3.14159265358979 / 2) * to_rows;
+            };
+            double inner = 0;
+            for (uint32_t m = 0; m < count; m++)
+            {
+                const double outer = m + 1 < count ? std::sqrt(mean_radius(m) * mean_radius(m + 1)) : INFINITY;
+                double share = 0;
+                for (const auto &[light, profile] : kernels)
+                    share += light * (encircled(*profile, outer) - encircled(*profile, inner));
+                levels[m] = static_cast<float>(share);
+                inner = outer;
+            }
         }
     }
 
@@ -438,6 +498,7 @@ namespace enhancements
         const float diffraction = s.enabled ? kDofDiffraction * std::max(0.0f, (s.f_number - 8) / 8) : 0;
         c.eye[2] = (s.softness + diffraction) * render.height / kDofSoftnessRows;
         c.eye[3] = s.enabled ? 1.0f : 0.0f;
+        glare_levels(s, render, half_w, half_h, c.glare);
         return c;
     }
 
@@ -511,6 +572,50 @@ namespace enhancements
             return bad;
         }
 
+        // The glare's levels above levels' first, each from the one below through dof_glare_down's weights, as
+        // dof_glare_mip_ps.hlsl draws them: each halves, rounded down, stored as R16F. Returns how many channels are not
+        // finite.
+        uint32_t glare_mips(std::vector<std::vector<shader::float4>> &levels, std::vector<shader::uint2> &sizes)
+        {
+            uint32_t bad = 0;
+            while (sizes.back().x > 1 || sizes.back().y > 1)
+            {
+                const shader::uint2 below = sizes.back(), size = { std::max(1u, below.x / 2), std::max(1u, below.y / 2) };
+                const std::vector<shader::float4> &from = levels.back();
+                // SampleLevel with a linear sampler that clamps, at a position in the level below's texels.
+                const auto sample = [&from, below](float px, float py) {
+                    const float x = px - 0.5f, y = py - 0.5f;
+                    const int x0 = int(std::floor(x)), y0 = int(std::floor(y));
+                    const float fx = x - std::floor(x), fy = y - std::floor(y);
+                    shader::float4 c;
+                    for (int j = 0; j < 2; j++)
+                        for (int i = 0; i < 2; i++)
+                        {
+                            const int xi = std::clamp(x0 + i, 0, int(below.x) - 1), yi = std::clamp(y0 + j, 0, int(below.y) - 1);
+                            c = c + from[size_t(yi) * below.x + size_t(xi)] * ((i == 0 ? 1 - fx : fx) * (j == 0 ? 1 - fy : fy));
+                        }
+                    return c;
+                };
+                std::vector<shader::float4> level(size_t(size.x) * size.y);
+                for (uint32_t y = 0; y < size.y; y++)
+                    for (uint32_t x = 0; x < size.x; x++)
+                    {
+                        const float cx = float(x) * 2 + 1, cy = float(y) * 2 + 1;
+                        shader::float4 sum;
+                        const float at[4] = { -2.625f, -0.875f, 0.875f, 2.625f }, w[4] = { 8, 56, 56, 8 };
+                        for (int j = 0; j < 4; j++)
+                            for (int i = 0; i < 4; i++)
+                                sum = sum + sample(cx + at[i], cy + at[j]) * (w[i] * w[j]);
+                        sum = sum * (1.0f / 16384.0f);
+                        level[size_t(y) * size.x + x] = shader::float4(sum.x, sum.y, sum.z, 0.0f);
+                    }
+                bad += store_half(level);
+                levels.push_back(std::move(level));
+                sizes.push_back(size);
+            }
+            return bad;
+        }
+
         void set_constants(const DofConstants &c)
         {
             const auto f4 = [](const float *v) { return shader::float4(v[0], v[1], v[2], v[3]); };
@@ -525,6 +630,8 @@ namespace enhancements
             shader::dof_contrast = f4(c.contrast);
             shader::dof_display = f4(c.display);
             shader::dof_eye = f4(c.eye);
+            for (int k = 0; k < 3; k++)
+                shader::dof_glare[k] = f4(c.glare + 4 * k);
             shader::dof_sizes = { c.sizes[0], c.sizes[1], c.sizes[2], c.sizes[3] };
             shader::dof_counts = { c.counts[0], c.counts[1], c.counts[2], c.counts[3] };
         }
@@ -549,6 +656,38 @@ namespace enhancements
             work();
             for (std::thread &thread : threads)
                 thread.join();
+        }
+
+        // The chain's picture through dof_glare_down_ps.hlsl, dof_glare_mip_ps.hlsl and dof_glare_ps.hlsl, while the glare is on.
+        // stored: the picture lies in the chain's R16F target, which only the scene does not while the rest is off.
+        DofOutput glared(DofOutput out, Size size, const DofConstants &c, bool stored)
+        {
+            using namespace shader;
+            if (!(c.glare[0] > 0))
+                return out;
+            DofImage lit;
+            lit.size = size;
+            lit.rgb = std::move(out.rgb);
+            if (stored)
+                for (float &v : lit.rgb)
+                    v = half_stored(v);
+            DofTextures t;
+            t.scene = &lit;
+            const uint2 half = { c.sizes[0], c.sizes[1] };
+            t.glare = { std::vector<float4>(size_t(half.x) * half.y) };
+            t.glare_sizes = { half };
+            draw(half.x, half.y, c, t, [&t, half](uint32_t x, uint32_t y) { t.glare[0][size_t(y) * half.x + x] = dof_glare_down(int2(int(x), int(y))); });
+            out.nonfinite += store_half(t.glare[0]) + glare_mips(t.glare, t.glare_sizes);
+            out.rgb.resize(lit.rgb.size());
+            const uint32_t width = size.width;
+            draw(width, size.height, c, t, [&out, width](uint32_t x, uint32_t y) {
+                const float3 v = dof_glare_composite(int2(int(x), int(y)));
+                float *o = &out.rgb[(size_t(y) * width + x) * 3];
+                o[0] = v.x;
+                o[1] = v.y;
+                o[2] = v.z;
+            });
+            return out;
         }
     }
 
@@ -576,17 +715,17 @@ namespace enhancements
             });
             set_constants(c);
             textures = &t;
-            if (!(c.eye[3] > 0))
-            {
-                DofOutput out;
-                out.focus = dof_focus_pass(previous_focus).x;
-                out.rgb = softened.rgb;
-                for (const float v : out.rgb)
-                    out.nonfinite += std::isfinite(v) ? 0 : 1;
-                textures = nullptr;
-                return out;
-            }
             t.scene = &softened;
+        }
+        if (!(c.eye[3] > 0))
+        {
+            DofOutput out;
+            out.focus = dof_focus_pass(previous_focus).x;
+            out.rgb = t.scene->rgb;
+            for (const float v : out.rgb)
+                out.nonfinite += std::isfinite(v) ? 0 : 1;
+            textures = nullptr;
+            return glared(std::move(out), original.size, c, c.eye[2] > 0);
         }
         const DofImage &image = *t.scene;
         t.focus = dof_focus_pass(previous_focus);
@@ -750,7 +889,7 @@ namespace enhancements
         for (const float v : out.rgb)
             out.nonfinite += std::isfinite(v) ? 0 : 1;
         textures = nullptr;
-        return out;
+        return glared(std::move(out), original.size, c, true);
     }
 
     DofAtBloom dof_at_bloom(DofPlace place, AccumulateMode accumulate, bool shutter_presents)

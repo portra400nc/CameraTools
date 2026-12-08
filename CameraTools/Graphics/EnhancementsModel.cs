@@ -24,14 +24,14 @@ namespace CameraTools
         LensFlare, LensFlareSource, LensFlareX, LensFlareY, LensFlareStrength, LensFlareArcs, LensFlareRainbow, LensFlareFilledArcs, LensFlareGhosts, LensFlareStreaks,
         LensFlareGlare, LensFlareSize, LensFlareWarmth, LensFlareRedFringe, LensFlareTexture,
         PhysicalSky, Sunlight, SkyHaziness, SunsetColor, DistanceHaze, NightBrightness, HideGameMist,
-        PhysicalWater, WaterClarity, WaterWaves, WaterSize,
+        PhysicalWater, WaterClarity, WaterWaves, WaterSize, WaterSparkles,
         Clouds, CloudType, CloudCoverage, CloudHeight, CloudThickness, CloudSize, CloudDensity, CloudEdgeDetail, CloudSunlight, CloudSkyLight,
         CloudWind, CloudWindDirection, CloudQuality, CloudKind,
         Weather, WeatherMist, WeatherRain,
         DepthOfField, DepthOfFieldFocusMode, DepthOfFieldFocusSpeed, DepthOfFieldFocusDistance, DepthOfFieldAperture, DepthOfFieldFocusX, DepthOfFieldFocusY, DepthOfFieldMaxBlur,
         BokehShape, BladeRoundness, BladeRotation, SoapBubble, BokehChromaticAberration, CatsEye, Swirl, AnamorphicRatio,
         HighlightDiscs, HighlightBoost, HighlightThreshold, BokehContrast,
-        LensSoftness,
+        LensSoftness, LensGlare, DiffusionFilter,
     }
 
     public enum EnhancementKind { Switch, Slider, Choice }
@@ -321,6 +321,7 @@ namespace CameraTools
             Slider(Enhancement.WaterClarity, Enhancement.PhysicalWater, "Clarity", 0.5f, 20f, 6f, 0.5f, 1, " m"),
             Slider(Enhancement.WaterWaves, Enhancement.PhysicalWater, "Wave height", 0f, 300f, 100f, 10f, 0, "%"),
             Slider(Enhancement.WaterSize, Enhancement.PhysicalWater, "Wave size", 25f, 400f, 100f, 25f, 0, "%"),
+            new(Enhancement.WaterSparkles, EnhancementKind.Switch, "Sparkles", Enhancement.PhysicalWater, 1f),
             Switch(Enhancement.Clouds, "Clouds"),
             Choice(Enhancement.CloudType, Enhancement.Clouds, "Type", LayeredClouds, CloudTypeOptions),
             Slider(Enhancement.CloudCoverage, Enhancement.Clouds, "Coverage", 0f, 100f, CloudKinds[0].Coverage, 5f, 0, "%"),
@@ -359,6 +360,8 @@ namespace CameraTools
             Slider(Enhancement.HighlightThreshold, Enhancement.DepthOfField, "Highlight threshold", 1.5f, 4f, 2f, 0.1f, 1, "x average"),
             Slider(Enhancement.BokehContrast, Enhancement.DepthOfField, "Bokeh contrast", 0f, 1f, 0f, 0.05f, 2),
             Slider(Enhancement.LensSoftness, Enhancement.DepthOfField, "Lens softness", 0f, 1.5f, 0f, 0.1f, 1, " px"),
+            Slider(Enhancement.LensGlare, Enhancement.DepthOfField, "Lens glare", 0f, 2f, 0f, 0.1f, 1),
+            Choice(Enhancement.DiffusionFilter, Enhancement.DepthOfField, "Diffusion filter", 0, "None", "Black mist 1/8", "Black mist 1/4", "Black mist 1/2"),
         };
 
         public static readonly EnhancementField[] Effects = Fields.Where(field => field.IsEffect).ToArray();
@@ -388,6 +391,7 @@ namespace CameraTools
             settings.Water.Clarity = values[Enhancement.WaterClarity];
             settings.Water.Waves = values[Enhancement.WaterWaves] / 100f;
             settings.Water.Size = values[Enhancement.WaterSize] / 100f;
+            settings.WaterSparkles.Smooth = values.On(Enhancement.WaterSparkles) ? 0u : 1u;
             settings.Ambient.AoStrength = forced ? 0f : values[Enhancement.AmbientOcclusion];
             settings.Ambient.AoRadius = values[Enhancement.AmbientOcclusionRadius];
             settings.Ambient.FoliageAoStrength = forced ? 0f : values[Enhancement.AmbientFoliageOcclusion];
@@ -442,8 +446,11 @@ namespace CameraTools
             settings.Trace.Enabled = 0;
             settings.Gather.Enabled = 0;
             settings.DepthOfField = DepthOfField(values, lens);
-            // The lens softness is the lens's, so it holds with the depth of field switched off, while the free camera is on.
+            // The lens softness, glare and diffusion filter are the lens's, so they hold with the depth of field switched off, while
+            // the free camera is on.
             settings.LensSoftness.Radius = lens.FreeCamera ? values[Enhancement.LensSoftness] : 0f;
+            settings.LensGlare.Strength = lens.FreeCamera ? values[Enhancement.LensGlare] : 0f;
+            settings.LensGlare.Diffusion = lens.FreeCamera ? (EnhancementsDiffusion)(uint)values[Enhancement.DiffusionFilter] : EnhancementsDiffusion.None;
             // Weather's look in place of the user's clouds, haziness and Haze effect, as the game's weather has it now.
             if (weather != null && WeatherRuns(values))
             {
@@ -470,7 +477,8 @@ namespace CameraTools
             }
             if (ProbeRdrMix > 0)
                 ApplyRdrMix(ref settings, RdrMixes[ProbeRdrMix - 1]);
-            if (settings.Enabled == 0 && (settings.DepthOfField.Enabled != 0 || settings.LensSoftness.Radius > 0f))
+            if (settings.Enabled == 0 && (settings.DepthOfField.Enabled != 0 || settings.LensSoftness.Radius > 0f || settings.LensGlare.Strength > 0f
+                || settings.LensGlare.Diffusion != EnhancementsDiffusion.None))
             {
                 settings.Enabled = 1;
                 settings.Ambient.Enabled = 0;
@@ -742,7 +750,7 @@ namespace CameraTools
         // while Physical sky is off, which it draws with.
         public static bool Usable(EnhancementField field, EnhancementValues values)
             => field.Id == Enhancement.Enabled
-            || values.On(Enhancement.Enabled) && (field.Id is not (Enhancement.PhysicalWater or Enhancement.WaterClarity or Enhancement.WaterWaves or Enhancement.WaterSize
+            || values.On(Enhancement.Enabled) && (field.Id is not (Enhancement.PhysicalWater or Enhancement.WaterClarity or Enhancement.WaterWaves or Enhancement.WaterSize or Enhancement.WaterSparkles
                 or Enhancement.Weather or Enhancement.WeatherMist or Enhancement.WeatherRain) || values.On(Enhancement.PhysicalSky));
 
         // Whether Weather's looks run: it draws with the physical sky.

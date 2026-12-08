@@ -31,6 +31,10 @@
 //                   their levels
 //   DOF_NEAR:       the same over dof_near_fill's, dof_load_dilated
 //   DOF_SOFTEN:     dof_load_scene
+//   DOF_GLARE_DOWN: dof_sample_scene, the picture the glare spreads, or the level below the one drawn, bilinear at a
+//                   position in its texels
+//   DOF_GLARE:      dof_load_scene, the same, and float3 dof_sample_glare(float2 uv, float lod), bilinear in a level of the
+//                   glare's pyramid
 //   DOF_COMPOSITE:  dof_load_scene, dof_load_depth, dof_load_far, dof_load_near (the post-filter's, with the sprites),
 //                   float4 dof_load_near_layer(int2 pixel), float2 dof_load_near_cover(int2 pixel) (dof_near_layer's)
 //   and every pass but DOF_FOCUS: float2 dof_load_focus()   the focus distance in meters and the frame's mean luminance,
@@ -1158,6 +1162,84 @@ float3 dof_soften(int2 pixel)
         }
     }
     return sum / weight;
+}
+#endif
+
+#ifdef DOF_GLARE_DOWN
+// A texel of a level of the glare's pyramid from the level below, or the half size's from the full-size picture: the
+// 8x8 texels below it weighted 1 7 21 35 35 21 7 1 across each axis, sixteen bilinear reads. The weights are the degree-6
+// B-spline's at half the size, so every texel below gives half its light to the texels over it, centered where it lies
+// and spread as wide wherever it lies, and the levels hold little of the steps between texels: a small bright light,
+// such as the sun, keeps its glow as it moves across the texels. GenerateMips' 2x2 means gave all of a texel's light to
+// the one texel over it, and the sun's glow swelled and shrank tenfold as the camera turned.
+float4 dof_glare_down(int2 h)
+{
+    float cx = float(h.x) * 2.0f + 1.0f;
+    float cy = float(h.y) * 2.0f + 1.0f;
+    // Each read takes a pair of weights: 1 and 7 at 3.5 and 2.5 texels from the center, 21 and 35 at 1.5 and 0.5.
+    float3 sum = float3(0.0f, 0.0f, 0.0f);
+    float at[4] = { -2.625f, -0.875f, 0.875f, 2.625f };
+    float w[4] = { 8.0f, 56.0f, 56.0f, 8.0f };
+    UNROLL for (int j = 0; j < 4; j++)
+    {
+        UNROLL for (int i = 0; i < 4; i++)
+            sum = sum + dof_sample_scene(float2(cx + at[i], cy + at[j])) * (w[i] * w[j]);
+    }
+    sum = sum / 16384.0f;
+    return float4(sum.x, sum.y, sum.z, 0.0f);
+}
+#endif
+
+#ifdef DOF_GLARE
+// The cubic B-spline's four taps around t, a coordinate in a level's texels with centers at .5, as two bilinear reads:
+// their coordinates, then their weights. The spline smooths a coarse level without the steps of its texels.
+float4 dof_glare_taps(float t)
+{
+    float c = t - 0.5f;
+    float i = floor(c);
+    float f = c - i;
+    float g = 1.0f - f;
+    float w0 = g * g * g / 6.0f;
+    float w1 = 2.0f / 3.0f - f * f * (1.0f - 0.5f * f);
+    float w2 = 2.0f / 3.0f - g * g * (1.0f - 0.5f * g);
+    float w3 = f * f * f / 6.0f;
+    float s0 = w0 + w1;
+    float s1 = w2 + w3;
+    return float4(i - 0.5f + w1 / s0, i + 1.5f + w3 / s1, s0, s1);
+}
+
+// One level of the glare's pyramid through the B-spline at a full-size position, times its share; its size halves the
+// half size's, rounded down, as each mip does.
+float3 dof_glare_level(float2 position, float level, float share)
+{
+    if (!(share > 0.0f))
+        return float3(0.0f, 0.0f, 0.0f);
+    float scale = exp2(level);
+    float width = max(floor(float(dof_sizes.x) / scale), 1.0f);
+    float height = max(floor(float(dof_sizes.y) / scale), 1.0f);
+    float4 tx = dof_glare_taps(position.x / float(dof_counts.y) * width);
+    float4 ty = dof_glare_taps(position.y / float(dof_counts.z) * height);
+    float3 top = dof_sample_glare(float2(tx.x / width, ty.x / height), level) * tx.z + dof_sample_glare(float2(tx.y / width, ty.x / height), level) * tx.w;
+    float3 bottom = dof_sample_glare(float2(tx.x / width, ty.y / height), level) * tx.z + dof_sample_glare(float2(tx.y / width, ty.y / height), level) * tx.w;
+    return (top * ty.z + bottom * ty.w) * share;
+}
+
+// A full-size pixel through the lens glare and the diffusion filter: what they leave of its own light, and each level's
+// share of the light spread around it.
+float3 dof_glare_composite(int2 p)
+{
+    float2 position = float2(float(p.x) + 0.5f, float(p.y) + 0.5f);
+    float4 ones = float4(1.0f, 1.0f, 1.0f, 1.0f);
+    float spread = dot(dof_glare[0], ones) + dot(dof_glare[1], ones) + dot(dof_glare[2], ones);
+    float3 sum = dof_load_scene(p) * (1.0f - spread);
+    UNROLL for (int k = 0; k < 3; k++)
+    {
+        float4 shares = dof_glare[k];
+        float level = float(k * 4);
+        sum = sum + dof_glare_level(position, level, shares.x) + dof_glare_level(position, level + 1.0f, shares.y)
+            + dof_glare_level(position, level + 2.0f, shares.z) + dof_glare_level(position, level + 3.0f, shares.w);
+    }
+    return sum;
 }
 #endif
 

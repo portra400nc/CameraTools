@@ -101,10 +101,23 @@ namespace enhancements
 
     Vec3d camera_position(const Camera &camera)
     {
-        const std::optional<Mat4d> view_to_world = invert(from_unity(camera.world_to_view));
+        return camera_position(camera.world_to_view);
+    }
+
+    Vec3d camera_position(const float world_to_view[16])
+    {
+        const std::optional<Mat4d> view_to_world = invert(from_unity(world_to_view));
         if (!view_to_world)
             return { NAN, NAN, NAN };
         return { (*view_to_world)[3], (*view_to_world)[7], (*view_to_world)[11] };
+    }
+
+    Vec3 camera_forward(const float world_to_view[16])
+    {
+        // The rotation's third row, the view's z axis in the world, is m[2], m[6] and m[10] in Unity's column-major order.
+        const Vec3 back = { world_to_view[2], world_to_view[6], world_to_view[10] };
+        const float length = std::sqrt(back[0] * back[0] + back[1] * back[1] + back[2] * back[2]);
+        return length > 0 ? Vec3 { -back[0] / length, -back[1] / length, -back[2] / length } : Vec3 { 0, 0, 0 };
     }
 
     std::optional<TraceConstants> trace_constants(const TraceSettings &settings, float level, const Camera &camera, bool flip, Size render,
@@ -168,6 +181,7 @@ namespace enhancements
         const bool physical = settings.method == GatherMethod::physical;
         // The physical method's surfaces reflect their own albedo; its strength scales the bounce in the apply draw.
         g.ambient[1][3] = physical ? 1.0f : std::max(settings.strength, 1.0f);
+        g.ambient[2][3] = physical ? settings.strength : 1.0f;
         g.counts[0] = settings.samples;
         g.counts[1] = settings.bounces;
         g.counts[2] = static_cast<uint32_t>(settings.method);
@@ -482,6 +496,8 @@ namespace enhancements
             k.bounces = gather->counts[1];
             k.faces_ambient = gather->ambient[0][3];
             k.surface = gather->ambient[1][3];
+            if (reflect.params[1] > 0 || reflect.params[2] > 0)
+                k.onward = gather->ambient[2][3];
         }
         k.reflect = reflect;
         return k;
@@ -532,7 +548,7 @@ namespace enhancements
             return TraceRestart::scene;
         if (a.render != b.render)
             return TraceRestart::render;
-        if (a.ao_distance != b.ao_distance || a.sun_size != b.sun_size || a.casters != b.casters || a.gather != b.gather || a.bounces != b.bounces || a.faces_ambient != b.faces_ambient || a.surface != b.surface || std::memcmp(a.reflect.params, b.reflect.params, sizeof a.reflect.params) != 0 || apart(kKeyAmbient, 12) || a.sky != b.sky)
+        if (a.ao_distance != b.ao_distance || a.sun_size != b.sun_size || a.casters != b.casters || a.gather != b.gather || a.bounces != b.bounces || a.faces_ambient != b.faces_ambient || a.surface != b.surface || a.onward != b.onward || std::memcmp(a.reflect.params, b.reflect.params, sizeof a.reflect.params) != 0 || apart(kKeyAmbient, 12) || a.sky != b.sky)
             return TraceRestart::settings;
         if (matrix_moved(a.world_to_view, b.world_to_view) || matrix_moved(a.view_to_clip, within_pixel(a, b.view_to_clip)))
             return TraceRestart::camera;
@@ -594,6 +610,8 @@ namespace enhancements
                 std::snprintf(text, sizeof text, "the bounces went from %u to %u", a.bounces, b.bounces);
             else if (a.surface != b.surface)
                 std::snprintf(text, sizeof text, "the bounce strength's surface gain went from %g to %g", a.surface, b.surface);
+            else if (a.onward != b.onward)
+                std::snprintf(text, sizeof text, "the bounce strength the reflections' hits take went from %g to %g", a.onward, b.onward);
             else if (a.sky != b.sky)
                 std::snprintf(text, sizeof text, "the sky map went from version %llu to %llu", static_cast<unsigned long long>(a.sky),
                     static_cast<unsigned long long>(b.sky));

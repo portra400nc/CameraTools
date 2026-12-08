@@ -4,14 +4,14 @@
 // and, by Fresnel's law, what the surface mirrors on small waves: the scene in front of it where the frame shows it,
 // else the physical sky and the clouds in it, and the sun's and the moon's glints. The frame lights the bed as if no
 // water lay over it, so the bed's light is put back as the water passes it on: the light's share focused by the surface
-// into caustics (caustics_cs.hlsl) and absorbed on the way down, and the sky's share absorbed too; a traced shot's shadows on the bed
+// into caustics (caustics.hlsli) and absorbed on the way down, and the sky's share absorbed too; a traced shot's shadows on the bed
 // already follow the light bent through the surface. The glints and the light in the water's own color take the shadow at the
 // surface. In a traced shot the sky's light in the water's own color takes the share of the sky the bed under the pixel
-// sees, so water under a deck or a bridge darkens with it instead of glowing as open water. Where the frame does not show
-// what the surface mirrors, a traced shot traces the mirrored ray (reflect.hlsli) and shows what it meets, or the sky;
-// without one, the sky darkened by that share. Everything is in the physical sky's units, so the water darkens with the night as
+// sees, so water under a deck or a bridge darkens with it instead of glowing as open water. A traced shot traces the
+// mirrored ray (reflect.hlsli), blurred by the ripples too small to draw, and shows the mean of what it meets and the sky;
+// without one, where the frame does not show what the surface mirrors, the sky darkened by that share. Everything is in the physical sky's units, so the water darkens with the night as
 // the sky does.
-#include "common.hlsli"
+#include "sun.hlsli"
 #include "sky.hlsli"
 #include "sky_octahedron.hlsli"
 #include "sky_camera.hlsli"
@@ -29,11 +29,15 @@ Texture2D<float4> view_rest : register(t21);
 Texture2D<float4> cloud_sky : register(t22);        // cloud_sky_ps.hlsl's: the clouds' light and opacity by direction
 Texture2D<float2> shadow_mask : register(t23);      // the game's shadow mask as the first water draw found it: .x the light
 Texture2D<float> traced_sky : register(t24);        // apply_trace_ps.hlsl's share of the sky each pixel sees, in a traced shot
-Texture2D<float4> caustic_map : register(t25);      // caustics.hlsli's map of the frame before
+Texture2D<float2> caustics_seen : register(t25);    // caustic_resolve_ps.hlsl's light by bed pixel, a traced shot's
 Texture2D<float4> bed_albedo : register(t26);       // the game's albedo as the first water draw found it, as stored
 Texture2D<float3> bed_irradiance : register(t27);   // the game's diffuse irradiance as the first water draw found it
 StructuredBuffer<float4> mirror_sums : register(t28); // the reflection kernel's reflect_sum, water_mirror_traced set
+Texture2D<uint2> scene_stencil : register(t29);     // the game's stencil as the first water draw found it, in .g
 SamplerState linear_wrap : register(s3);
+Texture2D<float> atlas : register(t5);              // mirror of the game's sun atlas, copied at its shadow-mask draw
+SamplerComparisonState lit_compare : register(s2);  // bilinear, GREATER_EQUAL: lit where the receiver is at least as
+                                                    // near the sun as what the atlas holds
 
 static const float kWaterF0 = 0.02;                 // Fresnel at normal incidence, water against air
 static const uint kReflectSteps = 48;
@@ -47,18 +51,119 @@ float3 air_light(float3 view)
         + view_moon_rayleigh.SampleLevel(linear_wrap, uv, 0).rgb * sky_rayleigh_phase(cm) + view_moon_mie.SampleLevel(linear_wrap, uv, 0).rgb * sky_mie_phase(cm);
 }
 
+// The side of the smallest cells the sparkles are scattered over, in meters.
+static const float kGlintCell = 0.01;
+// The most sparkles a cell holds one by one; a cell holds an eighth of that on average where its side is the footprint's
+// length, and up to four times that in the larger cells the levels round up to.
+static const uint kGlintMost = 16;
+// The octaves of brightness between the brightest sparkles and the faintest. A sparkle is the sun's disc mirrored by a
+// curved facet, as bright as the sun and as large as the facet's radii of curvature make it, so its light goes as one
+// over its Gaussian curvature. Facets of a curvature near none are rarest, so sparkles twice as bright are half as many
+// and each octave of brightness carries the same light, a Pareto law of index 1: a few bright sparkles stand out of
+// many faint ones however many a pixel holds.
+static const float kGlintOctaves = 8;
+// How often a facet's tilt toward a light changes, a second: the sparkles twinkle as the ripples run.
+static const float kGlintTwinkle = 6;
+
+uint glint_hash(int2 cell, uint level, uint salt)
+{
+    uint h = uint(cell.x) * 0x8DA6B343u ^ uint(cell.y) * 0xD8163841u ^ level * 0xCB1AB31Fu ^ salt;
+    h ^= h >> 16;
+    h *= 0x7FEB352Du;
+    h ^= h >> 15;
+    h *= 0x846CA68Bu;
+    return h ^ (h >> 16);
+}
+
+float unit_of(uint h) { return (float(h & 0xFFFFFFu) + 0.5) / 16777216.0; }
+
+// A Poisson count of mean m from two uniforms: by its sum up to a mean of six, past it by the normal it nears.
+float poisson_of(float m, float u, float w)
+{
+    if (m > 6)
+        return max(round(m + sqrt(m) * sqrt(-2 * log(u)) * cos(6.2831853 * w)), 0);
+    float p = exp(-m), cdf = p, k = 0;
+    [loop] for (uint i = 0; i < 3 * kGlintMost && u > cdf; i++)
+    {
+        k += 1;
+        p *= m / k;
+        cdf += p;
+    }
+    return k;
+}
+
+// The sparkles of one cell of side cell at level, mean of them on average, that cover the pixel: the cell o from cell c,
+// where the pixel lies at inside, in cells. Each is a point at its own place in the cell, seen over the pixel's footprint, an ellipse of the pixel's area with semi-axes across and along
+// the view (axis), and each with its own brightness, as facets curve more or less: by kGlintOctaves' law over octaves
+// octaves from 1, divided by its mean so the sparkles average 1. A cell draws again kGlintTwinkle times a second at its
+// own moments.
+float glint_cell(float2 inside, int2 c, int2 o, float cell, uint level, float mean, float octaves, float2 axis, float2 radii, uint salt)
+{
+    float faint = exp2(-octaves), average = octaves > 1e-3 ? octaves * 0.6931472 / (1 - faint) : 1;
+    c += o;
+    uint h = glint_hash(c, level, salt);
+    uint slot = uint(floor(water_time * kGlintTwinkle + unit_of(h)));
+    uint seed = glint_hash(c, level ^ (slot << 5), salt ^ 0x68E31DA4u);
+    float count = min(poisson_of(mean, unit_of(seed), unit_of(glint_hash(c, level, seed))), float(kGlintMost)), lit = 0;
+    [loop] for (uint i = 0; i < uint(count); i++)
+    {
+        uint r = glint_hash(c, level ^ (slot << 5) ^ ((i + 1) << 24), salt);
+        // Measured from the pixel within the cell: the cell's world corner less the pixel's world place cancelled two
+        // large numbers, and no sparkle ever landed in a footprint, so the glint was its mean everywhere.
+        float2 at = (float2(o) + float2(unit_of(r), unit_of(glint_hash(int2(r, i), 1u, salt))) - inside) * cell;
+        float2 e = float2(dot(at, float2(-axis.y, axis.x)), dot(at, axis)) / radii;
+        if (dot(e, e) <= 1)
+            lit += 1 / ((1 - unit_of(glint_hash(int2(r, i), 2u, salt)) * (1 - faint)) * average);
+    }
+    return lit;
+}
+
 // A light's glint off the waves: GGX with the roughness of the ripples too small to draw, whose slope variance is hidden,
-// over the capillary waves under six centimeters that nothing draws, Fresnel at the half vector.
-float3 glint(float3 n, float3 v, float3 l, float3 light, float hidden)
+// Fresnel at the half vector, as the many ripples under a pixel give it on average. Where few of them mirror the light
+// it sparkles, as real water glitters where the mean drew a dull sheen. Each sparkle is a specular point, where a
+// ripple's slope is the one that mirrors the light's disc into the eye: by Longuet-Higgins their number on a square
+// meter is the density of that slope, GGX's D (n.h)^4, times the ripples' curvature, curved its variance. A made-up
+// facet of a centimeter and a half left some 26 sparkles a square meter where real water shows tens of thousands. They
+// are scattered as points over cells in a Poisson count, and the pixel shows those whose place its footprint covers, at
+// the mean's radiance over the sparkles a pixel holds on average, so their mean is the glint's. The footprint is an ellipse of the pixel's area, pixel_m across the view and
+// stretch times that along it (axis, the view's level direction), so a sparkle lights a single pixel as a point does.
+// The cells are the smallest of kGlintCell times a power of two no narrower than the footprint is long, and the pixel
+// looks in the four of them its footprint can reach.
+float3 glint(float3 n, float3 v, float3 l, float3 light, float hidden, float curved, float2 xz, float pixel_m, float stretch,
+    float2 axis, uint salt)
 {
     float nl = dot(n, l), nv = max(dot(n, v), 0.05);
     if (nl <= 0)
         return 0;
     float3 h = normalize(l + v);
-    float a2 = 1e-4 + 2 * hidden, nh = saturate(dot(n, h));
+    float a2 = 1e-4 + hidden, nh = saturate(dot(n, h));
     float d = a2 / (kSkyPi * pow(nh * nh * (a2 - 1) + 1, 2));
     float f = kWaterF0 + (1 - kWaterF0) * pow(1 - saturate(dot(v, h)), 5);
-    return light * d * f * nl / (4 * nv);
+    float3 mean_glint = light * d * f * nl / (4 * nv);
+    float density = d * nh * nh * nh * nh * curved;
+    float area = pixel_m * pixel_m * stretch;
+    float2 radii = float2(1, stretch) * (pixel_m * 0.5641896);
+    uint level = uint(max(ceil(log2(2 * radii.y / kGlintCell)), 0));
+    float cell = kGlintCell * exp2(float(level));
+    // Below one sparkle in a hundred thousand pixels the glint is too faint to matter; with the sparkles off, every glint
+    // is its mean.
+    [branch] if (density * area < 1e-5 || water_sparkles == 0)
+        return mean_glint;
+    // The brightest octaves are drawn as points, as many as an eighth of kGlintMost in a square as wide as the footprint
+    // is long; the fainter ones, too many to draw, are their mean. Averaging every sparkle where a pixel held more than
+    // eight drew a smooth white sheen over near water, where real glitter keeps its brightest points. The budget follows
+    // the footprint, not the cell, so the share of points does not jump where the cells change level.
+    float brightest = density / (exp2(kGlintOctaves) - 1);
+    float budget = max(2 * radii.y, kGlintCell);
+    float octaves = min(log2(0.125 * float(kGlintMost) / (brightest * budget * budget) + 1), kGlintOctaves);
+    float drawn = brightest * (exp2(octaves) - 1), share = octaves / kGlintOctaves, mean = drawn * cell * cell;
+    float2 cells = xz / cell, inside = frac(cells);
+    int2 c = int2(floor(cells)), o = int2(inside > 0.5) * 2 - 1;
+    float lit = glint_cell(inside, c, int2(0, 0), cell, level, mean, octaves, axis, radii, salt)
+        + glint_cell(inside, c, int2(o.x, 0), cell, level, mean, octaves, axis, radii, salt)
+        + glint_cell(inside, c, int2(0, o.y), cell, level, mean, octaves, axis, radii, salt)
+        + glint_cell(inside, c, o, cell, level, mean, octaves, axis, radii, salt);
+    return mean_glint * (share * lit / max(drawn * area, 1e-12) + 1 - share);
 }
 
 // How far behind the frame's surface view space point q lies, in meters, and that surface's pixel: below 0 in front of
@@ -88,13 +193,31 @@ float3 unlit_scene(int2 pixel)
     return min(albedo * bed_irradiance.Load(int3(pixel, 0)) * occlusion, scene.Load(int3(pixel, 0)));
 }
 
+// Something no more than kFloating meters above the water's level and no more than kSunk under it floats on it: a petal
+// lies a little under the drawn level. A band of 10 cm under it took the top of a slab under 5 to 10 cm of water for a
+// petal and filled it in streaks from the bed around.
+static const float kFloating = 0.1, kSunk = 0.03;
+
+// Whether the frame shows a character at pixel (the stencil's 0x04). A character's body under the water is no bed: the
+// bed's relight took its colors apart as the sand's and drew it as a flat pale copy, and the bent rays of the bed around
+// met it and drew it a second time beside itself.
+bool character_at(int2 pixel)
+{
+    uint2 size;
+    scene_stencil.GetDimensions(size.x, size.y);
+    return size.x > 0 && (scene_stencil.Load(int3(pixel, 0)).g & 0x04u) != 0;
+}
+
 // The scene the reflected ray meets in the frame, in view space from p along r, or a = 0 where it leaves the frame in
 // the open or meets the sky. Where it crosses behind a surface, the crossing is found by halving the step and taken
 // when the ray passed close to the surface there. Where it passed far behind it, the ray went under something the
 // frame shows only from in front or above, as a bridge's deck: if it never comes out in front again, it met that thing's
-// side the frame cannot see, taken as lit by all but the sun, unless guess is false: a traced shot traces it. It is not
-// the sky behind it, which drew the water under a deck white.
-float4 reflected_scene(float3 p, float3 r, bool guess)
+// side the frame cannot see, taken as lit by all but the sun. It is not the sky behind it, which drew the water under a
+// deck white. What lies under the water at world height level is not
+// met: the mirrored ray rises from the surface, and the legs of a character swimming showed upside down above its head.
+static const float kSolid = 1.5; // meters: how thick a thing the frame shows is taken to be behind its face
+
+float4 reflected_scene(float3 p, float3 r, float level)
 {
     float t = 0.1, last = 0;
     int2 pixel, under = 0;
@@ -127,16 +250,27 @@ float4 reflected_scene(float3 p, float3 r, bool guess)
         // How sure the crossing is: fully where the ray met the surface within a tolerance, fading over a second one.
         float tolerance = max(0.3, 0.04 * hi), miss = behind_frame(p + r * hi, pixel, off);
         float sure = saturate(2 - miss / tolerance);
+        float met_at = game_depth.Load(int3(pixel, 0));
+        if (met_at > 0 && sky_world_from_view(view_position((float2(pixel) + 0.5) * render_size.zw, met_at)).y < level - kSunk)
+        {
+            was_behind = false;
+            continue;
+        }
         if (sure > 0)
         {
             float2 uv = stored_of(p + r * hi);
             float2 edge = saturate(min(uv, 1 - uv) * 12);
             return float4(scene.Load(int3(pixel, 0)), edge.x * edge.y * sure);
         }
+        // A ray that crossed less than a solid's thickness behind the surface went into the thing the frame shows, under
+        // a boat's hull from the water at its side: it met that thing's underside. Taken as passing behind it, it came
+        // out in front of the boat's floor and showed the sky in a white band along the hull's waterline.
+        if (miss < kSolid)
+            return float4(unlit_scene(pixel), 1);
         hidden = true;
         under = pixel;
     }
-    return hidden && guess ? float4(unlit_scene(under), 1) : 0;
+    return hidden ? float4(unlit_scene(under), 1) : 0;
 }
 
 // The shadow mask's light at the bed point offset world meters from the surface point at (view space), where the frame
@@ -155,10 +289,6 @@ float mask_at(float3 at, float3 offset, float tolerance, float fallback)
     return shadow_mask.Load(int3(q_pixel, 0)).x;
 }
 
-// Something no more than kFloating meters above the water's level and no more than kSunk under it floats on it: a petal
-// lies a little under the drawn level. A band of 10 cm under it took the top of a slab under 5 to 10 cm of water for a
-// petal and filled it in streaks from the bed around.
-static const float kFloating = 0.1, kSunk = 0.03;
 // The part of the light's share of a bed the game's shade keeps, against that share in full light (see the bed's relight).
 static const float kGameShade = 0.1;
 
@@ -188,7 +318,7 @@ float3 frame_point(int2 pixel, out bool bed, float level)
 {
     float d = game_depth.Load(int3(pixel, 0));
     float3 f = sky_world_from_view(view_position((float2(pixel) + 0.5) * render_size.zw, d));
-    bed = d > 0 && f.y < level - kSunk;
+    bed = d > 0 && f.y < level - kSunk && !character_at(pixel);
     return f;
 }
 
@@ -206,8 +336,10 @@ bool afloat(float3 f)
 }
 
 // The frame's pixel at view point q, seen from the water pixel at uv. Off the frame the bent ray's bed is not drawn:
-// within twice its reach of the frame's edge the shift from uv shrinks to half the room left, so the bed there is drawn
-// stretched by two and meets the straight view at the edge. Falling back to a less bent ray jumped from one bend to the
+// within four times its reach of the frame's edge the shift from uv shrinks to a quarter of the room left, so the bed
+// there is drawn stretched by a third and meets the straight view at the edge. Deep water lifts the bed a quarter of the
+// frame: stretched by two over twice that, the lower half of the view looked pulled down and a brace across it bent.
+// Falling back to a less bent ray jumped from one bend to the
 // next in rows near the edge, which drew the bed's shade in stair steps, and holding the read at the edge smeared its
 // last row down.
 int2 squeezed_pixel(float2 uv, float3 q)
@@ -218,16 +350,16 @@ int2 squeezed_pixel(float2 uv, float3 q)
     if (off.x < 0) room = min(room, (uv.x - edge.x) / -off.x);
     if (off.y > 0) room = min(room, (1 - edge.y - uv.y) / off.y);
     if (off.y < 0) room = min(room, (uv.y - edge.y) / -off.y);
-    return clamp(int2((uv + off * saturate(0.5 * room)) * render_size.xy), int2(0, 0), int2(render_size.xy) - 1);
+    return clamp(int2((uv + off * saturate(0.25 * room)) * render_size.xy), int2(0, 0), int2(render_size.xy) - 1);
 }
 
-static const uint kMetNothing = 0, kMetSolid = 1, kMetFloater = 2, kMetHidden = 3;
+static const uint kMetNothing = 0, kMetSolid = 1, kMetFloater = 2, kMetHidden = 3, kMetBody = 4;
 
 // What the ray from the surface point at (view space) along dv (view space, per meter) has met t meters in, the frame's
 // pixel there in pixel: nothing while the frame's surface there lies beyond the ray's point; hidden where it lies more
 // than thick meters before it, as a leg standing in the water the ray passes behind, which the ray took for a hit and
-// drew smeared around the leg; else a solid, or something floating on the water at world height level that the ray
-// passes under.
+// drew smeared around the leg; a character's body, which it passes by; else a solid, or something floating on the water
+// at world height level that the ray passes under.
 uint bent_meets(float3 at, float3 dv, float t, float thick, float2 uv, float level, out int2 pixel)
 {
     float3 q = at + dv * t;
@@ -238,6 +370,9 @@ uint bent_meets(float3 at, float3 dv, float t, float thick, float2 uv, float lev
     float3 s = view_position((float2(pixel) + 0.5) * render_size.zw, d);
     if (length(s) > length(q))
         return kMetNothing;
+    // A character in the water is passed by: the bed it hides is the last one the ray saw.
+    if (character_at(pixel))
+        return kMetBody;
     if (length(s) < length(q) - thick)
         return kMetHidden;
     // Under the water the ray meets nothing above it: a character's body standing in the water at the depth of the
@@ -293,6 +428,38 @@ bool hidden_bed(int2 pixel, float level, out float3 color, out float3 unlit, out
 RWTexture2D<uint> water_mirror : register(u6); // the ray each pixel's water mirrors, as mirror_bits_of packs it, for the trace
 RWTexture2D<uint> water_marks : register(u7);  // the frame (top 8 bits) and depth (low 24) of the water each pixel took
 
+// The main light at the surface itself, from the game's sun atlas, where the surface at the device depth z over uv lies
+// in a cascade: four bilinear taps two texels apart, as soft as the shadow mask. The mask holds the light on the bed under
+// the water, which rocks and weed under the surface shade as well, and the glints over them went dark in the rocks'
+// shapes though the sun reaches the surface there. -1 where the atlas cannot say: draw_water bound none (no cascades),
+// or the surface lies outside the cascades or past the shadow distance.
+float surface_sun(float2 uv, float z)
+{
+    if (sun_cascades == 0)
+        return -1;
+    float3 view = game_view_at(uv, z);
+    if (-view.z > game_b0[10].x)
+        return -1;
+    float3 p = game_world(view);
+    float edge;
+    int c = cascade_of(p, 0, edge);
+    if (c < 0)
+        return -1;
+    CascadeTransform t = cascade_transform(c);
+    float4 tile = cascade_tile(c);
+    float3 q = p - t.origin;
+    float4 a = q.x * t.m0 + q.y * t.m1 + q.z * t.m2 + t.m3;
+    float2 texel = game_b0[0].xy * 2;
+    float lit = 0;
+    [unroll] for (int i = 0; i < 4; i++)
+    {
+        float2 offset = float2(i & 1, i >> 1) - 0.5;
+        // Raised by the atlas's 16-bit step toward lit, as rain_drops_vs.hlsl's sun_visibility is.
+        lit += atlas.SampleCmpLevelZero(lit_compare, clamp(a.xy / a.w + offset * texel, tile.xy, tile.zw), a.z / a.w + 2e-5);
+    }
+    return lit / 4;
+}
+
 // Early depth, so a mesh's water hidden behind the scene leaves no mark.
 [earlydepthstencil]
 float4 main(float4 position : SV_Position) : SV_Target0
@@ -320,9 +487,11 @@ float4 main(float4 position : SV_Position) : SV_Target0
     float pixel_m = length(at) / max(projection_scale, 1);
     WaveField field = wave_field(world.xz);
     // One surface, the waves' and the ripples' on them, for the reflections, the glints, the bed through it and, in
-    // caustics_cs.hlsl, the caustics.
-    float hidden;
-    float2 slope = surface_slope(world.xz, pixel_m, water_footprint(at, v_world), field, hidden);
+    // caustics.hlsli, the caustics.
+    float hidden, curved;
+    float stretch = 1 / max(abs(v_world.y), 0.15);
+    float2 level_view = v_world.xz / max(length(v_world.xz), 1e-6);
+    float2 slope = surface_slope(world.xz, pixel_m, pixel_m, level_view * sqrt(stretch * stretch - 1), field, true, hidden, curved);
     float3 n_world = normalize(float3(-slope.x, 1, -slope.y));
     float3 n = normalize(sky_view_from_world(n_world));
     float nv = saturate(dot(n, v));
@@ -335,7 +504,7 @@ float4 main(float4 position : SV_Position) : SV_Target0
     r_world.y = max(r_world.y, 0.5 * max(v_world.y, 0));
     r_world = normalize(r_world);
     float3 r = sky_view_from_world(r_world);
-    water_mirror[pixel] = mirror_bits_of(r_world);
+    water_mirror[pixel] = mirror_bits_of(r_world, hidden);
     float3 toward_sky = normalize(float3(r_world.x, max(r_world.y, 0.01), r_world.z));
     float4 clouds = cloud_sky.SampleLevel(linear_wrap, octahedron_uv(toward_sky), 0);
     // The share of the sky the bed under the pixel sees; 1 outside a traced shot.
@@ -343,15 +512,40 @@ float4 main(float4 position : SV_Position) : SV_Target0
     traced_sky.GetDimensions(sky_size.x, sky_size.y);
     float sky_seen = sky_size.x > 0 ? traced_sky.Load(int3(pixel, 0)) : 1;
     float3 open_sky = air_light(toward_sky) * sky_scale * (1 - saturate(clouds.a)) + max(clouds.rgb, 0);
-    // The traced mirrored ray, where it has samples: what it met, or the open sky. Its light at a hit is the trace's,
-    // from the scene's pictures, so where the frame shows the same point the frame's own pixels stay.
-    float4 traced = 0;
+    // The traced mirrored rays, where they have samples, each turned by the ripples too small to draw: the mean of what
+    // they met, the scene's pictures, and of the open sky. They replace the frame's single sharp ray, whose pixels are
+    // sharper than the pictures but drew every reflection as sharp-edged patches.
+    // Their sums are pooled over the water pixels 2 around: a wide lobe that takes in the sky and the trees left a grain
+    // on 128 rays a pixel, and the pool blurs the reflection by under 3 pixels at 4K, far less than the lobe does.
+    float3 traced_light = 0;
+    float samples = 0, hits = 0;
     if (water_mirror_traced > 0.5)
-        traced = mirror_sums[uint(pixel.y) * uint(render_size.x) + uint(pixel.x)];
-    bool has_traced = reflect_water_of(traced.w) && reflect_count_of(traced.w) > 0;
-    float3 beyond = !has_traced ? open_sky * sky_seen : traced.w < 0 ? open_sky : traced.rgb / reflect_count_of(traced.w);
-    float4 met = reflected_scene(at, r, !has_traced);
-    float3 mirrored = lerp(beyond, met.rgb, met.a);
+    {
+        [loop] for (int y = -2; y <= 2; y++)
+        {
+            [loop] for (int x = -2; x <= 2; x++)
+            {
+                int2 q = clamp(int2(pixel) + int2(x, y), 0, int2(render_size.xy) - 1);
+                float4 t = mirror_sums[uint(q.y) * uint(render_size.x) + uint(q.x)];
+                if (reflect_water_of(t.w))
+                {
+                    traced_light += t.rgb;
+                    samples += reflect_count_of(t.w);
+                    hits += reflect_hits_of(t.w);
+                }
+            }
+        }
+    }
+    bool has_traced = samples > 0;
+    float level = sky_world_from_view(at).y;
+    float3 mirrored;
+    if (has_traced)
+        mirrored = (traced_light + open_sky * (samples - hits)) / samples;
+    else
+    {
+        float4 met = reflected_scene(at, r, level);
+        mirrored = lerp(open_sky * sky_seen, met.rgb, met.a);
+    }
 
     // The bed through the water: the opaque scene behind, dimmed by the water between.
     float bed_depth = game_depth.Load(int3(pixel, 0));
@@ -400,6 +594,10 @@ float4 main(float4 position : SV_Position) : SV_Target0
     // shadow's edge on the surface.
     float tolerance = max(0.15, 0.3 * depth_m);
     float lit_surface = shallow && mask_size.x > 0 && toward_light.y > 0.05 ? mask_at(at, flat * (depth_m / max(-flat.y, 0.05)), tolerance, lit) : lit;
+    // The atlas at the surface where it can say, since the mask's light is the bed's.
+    float atlas_lit = surface_sun(uv, position.z);
+    if (atlas_lit >= 0)
+        lit_surface = atlas_lit;
 
     // The bed is seen along the view ray bent by the surface, so ripples wobble it and still water lifts it. The bent ray
     // is marched through the frame (bent_meets) to the first surface it passes behind, bed, a bank's slope or a rock's
@@ -408,11 +606,12 @@ float4 main(float4 position : SV_Position) : SV_Target0
     // something floating keeps going; where it meets the bed just past one, the bed it met lay under it, which the frame
     // does not hold: it is filled from the bed around (hidden_bed), as the bed's image beside the floater showed again in
     // its shape.
-    float level = sky_world_from_view(at).y;
     int2 bed_pixel = pixel;
+    // A character's body under the water is seen straight through it, as the game lit it: no bent ray, no relight.
+    bool character_body = bed_depth > 0 && character_at(pixel);
     bool filled = false;
     float3 filled_color = 0, filled_unlit = 0;
-    if (bed_depth > 0 && path < 30)
+    if (bed_depth > 0 && path < 30 && !character_body)
     {
         float3 bent = refract(v_down, n_world, 1 / kWaterIor);
         float3 dv = sky_view_from_world(bent);
@@ -421,19 +620,28 @@ float4 main(float4 position : SV_Position) : SV_Target0
         float t0 = 0, t1 = 0, thick = 0.05;
         bool met = false, under = false, hidden = false;
         int2 floater_pixel = pixel;
-        [loop] for (uint k = 1; k <= 12 && !met; k++)
+        // A ray that meets nothing over its reach goes on in 12 more steps to 30 m: the straight view's depth under a boat
+        // is the few centimeters to its hull, and the ray, passing under the hull to the bed meters down, stopped a meter
+        // in and took a few centimeters of water, a pale band along the waterline.
+        [loop] for (uint k = 1; k <= 24 && !met; k++)
         {
-            float t = reach * k / 12;
+            if (k > 12 && (hidden || reach >= 30))
+                break;
+            float t = k <= 12 ? reach * k / 12 : reach + (30 - reach) * (k - 12) / 12;
+            float before = k <= 12 ? reach * (k - 1) / 12 : reach + (30 - reach) * (k - 13) / 12;
             if ((at + dv * t).z > -0.05)
                 break;
-            thick = max(length(at + dv * t) - length(at + dv * (t - reach / 12)), 0) + 0.05;
+            thick = max(length(at + dv * t) - length(at + dv * before), 0) + 0.05;
             int2 q;
             uint m = bent_meets(at, dv, t, thick, uv, level, q);
             // A ray that meets nothing ends at the last bed the frame shows it: one that passed behind a character
             // standing in the water to its end drew the character's body there, a second one above its head.
             if (m == kMetNothing || m == kMetSolid)
                 bed_pixel = q;
-            hidden = m == kMetHidden;
+            // One that ends behind a character's body under the water meets a bed the frame hides as well: kept at the
+            // last bed it saw, the water there took another bed and another depth than the bent rays around and drew a
+            // pale copy of the swimmer's head and arms above it.
+            hidden = m == kMetHidden || m == kMetBody;
             if (m == kMetSolid)
             {
                 met = true;
@@ -475,13 +683,26 @@ float4 main(float4 position : SV_Position) : SV_Target0
         // drawn over the rest of its way, streaked the water behind the character in a column.
         else if (hidden)
             filled = hidden_bed(squeezed_pixel(uv, at + dv * (depth_m / max(-bent.y, 0.05))), level, filled_color, filled_unlit, bed_pixel);
-        // A ray that met nothing keeps the straight view's water: the bed it ends at lies nearer than the one it would
-        // meet, and the water behind a character standing in it drew a pale column.
-        if (met)
+        // The water down to the bed is the bent ray's to the bed's depth. The distance to the frame's point there is
+        // not: near the frame's edge squeezed_pixel reads the frame off the ray, at a point farther than the ray's, and
+        // the water the rays met took more than the water a fill took, which drew a pale copy of a swimmer above it.
+        float end_at = game_depth.Load(int3(bed_pixel, 0));
+        float3 f = sky_world_from_view(view_position((float2(bed_pixel) + 0.5) * render_size.zw, max(end_at, 1e-7)));
+        float down = 1 / max(-bent.y, 0.05);
+        // A ray that met a bed, or one filled from the beds around, lies as deep as that bed.
+        if (met || (filled && end_at > 0 && f.y < level))
         {
-            float3 f = sky_world_from_view(view_position((float2(bed_pixel) + 0.5) * render_size.zw, game_depth.Load(int3(bed_pixel, 0))));
             depth_m = max(level - f.y, 0);
-            through = exp(-absorb * length(f - sky_world_from_view(at)));
+            through = exp(-absorb * depth_m * down);
+        }
+        // A ray that met nothing keeps the straight view's water where it is the deeper: the bed it ends at can lie
+        // nearer than the one it would meet, and the water behind a character standing in it drew a pale column. Where the
+        // straight view ends at something just under the surface, as a boat's hull, the ray passes under it to a bed
+        // meters down, which took the few centimeters of water over the hull and drew a white band along the waterline.
+        else if (!filled && end_at > 0 && f.y < level)
+        {
+            depth_m = max(depth_m, level - f.y);
+            through = min(through, exp(-absorb * (level - f.y) * down));
         }
     }
     float3 here = scene.Load(int3(pixel, 0));
@@ -491,39 +712,25 @@ float4 main(float4 position : SV_Position) : SV_Target0
     // rest is what the game's combine pass lit the bed with apart from the light: its albedo times the diffuse
     // irradiance times the occlusion (the shadow mask's .y), the sky's and the bounce's light, which a traced shot
     // writes there too. The light's share is all the bed shows besides, so a bed the frame shaded keeps the game's
-    // shade. The waves and ripples focus the light into caustics (caustics_cs.hlsl), it loses what Fresnel reflects as
+    // shade. The waves and ripples focus the light into caustics (caustics.hlsli), it loses what Fresnel reflects as
     // it enters, and the water absorbs it on the way down as on the way up; the rest comes from every side through the
     // surface, about 1.15 depths of water on average, and loses some 7% to Fresnel. A traced shot's shadows already
     // follow the light bent through the surface. Without the game's albedo and irradiance, the light's share is the
     // sun's and the sky's model.
-    if (shallow)
+    if (shallow && !character_body)
     {
         float2 bed_mask = mask_size.x > 0 ? shadow_mask.Load(int3(bed_pixel, 0)) : 1;
         float3 rest_factor = exp(-absorb * depth_m * 1.15) * 0.934;
         float light_factor = 0;
         if (toward_light.y > 0.05)
         {
-            // The caustics' map (caustics.hlsli) at the point where the light reaching this bed point entered flat
-            // water, between the two depths around the bed's: 1 off the map or with none.
+            // The caustics at the bed pixel (caustics.hlsli): a traced shot's, which hold the sum of their weights in .y;
+            // without them, as through flat water.
             float bed_at = game_depth.Load(int3(bed_pixel, 0));
             float3 bed_view = view_position((float2(bed_pixel) + 0.5) * render_size.zw, bed_at);
             float3 bed_rel = sky_world_from_view(bed_view);
-            float focus = 1;
-            uint2 map_size;
-            caustic_map.GetDimensions(map_size.x, map_size.y);
-            if (map_size.x > 0 && water_caustic_area.w > 0)
-            {
-                float2 entry = water_world_of(bed_view).xz - flat_run(toward_light) * depth_m;
-                float2 map_uv = (entry - water_caustic_area.xy) / (water_caustic_area.z * water_caustic_area.w);
-                float4 layers = caustic_map.SampleLevel(linear_clamp, map_uv, 0);
-                float4 depths = water_caustic_depths;
-                float on_map = depth_m < depths.x ? lerp(1, layers.x, saturate(depth_m / depths.x))
-                    : depth_m < depths.y ? lerp(layers.x, layers.y, (depth_m - depths.x) / (depths.y - depths.x))
-                    : depth_m < depths.z ? lerp(layers.y, layers.z, (depth_m - depths.y) / (depths.z - depths.y))
-                    : depth_m < depths.w ? lerp(layers.z, layers.w, (depth_m - depths.z) / (depths.w - depths.z)) : layers.w;
-                float2 inside = saturate(min(map_uv, 1 - map_uv) * 20);
-                focus = lerp(1, on_map, inside.x * inside.y);
-            }
+            float2 seen = caustics_seen.Load(int3(bed_pixel, 0));
+            float focus = seen.y > 0.5 ? seen.x / seen.y : 1;
             float enter = 1 - (kWaterF0 + (1 - kWaterF0) * pow(1 - toward_light.y, 5));
             // What floats overhead holds the light back, tested at four points over the pixel's patch of bed, so a shadow's
             // edge takes the share of the patch it covers instead of a staircase of whole pixels.
@@ -569,7 +776,8 @@ float4 main(float4 position : SV_Position) : SV_Target0
 
     float3 sun = sky_light_at(sky_viewer_radius(), sky_toward_sun.y) * sky_scale;
     float3 moon = sky_light_at(sky_viewer_radius(), sky_toward_moon.y) * sky_moon_illuminance * sky_scale;
-    float3 glints = lit_surface * (glint(n_world, v_world, sky_toward_sun, sun, hidden) + glint(n_world, v_world, sky_toward_moon, moon, hidden));
+    float3 glints = lit_surface * (glint(n_world, v_world, sky_toward_sun, sun, hidden, curved, world.xz, pixel_m, stretch, level_view, 0x2C1B3C6Du)
+        + glint(n_world, v_world, sky_toward_moon, moon, hidden, curved, world.xz, pixel_m, stretch, level_view, 0x297A2D39u));
     // The blend adds the change the water makes to the opaque scene, so what the game drew over that scene first, such as
     // ice it sorts before the water in some frames and after it in others, stays as it was.
     float3 water = min(fresnel * mirrored + glints + (1 - fresnel) * (body + bed * through), 60000);

@@ -1,189 +1,185 @@
 # ReShade: depth of field, long exposure, screenshots and DNG
 
-The ReShade tab drives ReShade from the free camera. It needs ReShade and CameraTools' own add-on, `CameraToolsReShadeBridge.addon64`, whose source is in `ReShadeBridge/`. Without them, its rows are dimmed and the tab reads "ReShade bridge not found". If the add-on is older or newer than CameraTools, the tab says which version is loaded and which is needed: copy the add-on from the same release as CameraTools into the folder ReShade loads add-ons from. That is `C:\ReShade`, or the folder that `AddonPath` in `ReShade.ini` names, such as `C:\ReShade\reshade-shaders\Addons`.
+The ReShade tab drives ReShade from the free camera. It needs ReShade and CameraTools' add-on `CameraToolsReShadeBridge.addon64`, whose source is in `addons/ReShadeBridge/`. Without them, the rows are dimmed and the tab reads "ReShade bridge not found". If the add-on's version does not match CameraTools, the tab names the version it needs. Copy the add-on from the same release into the folder ReShade loads add-ons from: `C:\ReShade`, or the folder that `AddonPath` in `ReShade.ini` names.
 
-ReShade effects turns all of ReShade's effects on or off. Turn it on to see the blur while you compose a shot. Every other row and the focus point also work while it is off, which keeps the frame rate up, and a screenshot turns the effects on by itself. A screenshot turns it off afterwards, unless a sphere light needs it; see [Lights](lights.md).
+**ReShade effects** turns all of ReShade's effects on or off. Turn it on to preview the blur. Every other row works with it off, which keeps the frame rate up. A screenshot turns the effects on, and off again afterwards unless a sphere light needs them (see [Lights](lights.md)).
 
 ## Depth of field
 
-These rows control one of three depth of field shaders:
+The **Shader** row picks the depth of field shader that the rows drive. It shows only while more than one shader is available.
 
-- CameraTools' own, the default. It needs only the Enhancements add-on, `CameraToolsEnhancements.addon64`, and no ReShade shader. See [CameraTools' depth of field](#cameratools-depth-of-field).
-- [Otis_Inf's Cinematic DOF](https://github.com/FransBouma/OtisFX), `CinematicDOF.fx` (free)
-  - Use [my fork](https://github.com/portra400nc/OtisFX) for tilt-shift, physical blur and miniature scale.
-- [iMMERSE Depth of Field](https://www.martysmods.com/physical-depth-of-field/), `MartysMods_DEPTHOFFIELD.fx` (paid)
+- **CameraTools' own** (default). Needs only the Enhancements add-on, `CameraToolsEnhancements.addon64`.
+- [Otis_Inf's Cinematic DOF](https://github.com/FransBouma/OtisFX), `CinematicDOF.fx` (free). [My fork](https://github.com/portra400nc/OtisFX) adds tilt-shift, physical blur and miniature scale.
+- [iMMERSE Depth of Field](https://www.martysmods.com/physical-depth-of-field/), `MartysMods_DEPTHOFFIELD.fx` (paid).
 
-The Shader row picks the one the rows drive, and shows while more than one is available. Only the picked one renders: picking another while the depth of field is on switches it on and the first one off, and if two are switched on in ReShade's overlay, CameraTools switches off the one that is not picked. While ReShade compiles its effects, or if the picked shader is not loaded, the rows are dimmed and the section header says why. CameraTools finds Cinematic DOF and iMMERSE by their techniques, so with ReShade's "Load only enabled effects" option on, a shader has to be enabled in the preset to be found.
+Only the picked shader renders. CameraTools switches the others off. While ReShade compiles, or if the picked shader is not loaded, the rows are dimmed and the section header says why. With ReShade's "Load only enabled effects" on, enable Cinematic DOF or iMMERSE in the preset, or CameraTools cannot find it.
 
 ### CameraTools' depth of field
 
-CameraTools' depth of field blurs the picture inside the game's own frame, from the game's depth buffer, before the game's bloom and its UI. Bright lights keep their full brightness when they blur, the game's HUD and CameraTools' panel never blur, and the blur shows with ReShade's effects off, so it costs no ReShade frame rate. It works only in the free camera. In a screenshot, it runs after the last ReShade effect that reads the depth buffer, such as RTGI, so those effects light the sharp picture and the saved shot is blurred over them.
+It blurs inside the game's own frame, from the depth buffer, before the game's bloom and UI. It works only in the free camera.
 
-The blur follows a real lens: the focal length is the free camera's own, on a full-frame camera, and the aperture and focus distance set how much each distance blurs. Something in front of the focus blurs over what lies behind it, which stays sharp right up to its outline.
+- Bright lights keep their full brightness when they blur.
+- The HUD and CameraTools' panel never blur.
+- It shows with ReShade's effects off, so it costs no ReShade frame rate.
+- In a screenshot it runs after ReShade effects that read depth, such as RTGI, so they light the sharp picture.
+- It blurs like a full-frame lens at the free camera's focal length. A near object blurs over the background, which stays sharp up to its outline.
+- Things that write no depth, such as glass, water surfaces and particles, blur like whatever lies behind them.
 
 | Row | What it does |
 |--|--|
-| Depth of field | Turns it on or off |
-| Focus mode | Focus point focuses on what is under the focus point. Manual distance focuses at the Focus distance. Eyes focuses on the active character's nearer eye. |
-| Focus speed | How long the focus takes to settle, from 3 s to Instant. 0.5 s by default. Not in Manual distance, which focuses at once. |
-| Focus distance | The distance that is in focus, from 0.3 m to 50 m. Manual distance only. |
-| Aperture | f/1 to f/22 in third-stops, f/2.8 by default. A lower number blurs more. |
-| Focal length | The free camera's field of view as a full-frame focal length. Moving it zooms the camera, as 1 and 2 do. A longer lens blurs more. |
-| Show focus point | Draws the focus point on the picture |
-| Focus point X, Focus point Y | Where the focus point is, from -1 at the left and the top to 1 at the right and the bottom. Focus point only. |
-| Miniature scale | Blurs the scene as if it were a 1:N model, from Off to 1:500. At 1:100 a house 30 m away blurs like a 30 cm model. |
-| Max blur | Caps the blur, from 1 to 8 percent of the picture's height, 3 by default. Raise it for strong blur, and with Miniature scale, or the far blur stops growing. |
+| Depth of field | On or off |
+| Focus mode | **Focus point**: what is under the focus point. **Manual distance**: the Focus distance. **Eyes**: the iris of the active character's nearer eye. |
+| Focus speed | Time for the focus to settle, 3 s to Instant, 0.5 s by default. Not in Manual distance. |
+| Focus distance | 0.3 m to 50 m. Manual distance only. |
+| Aperture | f/1 to f/22 in third-stops, f/2.8 by default. Lower blurs more. |
+| Focal length | The field of view as a full-frame focal length. Moving it zooms, like 1 and 2. Longer blurs more. |
+| Show focus point | Draws the focus point |
+| Focus point X, Y | -1 (left, top) to 1 (right, bottom). Focus point only. |
+| Miniature scale | Blurs the scene like a 1:N model, Off to 1:500. At 1:100 a house 30 m away blurs like a 30 cm model. |
+| Max blur | Caps the blur at 1 to 8% of the picture's height, 3 by default. Raise it for strong blur and with Miniature scale. |
 
-The **Bokeh** rows shape each blur disc, in front of the focus and behind it:
+In Eyes mode, the iris stays sharp even close up at f/1.2. The focus switches eyes only when the other eye is 3 cm nearer, so it does not flicker. When no eye is on screen, it uses the focus point.
+
+**Bokeh** rows shape each blur disc:
 
 | Row | What it does |
 |--|--|
 | Aperture shape | Round, or 5 to 9 blades |
-| Blade roundness | From straight blades at 0 to round at 1. With blades only. |
-| Blade rotation | Turns the blades, from 0° to 90°. With blades only. |
-| Soap bubble | The light across each disc, from -1 to 1, 0.6 by default. Above 0, discs behind the focus get bright rims and discs in front soft centers, as an over-corrected lens draws them. Below 0 the other way round. 0 lights them evenly. |
-| Chromatic aberration | Color fringes on the discs, from 0 to 5. 1 is a real lens's: green behind the focus and purple in front. Higher values exaggerate it. |
-| Cat's eye | Cuts discs toward the picture's corners into cat's eyes, as a fast lens does, from 0 to 1 |
-| Swirl | Stretches discs around the picture's center toward its corners, the swirly look of Petzval lenses, from 0 to 1 |
-| Anamorphic ratio | Squeezes discs into the tall ovals of anamorphic lenses, from 1 (off) to 2 |
+| Blade roundness | 0 (straight) to 1 (round). Blades only. |
+| Blade rotation | 0° to 90°. Blades only. |
+| Soap bubble | -1 to 1, 0.6 by default. Above 0, discs behind the focus get bright rims and discs in front soft centers. Below 0, the reverse. 0 is even. |
+| Chromatic aberration | 0 to 5. 1 is a real lens: green fringes behind the focus, purple in front. |
+| Cat's eye | 0 to 1. Cuts discs toward the corners into cat's eyes, as fast lenses do. |
+| Swirl | 0 to 1. Stretches discs around the center, like a Petzval lens. |
+| Anamorphic ratio | 1 (off) to 2. Squeezes discs into tall ovals. |
 
-The **Highlights** rows bring out small bright things:
+**Highlights** rows bring out small bright things:
 
 | Row | What it does |
 |--|--|
-| Highlight discs | Draws small bright lights, glints and sky specks as discs of their own, with smooth edges. Off by default. |
-| Highlight boost | How much brighter a small light that stands out of its surroundings gets, from 0 to 4, 2 by default. With Highlight discs only. In a lens-sampled screenshot, the strength of the [highlight lift](#lens-sampled-screenshots). |
-| Highlight threshold | How much brighter than the picture's average a light must be to count, from 1.5 to 4 times, 2 by default. With Highlight discs only. In a lens-sampled screenshot, how far a light must stand above its surroundings. |
-| Bokeh contrast | Lets spots that stand out of their surroundings, such as grass tips and leaf glints, blur into visible discs, from 0 (off) to 1 |
+| Highlight discs | Draws small lights, glints and sky specks as discs of their own. Off by default. |
+| Highlight boost | 0 to 4, 2 by default. How much brighter a standout light gets. With Highlight discs only. |
+| Highlight threshold | 1.5 to 4 times the picture's average, 2 by default. How bright a light must be to count. With Highlight discs only. |
+| Bokeh contrast | 0 (off) to 1. Lets standout spots, such as grass tips and leaf glints, blur into visible discs. |
 
-In Eyes mode the focus point sits on the iris of the active character's nearer eye, and the focus reads the eye's surface, so the iris is sharp even close up at f/1.2. It changes eyes only when the other one is 3 cm nearer, so it does not flicker while the character faces the camera. When no eye is on screen, it focuses on the focus point until an eye comes back.
-
-These values are kept in the `[CameraToolsEnhancements]` section of `MelonPreferences.cfg`. The Graphics tab's Highest and Lowest presets leave them alone.
-
-The blur comes from the depth buffer, so things that write no depth, such as glass, water surfaces and particles, blur as whatever lies behind them.
+These settings are stored in the `[CameraToolsEnhancements]` section of `MelonPreferences.cfg`. The Graphics tab's Highest and Lowest presets leave them alone.
 
 ### Lens-sampled screenshots
 
-The **Screenshots** rows pick how a screenshot blurs. Single frame blurs one picture, as the live view does. Lens samples renders the scene from many points across the lens's opening and averages them, as a real lens does. The live view keeps the Single frame blur.
+The **Screenshots** rows pick how a screenshot blurs. The live view always uses Single frame.
 
 | Row | What it does |
 |--|--|
-| Method | Single frame or Lens samples |
-| Samples | Points across the lens's opening, from 64 to 1024, 256 by default |
-| Gap fill | Blurs each point a little so a light's copies merge into one disc. Auto suits the Samples. |
-| Bokeh edge softness | Fewer points toward the rim, for softer disc edges, from 0 (off) to 1 |
+| Method | **Single frame** blurs one picture, like the live view. **Lens samples** renders from many points across the lens's opening and averages them, as a real lens does. |
+| Samples | 64 to 1024 points, 256 by default. 256 take about 95 s at 3840x2160 on the Steam Deck. |
+| Gap fill | Blurs each point a little so the copies of a light merge into one disc. Auto suits the Samples. |
+| Bokeh edge softness | 0 (off) to 1. Fewer points toward the rim, for softer disc edges. |
 
-The Bokeh rows and Miniature scale shape lens-sampled screenshots too. Max blur does not cap them. Each point takes one frame, so 256 samples take about 95 seconds at 3840x2160 on the Steam Deck.
-
-With Highlight discs on, the highlight lift brightens small out-of-focus lights, such as lamps and gold ornaments, before the points are averaged, so they keep their discs. Highlight boost sets its strength and Highlight threshold how far a light must stand above its surroundings. What is in focus never changes.
+The Bokeh rows and Miniature scale apply. Max blur does not. With Highlight discs on, small out-of-focus lights are brightened before the average so they keep their discs. Highlight boost sets how much, and Highlight threshold how far a light must stand out from its surroundings. What is in focus never changes.
 
 ### Cinematic DOF and iMMERSE
 
-With the fork, Cinematic DOF blurs like a real lens with the set focal length and aperture. CameraTools gives it the camera's near clip, so its distances are real meters.
+With the fork, Cinematic DOF blurs like a real lens at the set focal length and aperture, in real meters.
 
 | Row | What it does |
 |--|--|
 | Depth of field | Turns the shader on or off |
-| Focus mode | Focus point focuses on what is under the focus point. Manual distance focuses at the Focus distance. |
-| Focus speed | How long iMMERSE's autofocus takes to settle, from 2 s to Instant. iMMERSE only. |
-| Focus distance | The distance that is in focus, from 0.002 at the camera to 1 at infinity. For a second after you change it, iMMERSE paints the plane that is in focus over the picture, and Cinematic DOF shows its blur instead of the picture: blue where it is in focus, red in front and grey behind. Tilt changes show it too. Manual distance only. |
-| Aperture | f/0.95 to f/22 in third-stops. A lower number blurs more. |
-| Focal length | 10 to 350 mm on a full-frame camera. A longer lens blurs more. |
-| Link focal length to field of view | Keeps Focal length and the free camera's field of view in step, so the blur matches the lens that the field of view stands for. Zooming changes the focal length, and the Focal length row zooms. |
-| Show focus point | Draws the focus point on the picture. While it is off, the stick and the click do not move the point, and the focus stays where it was. The X and Y rows still move it. |
-| Focus point X, Focus point Y | Where the focus point is, from -1 at the left and the top to 1 at the right and the bottom. Focus point only, or Manual distance while Tilt is on. |
-| Miniature scale | Blurs the scene as if it were a 1:N model, from Off to 1:500. At 1:100 a house 30 m away blurs like a 30 cm model. Cinematic DOF only. |
-| Max blur | Caps the blur, from 1 to 8. Raise it to 3 or more for strong blur, or the blur stops growing close to the focus. Cinematic DOF only. |
-| Tilt | Tilts the plane in focus like a tilt-shift lens, from -15° to 15°, off at 0. Positive keeps the ground sharp from near to far, negative gives the miniature look. The plane turns around the focus point. Far away or at a miniature scale, half a degree is already strong. Cinematic DOF only. |
-| Tilt direction | Turns the sharp band, from -90° to 90°. 0 is level, 90 and -90 are upright. Cinematic DOF only. |
-| Tangential scale, Sagittal scale | Stretch each bokeh disc around the picture's center or toward it. Tangential gives the swirly look of Petzval lenses. 0 leaves the discs round. iMMERSE only. |
-| Anamorphic ratio | Squeezes the bokeh into the tall ovals of anamorphic lenses. 1 is off. |
+| Focus mode | **Focus point** or **Manual distance** |
+| Focus speed | 2 s to Instant. iMMERSE only. |
+| Focus distance | 0.002 (at the camera) to 1 (infinity). For a second after a change, both shaders show the plane in focus. Cinematic DOF colors it blue in focus, red in front and gray behind. Changing Tilt shows it too. Manual distance only. |
+| Aperture | f/0.95 to f/22 in third-stops |
+| Focal length | 10 to 350 mm, full frame |
+| Link focal length to field of view | Zooming changes the focal length and the Focal length row zooms, so the blur matches the lens. |
+| Show focus point | Draws the focus point. While it is off, only the X and Y rows move it. |
+| Focus point X, Y | -1 (left, top) to 1 (right, bottom). Focus point, or Manual distance with Tilt on. |
+| Miniature scale | As above. Cinematic DOF only. |
+| Max blur | 1 to 8. Raise to 3 or more for strong blur. Cinematic DOF only. |
+| Tilt | -15° to 15°, off at 0. Tilts the plane in focus around the focus point. Positive keeps the ground sharp from near to far, negative gives the miniature look. Half a degree is strong far away. Cinematic DOF only. |
+| Tilt direction | -90° to 90°. 0 is a level band, ±90 upright. Cinematic DOF only. |
+| Tangential scale, Sagittal scale | Stretch discs around the center or toward it. Tangential gives the Petzval swirl. iMMERSE only. |
+| Anamorphic ratio | 1 (off) and up. Squeezes discs into tall ovals. |
 
-CameraTools saves your changes to ReShade's current preset: when the panel closes, a second after you last moved the focus point or zoomed with the link on, and before a screenshot. ReShade loads its effects again from the preset whenever the window changes size.
+CameraTools saves changes to ReShade's current preset when the panel closes, a second after the focus point or a linked zoom last moved, and before a screenshot.
 
 ### The focus point
 
-In Focus point mode, and with Cinematic DOF in Manual distance while Tilt is on, CameraTools draws the focus point on the screen while the depth of field is on, also while ReShade effects is off: four corner brackets around the square that the shader measures the distance in, and a cross at its middle. Cinematic DOF measures the one pixel under the cross, so its square is small. In Eyes mode the point sits on the iris, and the stick and the click do not move it. Hide UI hides it, and it is never in a screenshot. Move it in one of these ways:
+The focus point shows in Focus point mode, and with Cinematic DOF in Manual distance with Tilt on. Corner brackets mark the area the shader measures, and a cross marks its middle. It shows even with ReShade effects off, and is never in a screenshot. Hide UI hides it. Move it in any of these ways:
 
-- Hold Back and move the right stick. Back+R3 puts it back in the middle. The camera does not turn while Back is held.
-- Free the cursor with Quote ('), close the panel, and click where to focus.
-- Change the Focus point X and Focus point Y rows.
+- Hold Back and move the right stick. Back+R3 centers it.
+- Free the cursor with Quote ('), close the panel and click.
+- Change the Focus point X and Y rows.
 
-The focus point is a position relative to the screen, so it stays on the same part of the picture when the resolution changes. CameraTools keeps Cinematic DOF's mouse-driven auto-focus off, as it would focus on the cursor instead of the focus point.
+In Eyes mode it sits on the iris and does not move. CameraTools keeps Cinematic DOF's mouse auto-focus off.
 
 ## Long exposure
 
-Long exposure makes Take screenshot record for a while, as a camera on a tripod does. Water and clouds smooth out, moving characters blur, and lights draw trails. It needs the Enhancements add-on, `CameraToolsEnhancements.addon64`, and no ReShade shader. Without the add-on, the section header reads "Install the Enhancements add-on first" and its rows are hidden.
+Long exposure makes Take screenshot record for the shutter time, like a camera on a tripod: water and clouds smooth out, moving things blur and lights draw trails. It needs the Enhancements add-on. Without it, the section header reads "Install the Enhancements add-on first".
 
 | Row | What it does |
 |--|--|
-| Long exposure | Makes Take screenshot record for the shutter time. Off, Take screenshot takes a normal shot. |
-| Shutter speed | How long the picture records, from 1/250 s to 120 s: half stops up to 1/8 s, full stops from then |
+| Long exposure | On: Take screenshot records. Off: a normal shot. |
+| Shutter speed | 1/250 s to 120 s, in half stops up to 1/8 s and full stops after |
 | ISO | 100 keeps the game's brightness. Each step doubles it. |
-| Smoothness | How many game frames each second of shutter time is made of: 60, 120, 240 or 480. More frames make smoother trails and take longer. |
+| Smoothness | Game frames per second of shutter time: 60, 120, 240 or 480. More is smoother and slower. |
 
-Shutter speed, ISO and Smoothness show only while Long exposure is on. Under Smoothness, the row shows how many frames the shot adds and, after your first long exposure, about how long that takes. The time turns amber past 10 minutes.
+Under Smoothness, the row shows the number of frames and, after your first long exposure, an estimated time. It turns amber past 10 minutes.
 
-The shot runs as any screenshot does, and once the picture has settled it records. While it records, the game moves forward by exactly one step of 1/Smoothness of a second each frame, however long the frame takes to draw. A 2 s shutter at 240 is 480 frames, 2 seconds of game time. On the Steam Deck at 3840x2160 that took about 70 seconds, during which the game runs slowly. Because the steps are always the same, trails stay smooth even at a low frame rate. A paused game runs while it records and is paused again after. The time of day holds still, and ReShade's effects are off while the frames are added, which makes each frame faster.
-
-The Enhancements add-on adds up each frame's light before bloom and the game's tone curve, so bright lights keep their strength as they move, as on a real camera. Each frame also looks through a slightly different point of every pixel, so the shot is always supersampled. When the shutter time is over, the game pauses, ReShade's effects come back on over the average, and the screenshot is saved. Then the game's speed, the pause and the time of day go back to how they were. With Also save DNG on, the shot also saves a DNG, whose EXIF names the shutter time and the ISO.
-
-Nothing of CameraTools is on screen while it records, and the camera holds still. Changing the game speed during the recording cancels the screenshot and puts everything back.
-
-With the depth of field's Method set to Lens samples, each recorded frame also looks through a different point of the lens, so the shot holds both motion blur and lens blur. A short shutter records at least as many frames as Samples, in smaller steps. A 1/60 s portrait at 256 samples took about 85 seconds.
+- The game advances exactly 1/Smoothness s each frame, however long the frame takes, so trails stay smooth. A 2 s shutter at 240 is 480 frames, about 70 s at 3840x2160 on the Steam Deck.
+- Light is added up before bloom and the tone curve, so moving lights keep their strength. Every frame is also jittered, so the shot is always supersampled.
+- A paused game runs while it records. Time of day holds still, and ReShade's effects stay off until the end. Afterwards the speed, pause and time of day go back to how they were.
+- With Lens samples on, each frame also uses a different point of the lens, for motion and lens blur together. A 1/60 s portrait at 256 samples took about 85 s.
+- Changing the game speed while it records cancels the shot.
 
 ## Screenshots
 
-Take screenshot takes a screenshot through ReShade with one button.
-
-Take screenshot does this:
+Take screenshot takes a screenshot through ReShade with one button:
 
 1. Closes the panel and hides CameraTools' UI.
-2. Applies the Highest preset, your own if you saved one, and resolution slot 1, and turns ReShade's effects on.
-3. Counts down 3 seconds, if 3-second countdown is on.
-4. Waits until the picture has settled, ReShade has compiled its effects at the new size, and the depth of field has had time to focus. CameraTools' own depth of field waits until its focus has held still for half a second, at most 5 seconds; it renders the shot with more samples than the live view, after ReShade's effects that read the depth buffer. In Focus point mode Cinematic DOF and iMMERSE ease their focus toward the point, and start over when the resolution changes. iMMERSE takes up to 2 seconds, depending on its Adjustment Speed setting. Cinematic DOF moves a share of the way each frame, set by its Auto-focus transition speed, so CameraTools waits as long as that takes at 8 frames per second: about 4 seconds at the default speed. The first screenshot at a size can take many seconds.
-5. With Long exposure on, records for the shutter time. With Method set to Lens samples, renders the lens's points.
-6. Saves the screenshot to ReShade's screenshot folder.
-7. Puts the graphics settings, the enhancements and the resolution back as they were, turns ReShade's effects off, opens the panel again, and shows the file's name.
+2. Applies the Highest preset (yours, if saved) and resolution slot 1, and turns ReShade's effects on.
+3. Counts down 3 seconds, if the countdown is on.
+4. Waits until the picture settles, ReShade has compiled its effects at the new size, and the focus has settled. The first shot at a new size can take many seconds.
+5. Records the long exposure or renders the lens samples, if they are on.
+6. Saves to ReShade's screenshot folder.
+7. Puts settings, enhancements and resolution back, turns the effects off, reopens the panel and shows the file name.
 
-Hide UI (H, or B), opening the settings panel, or leaving the free camera cancels the screenshot and puts everything back. If a wait takes too long, CameraTools gives up, names what it waited for, and puts everything back.
+Hide UI (H or B), opening the settings panel or leaving the free camera cancels the shot. A wait that takes too long gives up, names what it waited for, and puts everything back.
 
 ### DNG
 
-Also save DNG makes Take screenshot save a DNG raw file beside the PNG, with the same name, for editing in Lightroom or another raw editor. It needs `CameraToolsEnhancements.addon64`, the add-on that draws the Enhancements.
+**Also save DNG** saves a DNG raw file beside the PNG, with the same name, for Lightroom or another raw editor. It needs the Enhancements add-on.
 
-The DNG holds the picture's light before the game's tone curve, so you have more room to recover highlights and lift shadows, and white balance works as it does on a camera's raw file. It holds:
+The DNG holds the light before the game's tone curve, so highlights and shadows have room to recover and white balance works as on a camera raw. It includes the Enhancements, CameraTools' depth of field, the game's bloom and exposure (with the tone map's Bloom and Exposure rows) and the lens flare. It leaves out ReShade's effects, such as RTGI or the blur of Cinematic DOF and iMMERSE, and the tone map's Curve, Saturation, Contrast, Shadows and Highlights rows. The PNG is the same either way.
 
-- The game's picture with the Enhancements, such as ambient light and light shafts.
-- CameraTools' depth of field, blurred before the tone curve, so out-of-focus lights keep their brightness.
-- The game's bloom and exposure, with the Bloom and Exposure rows of the Enhancements' tone map.
-- The lens flare.
+Pick a look in Lightroom's Profile browser:
 
-It does not hold ReShade's effects, such as RTGI or the blur of Cinematic DOF and iMMERSE, or the tone map's Curve, Saturation, Contrast, Shadows and Highlights rows. You make those choices in the raw editor instead. The PNG is the same with Also save DNG on or off.
+| Profile | Look |
+|--|--|
+| CameraTools Standard | The game's tone curve. The DNG opens with it. |
+| CameraTools AgX | Blender's AgX. Flatter, and bright colors fade smoothly to white. |
+| CameraTools AgX Punchy | AgX with Blender's Punchy look: more contrast and saturation |
+| Adobe Standard | Makes Adobe's raw profiles, such as Adobe Color, appear. At Exposure 0 they match the game's brightness, so camera presets work as on a camera raw. |
 
-The DNG opens with the profile "CameraTools", which applies the game's tone curve, so the picture first looks as it does in the game. The DNG also carries an "Adobe Standard" profile, so Lightroom's Adobe Raw profiles, such as Adobe Color, are in its Profile list. At Exposure 0 they show the picture as bright as the game does, so presets made for camera photos work as they do on a camera's raw files. White balance As Shot is the game's own color.
+White balance As Shot is the game's own color. The file is 16-bit, losslessly compressed, about 22 MB at 3840x2160. EXIF holds the focal length and date. It also holds the aperture and focus distance while CameraTools' depth of field is on, and the shutter time and ISO for a long exposure. With Supersampling or Long exposure, the DNG holds the full-precision average of all frames.
 
-The DNG stores 16 bits for each color of each pixel, compressed without loss: about 22 MB at 3840x2160. Its EXIF names the focal length and the date. While CameraTools' depth of field is on, it also names the aperture and the focus distance. A long exposure's DNG also names the shutter time and the ISO.
+## Preferences
 
-With Supersampling on, or for a long exposure, the DNG gets the full-precision average of all the frames.
-
-The `[CameraToolsReShade]` section of `MelonPreferences.cfg` holds:
+The `[CameraToolsReShade]` section of `MelonPreferences.cfg`:
 
 | Entry | Default | Description |
 |--|--|--|
-| `ScreenshotCountdown` | `true` | Count down 3 seconds before the screenshot. The ReShade tab's switch changes it. |
-| `ScreenshotSettleSeconds` | `2` | The least time, in seconds, between changing the graphics settings and taking the screenshot, from 0 to 30 |
-| `LinkFocalLengthToFov` | `false` | Keep the depth of field's focal length and the free camera's field of view in step. The ReShade tab's switch changes it. |
-| `ShowFocusPoint` | `true` | Draw the focus point on the picture in Focus point mode. The ReShade tab's switch changes it. |
-| `DepthOfFieldShader` | `CameraTools` | The depth of field the rows drive: `CameraTools`, `MartysMods_DEPTHOFFIELD.fx` or `CinematicDOF.fx`. The Shader row changes it. |
-| `MiniatureScale` | `1` | The Miniature scale row's N: 1 (off), 10, 25, 50, 100, 200 or 500. CameraTools' depth of field and Cinematic DOF share it. |
-| `LongExposure` | `false` | Take screenshot records for the shutter time. The ReShade tab's switch changes it. |
-| `LongExposureShutter` | `8` | The shutter time in seconds, rounded to the nearest stop from 1/250 s to 120 s: half stops up to 1/8 s, full stops from then |
+| `ScreenshotCountdown` | `true` | 3-second countdown before the screenshot |
+| `ScreenshotSettleSeconds` | `2` | Least seconds between changing the graphics settings and the shot, 0 to 30 |
+| `LinkFocalLengthToFov` | `false` | Link focal length to field of view |
+| `ShowFocusPoint` | `true` | Show focus point |
+| `DepthOfFieldShader` | `CameraTools` | `CameraTools`, `MartysMods_DEPTHOFFIELD.fx` or `CinematicDOF.fx` |
+| `MiniatureScale` | `1` | 1 (off), 10, 25, 50, 100, 200 or 500 |
+| `LongExposure` | `false` | Long exposure |
+| `LongExposureShutter` | `8` | Shutter time in seconds, rounded to the nearest step |
 | `LongExposureIso` | `100` | 100, 200, 400, 800 or 1600 |
-| `LongExposureSmoothness` | `240` | Game frames for each second of shutter time: 60, 120, 240 or 480 |
-| `LongExposureFramesPerSecond` | `0` | Frames the last long exposure added each real second, for the time estimate. CameraTools sets it. |
-| `LensSampledScreenshots` | `false` | The Method row: `true` for Lens samples, `false` for Single frame |
-| `LensSamples` | `256` | The Samples row: points across the lens's opening, from 1 to 4096 |
-| `LensGapFill` | `1` | The Gap fill row, as a multiple of the automatic fill, from 0 (off) to 4 |
-| `LensEdgeSoftness` | `0` | The Bokeh edge softness row, from 0 to 1 |
-| `ScreenshotDng` | `false` | Also save a DNG beside each screenshot. The ReShade tab's switch changes it. |
+| `LongExposureSmoothness` | `240` | 60, 120, 240 or 480 |
+| `LongExposureFramesPerSecond` | `0` | Set by CameraTools for the time estimate |
+| `LensSampledScreenshots` | `false` | Method: `true` for Lens samples |
+| `LensSamples` | `256` | Samples, 1 to 4096 |
+| `LensGapFill` | `1` | Gap fill as a multiple of Auto, 0 (off) to 4 |
+| `LensEdgeSoftness` | `0` | Bokeh edge softness, 0 to 1 |
+| `ScreenshotDng` | `false` | Also save DNG |

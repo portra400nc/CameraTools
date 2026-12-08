@@ -6,6 +6,7 @@
 #pragma once
 
 #include "../core/accumulate.h"
+#include "../core/caustics.h"
 #include "../core/character_light.h"
 #include "../core/compare.h"
 #include "../core/dng.h"
@@ -21,6 +22,8 @@
 #include <d3d11_1.h>
 #include <wrl/client.h>
 
+#include <algorithm>
+#include <array>
 #include <memory>
 #include <string>
 #include <vector>
@@ -187,6 +190,31 @@ namespace enhancements
         ComPtr<ID3D11RenderTargetView> rtv_;
         ComPtr<ID3D11RenderTargetView> layer_rtvs_[kScratchLayers - 1];
         ComPtr<ID3D11UnorderedAccessView> uav_;
+    };
+
+    // A texture with its whole mip chain that our shaders draw a level at a time: each level has an RTV, and an SRV of it
+    // alone to read while the next is drawn; the whole SRV reads them all.
+    class Pyramid
+    {
+    public:
+        static constexpr UINT kMaxLevels = 16;
+        // false when creation failed, as Scratch::sync.
+        bool sync(ID3D11Device *device, Size size, DXGI_FORMAT format);
+        ID3D11ShaderResourceView *srv() const { return srv_.Get(); }
+        ID3D11ShaderResourceView *srv(UINT level) const { return level_srvs_[level].Get(); }
+        ID3D11RenderTargetView *rtv(UINT level) const { return level_rtvs_[level].Get(); }
+        UINT levels() const { return levels_; }
+        // A level's size: each halves the one below, rounded down, as mips do.
+        Size size(UINT level) const { return { std::max(1u, size_.width >> level), std::max(1u, size_.height >> level) }; }
+
+    private:
+        Size size_;
+        DXGI_FORMAT format_ = DXGI_FORMAT_UNKNOWN;
+        UINT levels_ = 0;
+        ComPtr<ID3D11Texture2D> texture_;
+        ComPtr<ID3D11ShaderResourceView> srv_;
+        ComPtr<ID3D11ShaderResourceView> level_srvs_[kMaxLevels];
+        ComPtr<ID3D11RenderTargetView> level_rtvs_[kMaxLevels];
     };
 
     // A back buffer copy for the comparison capture in a CPU-readable texture, read presents later so the copy is done
@@ -540,9 +568,10 @@ namespace enhancements
         // One of the game's water draws, with its own geometry and state, drawn with our water pixel shader in place of
         // its own; the pixel shader's bindings are the game's again after. The first of a frame that has no copy of the
         // scene yet takes one. false, and nothing drawn, when no copy could be made or the sky's tables are not there. fine
-        // for a traced shot's frames: the caustics on the water's own grid, not the live view's coarser one.
+        // for a traced shot's frames: the caustics on the water's own grid, not the live view's coarser one. sun: the shadow-mask
+        // constants, so the glints take the light at the surface from the sun atlas; null leaves them the shadow mask's.
         bool draw_water(const GameDraw &draw, const FrameMap &map, const SkyDraw &sky, const PhysicalWaterSettings &water, const Camera &camera,
-            bool flip, uint64_t frame, float seconds, float wind_radians, bool fine);
+            bool flip, uint64_t frame, float seconds, float wind_radians, bool fine, const SunShadowConstants *sun);
         // The game's sky dome draw, drawn with our pixel shader in place of its own, so what the game draws over its sky
         // after it lands on the physical sky; the sky's tables are the last sky pass's. With game_direction, the dome's
         // vertex shader gives the direction (sky_dome_view_ps.hlsl), so the sky, sun and moon stay put as the camera
@@ -653,7 +682,7 @@ namespace enhancements
 
     private:
         // The pixel shader resource slots a draw of the game's binds, which draw_in_place saves and puts back.
-        static constexpr UINT kGameSlots = 29;
+        static constexpr UINT kGameSlots = 30;
         // The stops the last tone map added, or null when it metered none.
         ID3D11ShaderResourceView *last_auto_exposure() const { return exposure_kept_ ? exposure_[exposure_at_ ^ 1].srv() : nullptr; }
         // Draws the game's draw with ps and srvs (kGameSlots of them) and our samplers and constants, at blend, or at the
@@ -672,8 +701,8 @@ namespace enhancements
         // false when a texture of ours failed.
         bool mirror_gbuffer(const FrameMap &map, Scratch &scratch);
         bool mirror_gbuffer(const FrameMap &map);
-        // The depth of field's targets for dof's sizes, its constants uploaded at b1, and its passes from the prefilter to the
-        // composite into out at size, over scene and depth with focus's 1x1.
+        // The depth of field's targets for dof's sizes, its constants uploaded at b1, and its passes into out at size, over scene
+        // and depth with focus's 1x1: the lens softness, the blur from the prefilter to the composite, and the glare, each when on.
         bool sync_dof_chain(const DofConstants &dof);
         bool upload_dof(const DofConstants &dof);
         bool upload_flare(const FlareConstants &flare);
@@ -684,6 +713,8 @@ namespace enhancements
         // display place, and turns to the other for the next frame.
         void keep_dof_focus();
         void draw_dof_chain(const DofConstants &dof, ID3D11ShaderResourceView *scene, ID3D11ShaderResourceView *depth, const Scratch &focus,
+            ID3D11RenderTargetView *out, Size size);
+        void draw_dof_blur(const DofConstants &dof, ID3D11ShaderResourceView *scene, ID3D11ShaderResourceView *depth, const Scratch &focus,
             ID3D11RenderTargetView *out, Size size);
 
         ComPtr<ID3D11Device> device_;
@@ -705,7 +736,7 @@ namespace enhancements
         ComPtr<ID3D11ComputeShader> dof_scatter_cs_, cloud_shape_cs_, cloud_sky_cs_;
         ComPtr<ID3D11PixelShader> ao_ps_, ambient_ps_, ambient_specular_ps_, contact_ps_, contact_shadows_ps_, sun_ps_, sun_shadows_ps_, atmosphere_ps_, cloud_map_ps_, clouds_ps_, cloud_sky_ps_, cloud_shadows_ps_, clouds_apply_ps_, clouds_resolve_ps_, clouds_painted_ps_,
             tonemap_ps_, view_ps_, accumulate_ps_, present_ps_, trails_delta_ps_, trails_ps_, lift_ps_, wetness_ps_, shafts_ps_, light_shafts_ps_, traced_lights_ps_, character_light_ps_, character_pool_ps_, character_pool_coarse_ps_, character_shadow_ps_, character_sun_ps_, grass_capture_ps_, grass_ps_, grass_apply_ps_, character_balance_ps_, character_balance_adapt_ps_, sky_dome_view_ps_, game_clouds_ps_, game_cloud_layer_ps_, sky_direction_ps_, apply_trace_ps_, gather_average_ps_, gather_filter_ps_, gather_noise_ps_, gather_fit_ps_, gather_refine_ps_,
-            apply_gather_ps_, reflect_apply_ps_, dof_focus_ps_, dof_prefilter_ps_, dof_tiles_ps_, dof_dilate_ps_, dof_gather_ps_, dof_post_ps_, dof_composite_ps_, dof_soften_ps_, dof_behind_ps_,
+            apply_gather_ps_, reflect_apply_ps_, dof_focus_ps_, dof_prefilter_ps_, dof_tiles_ps_, dof_dilate_ps_, dof_gather_ps_, dof_post_ps_, dof_composite_ps_, dof_soften_ps_, dof_glare_down_ps_, dof_glare_mip_ps_, dof_glare_ps_, dof_behind_ps_,
             dof_sprite_ps_, dof_lift_ps_, dof_display_in_ps_, dof_display_out_ps_, dof_near_ps_, dof_near_mask_ps_, dof_near_fill_ps_, flare_visibility_ps_, flare_ps_,
             dng_ps_, dng_flare_ps_, exposure_meter_ps_, exposure_adapt_ps_;
         ComPtr<ID3D11SamplerState> point_, linear_, lit_compare_, wrap_, anisotropic_wrap_;
@@ -754,23 +785,41 @@ namespace enhancements
         Mirror water_mask_;
         bool water_mask_copied_ = false;        // water_mask_ holds water_frame_'s shadow mask
         Mirror water_albedo_, water_irradiance_;
+        Mirror water_depth_;                    // water_frame_'s depth as the first water draw found it, for its stencil's characters
+        bool water_depth_copied_ = false;
         bool water_bed_copied_ = false;         // water_albedo_ and water_irradiance_ hold water_frame_'s albedo and diffuse irradiance
         Scratch water_marks_;
         Scratch water_mirror_;                  // R32_UINT: the ray each water pixel mirrors (reflect_common.hlsli), beside its mark
         ComPtr<ID3D11ShaderResourceView> mirror_sums_;  // the trace's reflect_sum while it traces the water's mirrored rays
         uint64_t mirror_frame_ = UINT64_MAX;    // the frame whose trace set mirror_sums_
-        // The caustics' map (caustics.hlsli): caustic_runs_ps.hlsl's runs, a texel a grid point, and caustics_vs.hlsl's
-        // light at four depths (R16G16B16A16_FLOAT), drawn in caustics_frame_'s sky pass for the next frame's water, over
-        // caustic_area_ (the map's first grid point's world x and z, the meters between points, the points a side).
-        Scratch caustic_runs_, caustic_map_;
+        // A traced shot's caustics (caustics.hlsli), drawn in run_sky after the frame's last water draw, over some frames:
+        // the need map of the tiles the frame's pixels need, read back, then a few tiles a frame, each caustic_runs_ps.hlsl's
+        // runs (a texel a grid point), caustics_vs.hlsl's light at four depths (R16G16B16A16_FLOAT, two texels a grid
+        // step, with mips) and caustic_resolve_ps.hlsl's sum into caustic_seen_ (R16G16_FLOAT, the frame's size), which
+        // the water reads once every tile is in. None live.
+        enum class CausticStep : uint8_t { idle, need, reading, tiles, done };
+        Scratch caustic_runs_, caustic_map_, caustic_need_, caustic_seen_;
+        Readback caustic_need_back_;
         std::shared_ptr<struct Constants> caustic_constants_;  // the water's constants of water_frame_, for run_sky's caustics
         bool caustics_fine_ = false;
-        float caustic_area_[4] = {};
-        uint64_t caustics_frame_ = ~0ull;
+        bool caustic_lens_ = false;             // water_frame_'s camera is a lens sample's
+        CausticStep caustic_step_ = CausticStep::idle;
+        CausticView caustic_view_;              // what the caustics under way or drawn are for
+        std::array<float, 2> caustic_anchor_ {};
+        float caustic_time_ = 0;                // the water's time they are drawn at
+        std::vector<CausticTile> caustic_tiles_;    // the tiles still to draw, the last first
+        size_t caustic_tile_count_ = 0;
         ComPtr<ID3D11PixelShader> caustic_runs_ps_;
         ComPtr<ID3D11VertexShader> caustics_vs_;
         ComPtr<ID3D11PixelShader> caustics_ps_;
-        void draw_caustics(const struct Constants &water, uint64_t frame, bool fine);
+        ComPtr<ID3D11VertexShader> caustic_need_vs_;
+        ComPtr<ID3D11PixelShader> caustic_need_ps_, caustic_resolve_ps_;
+        void draw_caustics(const struct Constants &water, bool fine);
+        void draw_caustic_tile(const struct Constants &water, const CausticTile &tile);
+    public:
+        // false while a traced shot's caustics are still being drawn: its picture is not final until they are in.
+        bool caustics_settled() const { return caustic_step_ == CausticStep::idle || caustic_step_ == CausticStep::done; }
+    private:
         uint64_t leaves_missed_ = 0;                // leaf passes that found no leaves of their frame
     public:
         uint64_t leaves_missed() const { return leaves_missed_; }
@@ -947,6 +996,8 @@ namespace enhancements
         Scratch dof_near_cover_;    // half size, R16G16_FLOAT: dof_near_ps's red and blue coverage
         Scratch dof_near_layer_;    // half size, R16G16B16A16_FLOAT: dof_near_ps's near plane, premultiplied, and its alpha
         Scratch dof_soft_;          // full size, R16G16B16A16_FLOAT: the lens softness's scene, which the blur reads
+        Scratch dof_unglared_;      // full size, R16G16B16A16_FLOAT: the chain's picture before the glare
+        Pyramid dof_glare_;         // half size, R16G16B16A16_FLOAT: the glare's pyramid
         // The display place: the main depth at the bloom step; at the back buffer's size, its decoded color (R16G16B16A16_FLOAT,
         // with its alpha), the main depth resampled (R32_FLOAT) and the composite (R16G16B16A16_FLOAT); and the autofocus there.
         Mirror dof_depth_;

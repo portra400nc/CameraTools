@@ -20,6 +20,8 @@ cbuffer Dof : register(b1)
     float4 dof_eye;         // the eye's surface as the caller reckons it, in meters along the view axis (0: no eye), and the pixels
                             // between its window's samples; the lens softness's sigma in render pixels (0: off), and 1 when the
                             // depth of field blurs (0: the lens softness alone)
+    float4 dof_glare[3];    // the share of the light the lens glare and the diffusion filter spread into each level of their
+                            // pyramid, level 0 at half size, four a vector; level 0 takes some whenever any is spread
 };
 
 #define LOOP [loop]

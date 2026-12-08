@@ -19,6 +19,9 @@ namespace CameraTools
         public static CinemachineBrain brain;
         public static Camera maincam;
         public static Camera cam;
+        private const string MainCameraPath = "/EntityRoot/MainCamera(Clone)";
+        private const float CameraLookInterval = 1f;
+        private static float nextCameraLook;
         public static Freecam freecam;
         public static bool freecamActive;
         private static bool callbacksRegistered;
@@ -115,6 +118,7 @@ namespace CameraTools
             SceneClock.Update();
             StartupGate.Update();
             Warmup.Update();
+            FindMainCamera();
             Gamepad.Poll();
             Controls.Update();
             // Recording gives you the game, and the toggle that takes it back stops the recording.
@@ -197,7 +201,8 @@ namespace CameraTools
             TimeOfDay.Update();
             Weather.Update();
             SceneLights.Update();
-            NightSky.Update(CameraToolsEnhancements.Enhancements.Connected && EnhancementsModel.SkyDrawn(EnhancementsControl.RunningValues));
+            // The physical sky draws only once the add-on has the main camera, so the game's fog goes only then.
+            NightSky.Update(CameraToolsEnhancements.Enhancements.Connected && maincam && EnhancementsModel.SkyDrawn(EnhancementsControl.RunningValues));
 
             if (freecamActive && !camera)
             {
@@ -363,9 +368,21 @@ namespace CameraTools
             }
         }
 
-        private void InjectFreecam()
+        // The add-on rebuilds view space from the main camera, which OnPreCull hands it, so the enhancements run from the
+        // world's first frames rather than from the first free camera. The camera goes with each scene, so it is looked
+        // for again.
+        private void FindMainCamera()
         {
-            camera = Find("/EntityRoot/MainCamera(Clone)");
+            if (camera || Time.unscaledTime < nextCameraLook)
+                return;
+            nextCameraLook = Time.unscaledTime + CameraLookInterval;
+            if (GameObject.Find(MainCameraPath) is { } found)
+                InjectFreecam(found);
+        }
+
+        private void InjectFreecam(GameObject found = null)
+        {
+            camera = found ? found : Find(MainCameraPath);
             if (!camera)
                 return;
             // Genshin's renderer is tied to its own main camera, so a cloned camera renders grey. The free camera
