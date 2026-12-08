@@ -11,6 +11,7 @@
 #include <cstring>
 #include <map>
 #include <string>
+#include <tuple>
 #include <vector>
 
 using namespace enhancements;
@@ -209,6 +210,35 @@ int main(int argc, char **argv)
     check("Adobe Standard's exposure offset is log2 of the headroom minus 1: -1 at 1, 0 at 2, +3 at 16",
         dng_adobe_standard_exposure(1) == -1 && dng_adobe_standard_exposure(2) == 0 && dng_adobe_standard_exposure(16) == 3);
     {
+        const auto near = [](const std::array<double, 3> &a, const std::array<double, 3> &b) {
+            return std::fabs(a[0] - b[0]) < 1e-5 && std::fabs(a[1] - b[1]) < 1e-5 && std::fabs(a[2] - b[2]) < 1e-5;
+        };
+        check("Standard shows the game's curve of each channel, white from about 1.422 on",
+            near(dng_shown(DngLook::standard, { 0.25, 1, 4 }), { game_tone(0.25), game_tone(1), 1 }));
+        // Blender 4's AgX as three.js has it, computed with numpy on 2026-12-08: mid gray 0.18 shows as 0.2145, 16 nearly white,
+        // a bright orange 4, 0.2, 0.05 goes towards white and Punchy deepens it.
+        check("AgX shows mid gray 0.18 as 0.2145, 1 as 0.590, 16 as 0.995 and a bright orange paler",
+            near(dng_shown(DngLook::agx, { 0.18, 0.18, 0.18 }), { 0.214549, 0.214502, 0.214499 })
+            && near(dng_shown(DngLook::agx, { 1, 1, 1 }), { 0.590229, 0.590136, 0.590102 })
+            && near(dng_shown(DngLook::agx, { 16, 16, 16 }), { 0.995212, 0.995098, 0.995009 })
+            && near(dng_shown(DngLook::agx, { 4, 0.2, 0.05 }), { 1, 0.442128, 0.31182 }));
+        check("AgX Punchy shows mid gray 0.18 as 0.125, and the orange and a sky blue more saturated",
+            near(dng_shown(DngLook::agx_punchy, { 0.18, 0.18, 0.18 }), { 0.125188, 0.125148, 0.125156 })
+            && near(dng_shown(DngLook::agx_punchy, { 4, 0.2, 0.05 }), { 1, 0.276244, 0.127266 })
+            && near(dng_shown(DngLook::agx_punchy, { 0.02, 0.3, 0.9 }), { 0, 0.256305, 0.664494 }));
+        bool rises = true;
+        for (const DngLook look : { DngLook::standard, DngLook::agx, DngLook::agx_punchy })
+        {
+            const std::vector<std::pair<float, float>> curve = dng_tone_curve(4, look);
+            for (size_t i = 1; i < curve.size(); i++)
+                rises &= curve[i].first > curve[i - 1].first && curve[i].second >= curve[i - 1].second;
+            rises &= curve.size() == 257 && curve.front().second == 0;
+        }
+        const std::vector<std::pair<float, float>> agx_curve = dng_tone_curve(4, DngLook::agx);
+        check("every look's curve rises from 0, and AgX's at x = 1/16 and a headroom of 4 is its gray of 0.25",
+            rises && agx_curve[64].first == 0.0625f && std::fabs(agx_curve[64].second - dng_shown(DngLook::agx, { 0.25, 0.25, 0.25 })[1]) < 1e-6);
+    }
+    {
         // The file's 1 is the headroom: 1/4 of it is the scene's 0.25 at a headroom of 1, 1 at 4 and 4 at 16, which the game shows as white.
         const auto dim = profile_of(0.7f), mid = profile_of(3.2f), bright = profile_of(40);
         check("BaselineExposure is 0/1 at any headroom, and the curve is the game's of the headroom times the file's value",
@@ -275,22 +305,49 @@ int main(int argc, char **argv)
         check("the profile's look table is 36 hues by 16 saturations by 32 sRGB-encoded values of three floats",
             value(t, 50981, 0) == 36 && value(t, 50981, 1) == 16 && value(t, 50981, 2) == 32 && t.tags.at(50982).type == 11
             && t.tags.at(50982).count == 36 * 16 * 32 * 3 && value(t, 51108) == 1);
-        // The extra profile is a .dcp file's bytes: "IIRC", then offsets from its own start. Read as a TIFF with 42 for RC.
-        std::vector<uint8_t> dcp(file.begin() + value(t, 50933), file.end());
-        const bool dcp_magic = dcp[0] == 'I' && dcp[1] == 'I' && dcp[2] == 'R' && dcp[3] == 'C';
-        dcp[2] = 42;
-        dcp[3] = 0;
-        const Tiff extra = parse(dcp);
-        bool extra_matrix = extra.tags.count(50721) && extra.tags.at(50721).count == 9;
-        for (size_t i = 0; extra_matrix && i < 9; i++)
-            extra_matrix &= numerator(extra, 50721, i) == matrix[i] && denominator(extra, 50721, i) == 1000000;
-        check("its one extra profile is Adobe Standard: the same color matrix under D65, no curve or look table, free to copy, and at a "
-              "headroom of 4 a BaselineExposureOffset of +1/1",
-            t.tags.at(50933).count == 1 && dcp_magic && extra.next_ifd == 0
-            && extra.order == std::vector<uint16_t> { 50721, 50778, 50936, 50941, 51109 } && extra_matrix && value(extra, 50778) == 21
+        // Each extra profile is a .dcp file's bytes: "IIRC", then offsets from its own start. Read as a TIFF with 42 for RC.
+        const auto extra_profile = [&file](uint32_t at, bool &magic) {
+            std::vector<uint8_t> dcp(file.begin() + at, file.end());
+            magic = dcp[0] == 'I' && dcp[1] == 'I' && dcp[2] == 'R' && dcp[3] == 'C';
+            dcp[2] = 42;
+            dcp[3] = 0;
+            return parse(dcp);
+        };
+        const auto same_matrix = [&matrix](const Tiff &profile) {
+            bool same = profile.tags.count(50721) && profile.tags.at(50721).count == 9;
+            for (size_t i = 0; same && i < 9; i++)
+                same &= numerator(profile, 50721, i) == matrix[i] && denominator(profile, 50721, i) == 1000000;
+            return same;
+        };
+        bool dcp_magic = false;
+        const Tiff extra = extra_profile(value(t, 50933, 0), dcp_magic);
+        check("its first of three extra profiles is Adobe Standard: the same color matrix under D65, no curve or look table, free to "
+              "copy, and at a headroom of 4 a BaselineExposureOffset of +1/1",
+            t.tags.at(50933).count == 3 && dcp_magic && extra.next_ifd == 0
+            && extra.order == std::vector<uint16_t> { 50721, 50778, 50936, 50941, 51109 } && same_matrix(extra) && value(extra, 50778) == 21
             && text(extra, 50936) == std::string("Adobe Standard", 15) && value(extra, 50941) == 0
             && extra.tags.at(51109).type == 10 && numerator(extra, 51109) == 1 && denominator(extra, 51109) == 1);
-        check("the profile is CameraTools, free to copy", text(t, 50936) == std::string("CameraTools", 12) && value(t, 50941) == 0);
+        for (const auto &[index, name, look] : { std::make_tuple(1, std::string("CameraTools AgX", 16), DngLook::agx),
+                 std::make_tuple(2, std::string("CameraTools AgX Punchy", 23), DngLook::agx_punchy) })
+        {
+            bool magic = false;
+            const Tiff profile = extra_profile(value(t, 50933, index), magic);
+            const std::vector<std::pair<float, float>> curve = dng_tone_curve(4, look);
+            const std::vector<float> table = dng_look_table(4, look);
+            bool curve_same = profile.tags.count(50940) && profile.tags.at(50940).count == 514, table_same = profile.tags.count(50982)
+                && profile.tags.at(50982).count == table.size();
+            for (size_t i = 0; curve_same && i < curve.size(); i++)
+                curve_same &= float_at(profile, 50940, 2 * i) == curve[i].first && float_at(profile, 50940, 2 * i + 1) == curve[i].second;
+            for (size_t i = 0; table_same && i < table.size(); i++)
+                table_same &= float_at(profile, 50982, i) == table[i];
+            const std::string said = "extra profile " + std::to_string(index + 1) + " is " + name.c_str()
+                + ": the same color matrix under D65, its look's curve and 36x16x32 look table at the headroom, 4, free to copy";
+            check(said.c_str(), magic && profile.next_ifd == 0
+                && profile.order == std::vector<uint16_t> { 50721, 50778, 50936, 50940, 50941, 50981, 50982, 51108 } && same_matrix(profile)
+                && value(profile, 50778) == 21 && text(profile, 50936) == name && value(profile, 50941) == 0 && curve_same && table_same
+                && value(profile, 50981, 0) == 36 && value(profile, 50981, 1) == 16 && value(profile, 50981, 2) == 32 && value(profile, 51108) == 1);
+        }
+        check("the profile is CameraTools Standard, free to copy", text(t, 50936) == std::string("CameraTools Standard", 21) && value(t, 50941) == 0);
         const Tag &curve = t.tags.at(50940);
         const double x = 0.0625 * 4;
         check("its tone curve is 257 pairs of floats from (0, 0) to (1, 1), at x = (i / 256)^2, the game's curve of the headroom, 4, times x",
@@ -387,16 +444,21 @@ int main(int argc, char **argv)
         // game applies its curve to each Rec. 709 channel of the scene, the file's value times the headroom. At a headroom
         // of 1 a sky blue, a leaf green, a skin tone, a saturated red and a dim violet, all colors the game can show: past
         // Rec. 709 the game clips a channel at 0 and Adobe cannot. At 16 a sky whose blue the game clips, as it paled in
-        // the Lightroom shot of 2026-11-27, a red wall, a gold, a skin tone and a shadow.
-        for (const auto &[headroom_at, nodes] : std::vector<std::pair<float, std::vector<std::array<uint32_t, 3>>>> {
-            { 1.0f, { { 20, 10, 26 }, { 11, 10, 22 }, { 1, 6, 28 }, { 0, 15, 24 }, { 26, 12, 12 } } },
-            { 16.0f, { { 21, 12, 10 }, { 21, 9, 12 }, { 35, 10, 9 }, { 2, 9, 8 }, { 1, 5, 7 }, { 30, 4, 3 } } } })
+        // the Lightroom shot of 2026-11-27, a red wall, a gold, a skin tone and a shadow. The AgX looks at the same nodes,
+        // where each look shows what dng_shown does.
+        using Nodes = std::vector<std::array<uint32_t, 3>>;
+        const Nodes dim = { { 20, 10, 26 }, { 11, 10, 22 }, { 1, 6, 28 }, { 0, 15, 24 }, { 26, 12, 12 } };
+        const Nodes bright = { { 21, 12, 10 }, { 21, 9, 12 }, { 35, 10, 9 }, { 2, 9, 8 }, { 1, 5, 7 }, { 30, 4, 3 } };
+        for (const auto &[profile, headroom_at, nodes] : std::vector<std::tuple<DngLook, float, Nodes>> {
+            { DngLook::standard, 1.0f, dim }, { DngLook::standard, 16.0f, bright }, { DngLook::agx, 1.0f, dim }, { DngLook::agx, 16.0f, bright },
+            { DngLook::agx_punchy, 1.0f, dim }, { DngLook::agx_punchy, 16.0f, bright } })
         {
         const float headroom = headroom_at;
-        const std::vector<float> look = dng_look_table(headroom);
+        const DngLook shown_by = profile;
+        const std::vector<float> look = dng_look_table(headroom, shown_by);
         using V = std::array<double, 3>;
         const double m[3][3] = { { 0.5293, 0.3300, 0.1407 }, { 0.0984, 0.8734, 0.0282 }, { 0.0169, 0.1176, 0.8655 } };   // Rec. 709 to ProPhoto
-        const auto tone = [headroom](double x) { return game_tone(x * headroom); };
+        const auto tone = [headroom, shown_by](double x) { return dng_shown(shown_by, { x * headroom, x * headroom, x * headroom })[1]; };
         const auto encode = [](double v) { return v <= 0.0031308 ? 12.92 * v : 1.055 * std::pow(v, 1 / 2.4) - 0.055; };
         const auto decode = [](double e) { return e <= 0.04045 ? e / 12.92 : std::pow((e + 0.055) / 1.055, 2.4); };
         const auto hsv = [](const V &c) {
@@ -441,13 +503,15 @@ int main(int argc, char **argv)
                 return x;
             };
             const V adobe = solve(toned), scene = solve(p);
+            const V game = dng_shown(shown_by, { std::max(scene[0], 0.0) * headroom, std::max(scene[1], 0.0) * headroom, std::max(scene[2], 0.0) * headroom });
             for (int k = 0; k < 3; k++)
             {
-                const double encode_a = std::pow(std::clamp(adobe[k], 0.0, 1.0), 1 / 2.2), encode_g = std::pow(tone(std::max(scene[k], 0.0)), 1 / 2.2);
+                const double encode_a = std::pow(std::clamp(adobe[k], 0.0, 1.0), 1 / 2.2), encode_g = std::pow(game[k], 1 / 2.2);
                 worst = std::max(worst, std::fabs(encode_a - encode_g) * 255);
             }
         }
-        const std::string said = "at a headroom of " + std::to_string(int(headroom)) + " the look table's nodes show in Adobe's processing as in the game, within 1.5 of 255 ("
+        const char *names[] = { "Standard", "AgX", "AgX Punchy" };
+        const std::string said = std::string(names[int(shown_by)]) + " at a headroom of " + std::to_string(int(headroom)) + ": the look table's nodes show in Adobe's processing as the look does, within 1.5 of 255 ("
             + std::to_string(worst) + ")";
         check(said.c_str(), worst < 1.5);
         }

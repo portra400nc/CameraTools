@@ -1,10 +1,11 @@
 // The DNG CameraTools saves beside a screenshot: the add-on's linear light before the tone curve, as a raw photo editors
-// open with Genshin's own curve as its profile, and its way from EnhancementsDevelopDng to the file. Pure C++17 like plan.h.
+// open with Genshin's own curve as its profile and AgX as two more, and its way from EnhancementsDevelopDng to the file. Pure C++17 like plan.h.
 // The GPU side is in gpu.cpp.
 #pragma once
 
 #include "plan.h"
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -30,21 +31,31 @@ namespace enhancements
     // the file's 1 back to the headroom and then a stop down, so Adobe Color at Exposure 0 shows the game's brightness.
     int32_t dng_adobe_standard_exposure(float headroom);
 
-    // The profile's tone curve: the game's filmic curve x(1.36x + 0.047) / (x(0.93x + 0.56) + 0.14) of headroom times the
-    // file's value, up to 1 at the game's white, about 1.422, 257 points, linear in and out, at x = (i / 256)^2 so the
-    // shadows get most of them. The file's 1 is the headroom, not the game's white, so with no BaselineExposure no light
-    // reaches Adobe's raw processing above 1, where its exposure ramp clips each ProPhoto channel and paled the sky.
-    std::vector<std::pair<float, float>> dng_tone_curve(float headroom);
+    // The DNG's profiles. standard, "CameraTools Standard", is the file's own and shows the picture as the game does, its
+    // filmic curve on each Rec. 709 channel. agx, "CameraTools AgX", is Blender 4's AgX as three.js has it: Rec. 2020,
+    // the inset matrix, log2 from -12.47 to +4.03 stops, the sigmoid's polynomial, the outset matrix and a 2.2 power, so
+    // bright saturated light fades to white instead of clipping. agx_punchy, "CameraTools AgX Punchy", adds Blender's
+    // Punchy look before the outset, an ASC CDL of power 1.35 and saturation 1.4. The user chose them on 2026-12-08.
+    enum class DngLook { standard, agx, agx_punchy };
 
-    // The profile's look table, which Adobe's raw processing applies in ProPhoto linear HSV before the tone curve, which it
+    // A look's display-linear Rec. 709 color, 0 to 1, of the scene's linear Rec. 709 light.
+    std::array<double, 3> dng_shown(DngLook look, const std::array<double, 3> &scene);
+
+    // A profile's tone curve: what the look shows of a gray of headroom times the file's value, 257 points, linear in and
+    // out, at x = (i / 256)^2 so the shadows get most of them. For standard, the game's filmic curve
+    // x(1.36x + 0.047) / (x(0.93x + 0.56) + 0.14), up to 1 at the game's white, about 1.422. The file's 1 is the headroom,
+    // not the game's white, so with no BaselineExposure no light reaches Adobe's raw processing above 1, where its exposure
+    // ramp clips each ProPhoto channel and paled the sky.
+    std::vector<std::pair<float, float>> dng_tone_curve(float headroom, DngLook look);
+
+    // A profile's look table, which Adobe's raw processing applies in ProPhoto linear HSV before the tone curve, which it
     // applies to the largest and smallest channel and the middle one at its share (the DNG SDK's RefBaselineRGBTone): each
     // node holds the hue shift in degrees, the saturation scale and the value scale that take its color to the one that
-    // curve turns into the game's, which applies the curve to each Rec. 709 channel; without it the sky went lavender and
-    // pale. The value scale applies to the sRGB-encoded value, as Adobe applies it. kDngLookHues x kDngLookSats x
-    // kDngLookVals nodes, value outermost, then hue, saturation innermost, as ProfileLookTableData stores them, the value
-    // divisions sRGB-encoded.
+    // curve turns into dng_shown's; without it the sky went lavender and pale. The value scale applies to the sRGB-encoded
+    // value, as Adobe applies it. kDngLookHues x kDngLookSats x kDngLookVals nodes, value outermost, then hue, saturation
+    // innermost, as ProfileLookTableData stores them, the value divisions sRGB-encoded.
     constexpr uint32_t kDngLookHues = 36, kDngLookSats = 16, kDngLookVals = 32;
-    std::vector<float> dng_look_table(float headroom);
+    std::vector<float> dng_look_table(float headroom, DngLook look);
 
     // The camera the shot was taken with, for the file's EXIF. A value of 0, or an empty date, leaves its tag out.
     struct DngExif
@@ -82,8 +93,9 @@ namespace enhancements
 
     // The whole file, a little-endian TIFF laid out as Adobe's DNG Converter lays one out. IFD0 is the thumbnail, 8-bit RGB
     // at most kDngThumbnail pixels across, and holds BaselineExposure 0, Rec. 709 primaries with D65 white as shot, the
-    // embedded profile "CameraTools" with dng_tone_curve and dng_look_table, as ExtraCameraProfiles a profile named
-    // "Adobe Standard" that Lightroom's Adobe Raw looks build on, and the EXIF IFD of exif. Its SubIFDs are
+    // embedded profile "CameraTools Standard" with dng_tone_curve and dng_look_table, as ExtraCameraProfiles a profile
+    // named "Adobe Standard" that Lightroom's Adobe Raw looks build on and "CameraTools AgX" and "CameraTools AgX Punchy",
+    // and the EXIF IFD of exif. Its SubIFDs are
     // the raw image, LinearRaw with three 16-bit samples a pixel and white at 65535 in kDngTile tiles, each a lossless JPEG
     // (ITU T.81 process 14, predictor 1, its own optimal Huffman table), edge tiles padded with their last row and column;
     // then the preview, dng_preview's JPEG at full size, which Finder, Photos and Google Drive show where they would
