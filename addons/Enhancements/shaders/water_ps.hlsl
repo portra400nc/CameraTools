@@ -632,7 +632,10 @@ float4 main(float4 position : SV_Position) : SV_Target0
             // standing in the water to its end drew the character's body there, a second one above its head.
             if (m == kMetNothing || m == kMetSolid)
                 bed_pixel = q;
-            hidden = m == kMetHidden;
+            // One that ends behind a character's body under the water meets a bed the frame hides as well: kept at the
+            // last bed it saw, the water there took another bed and another depth than the bent rays around and drew a
+            // pale copy of the swimmer's head and arms above it.
+            hidden = m == kMetHidden || m == kMetBody;
             if (m == kMetSolid)
             {
                 met = true;
@@ -674,12 +677,17 @@ float4 main(float4 position : SV_Position) : SV_Target0
         // drawn over the rest of its way, streaked the water behind the character in a column.
         else if (hidden)
             filled = hidden_bed(squeezed_pixel(uv, at + dv * (depth_m / max(-bent.y, 0.05))), level, filled_color, filled_unlit, bed_pixel);
+        // The water down to the bed is the bent ray's to the bed's depth. The distance to the frame's point there is
+        // not: near the frame's edge squeezed_pixel reads the frame off the ray, at a point farther than the ray's, and
+        // the water the rays met took more than the water a fill took, which drew a pale copy of a swimmer above it.
         float end_at = game_depth.Load(int3(bed_pixel, 0));
         float3 f = sky_world_from_view(view_position((float2(bed_pixel) + 0.5) * render_size.zw, max(end_at, 1e-7)));
-        if (met)
+        float down = 1 / max(-bent.y, 0.05);
+        // A ray that met a bed, or one filled from the beds around, lies as deep as that bed.
+        if (met || (filled && end_at > 0 && f.y < level))
         {
             depth_m = max(level - f.y, 0);
-            through = exp(-absorb * length(f - sky_world_from_view(at)));
+            through = exp(-absorb * depth_m * down);
         }
         // A ray that met nothing keeps the straight view's water where it is the deeper: the bed it ends at can lie
         // nearer than the one it would meet, and the water behind a character standing in it drew a pale column. Where the
@@ -688,7 +696,7 @@ float4 main(float4 position : SV_Position) : SV_Target0
         else if (!filled && end_at > 0 && f.y < level)
         {
             depth_m = max(depth_m, level - f.y);
-            through = min(through, exp(-absorb * length(f - sky_world_from_view(at))));
+            through = min(through, exp(-absorb * (level - f.y) * down));
         }
     }
     float3 here = scene.Load(int3(pixel, 0));
