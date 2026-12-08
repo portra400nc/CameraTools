@@ -620,12 +620,18 @@ float4 main(float4 position : SV_Position) : SV_Target0
         float t0 = 0, t1 = 0, thick = 0.05;
         bool met = false, under = false, hidden = false;
         int2 floater_pixel = pixel;
-        [loop] for (uint k = 1; k <= 12 && !met; k++)
+        // A ray that meets nothing over its reach goes on in 12 more steps to 30 m: the straight view's depth under a boat
+        // is the few centimeters to its hull, and the ray, passing under the hull to the bed meters down, stopped a meter
+        // in and took a few centimeters of water, a pale band along the waterline.
+        [loop] for (uint k = 1; k <= 24 && !met; k++)
         {
-            float t = reach * k / 12;
+            if (k > 12 && (hidden || reach >= 30))
+                break;
+            float t = k <= 12 ? reach * k / 12 : reach + (30 - reach) * (k - 12) / 12;
+            float before = k <= 12 ? reach * (k - 1) / 12 : reach + (30 - reach) * (k - 13) / 12;
             if ((at + dv * t).z > -0.05)
                 break;
-            thick = max(length(at + dv * t) - length(at + dv * (t - reach / 12)), 0) + 0.05;
+            thick = max(length(at + dv * t) - length(at + dv * before), 0) + 0.05;
             int2 q;
             uint m = bent_meets(at, dv, t, thick, uv, level, q);
             // A ray that meets nothing ends at the last bed the frame shows it: one that passed behind a character
