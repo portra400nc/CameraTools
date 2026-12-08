@@ -1,0 +1,439 @@
+"""A saved scene rendered by Blender's Cycles with the game's water as real water: a reference for Physical water.
+
+    Blender -b --python blender_water_reference.py -- <export folder> <out folder> [options]
+
+The export folder is tests/export_blender.cpp's, from the scene folder a traced shot saves with the preference
+CameraToolsEnhancements.TracedShotSaveScene on (ReShade/Enhancements/scene-*). The script builds the scene in Blender and saves it as scene.blend, then
+renders the view face's camera:
+  render.exr       linear radiance, the units of the game's HDR at the bloom step (no exposure, no tone curve)
+  render.png       render.exr through the game's tone curve at the census's exposure, as scene_light.h inverts it
+  game.png         the view face's HDR (the game's own water, before any pass of ours) through the same curve, at its size
+Triangles are diffuse on both sides at their albedo, the game's lights baked on their fronts emit, the sky map is the world
+and the sun a sun lamp. Each level of the game's water triangles becomes a box of water over their extent, `--depth`
+meters deep. The box is glass of IOR 1.333 holding a homogeneous medium, so Cycles
+traces refraction, Fresnel, total internal reflection, absorption, scattering and the caustics that come of them. Waves
+are a height map on the top, a wind-driven spectrum scaled to Cox and Munk's mean square slope for the wind.
+
+Options:
+  --spp N            samples a pixel (256)
+  --size WxH         render size (1920x1080; the camera keeps the view's vertical field of view)
+  --wind U           wind speed in m/s for the waves (2); 0 for a flat mirror
+  --wind-dir DEG     the wind's heading from +x toward +z in Unity's axes (30)
+  --clarity C        the add-on's WaterClarity (4): absorption (0.45, 0.07, 0.035) * 6 / C + 0.01 per meter
+  --absorb R,G,B     absorption per meter instead of the clarity's
+  --scatter B        scattering per meter (0.2), Henyey-Greenstein
+  --g G              its anisotropy (0.9)
+  --depth M          how far below its surface a water body ends (60)
+  --keep-cards       keep the alpha-tested cards (vegetation, foliage), drawn as full quads
+  --no-denoise       the raw samples
+  --cpu              render on the CPU (with --guide, path guiding)
+  --guide            path guiding, CPU only
+  --no-render        build and save scene.blend only
+"""
+import argparse
+import json
+import math
+import os
+import struct
+import sys
+import time
+import zlib
+
+import bmesh
+import bpy
+import numpy as np
+from mathutils import Matrix, Vector
+
+CLASSES = ["world", "vegetation", "foliage", "other", "character", "water"]
+WATER = CLASSES.index("water")
+
+
+def blender(v):
+    """Unity's axes (left-handed, y up) to Blender's (right-handed, z up)."""
+    v = np.asarray(v)
+    return v[..., [0, 2, 1]]
+
+
+def game_curve(hdr):
+    """The game's tone curve at the census's exposure of 0.985, sRGB encoded: tests/scene_light.h's picture_hdr inverted."""
+    x = np.maximum(hdr, 0) * 0.985
+    v = x * (1.36 * x + 0.047) / (x * (0.93 * x + 0.56) + 0.14)
+    v = np.clip(v, 0, 1)
+    return np.where(v <= 0.0031308, 12.92 * v, 1.055 * np.power(v, 1 / 2.4) - 0.055)
+
+
+def save_png(path, rgb):
+    """rgb: rows from the top, display values 0-1 already encoded; written as an 8-bit PNG."""
+    h, w, _ = rgb.shape
+    rows = np.zeros((h, 1 + 3 * w), np.uint8)
+    rows[:, 1:] = np.clip(np.round(rgb * 255), 0, 255).astype(np.uint8).reshape(h, -1)
+    chunk = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    with open(path, "wb") as f:
+        f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+                + chunk(b"IDAT", zlib.compress(rows.tobytes(), 6)) + chunk(b"IEND", b""))
+
+
+def float_image(path, rgb_bottom_up):
+    """A float image from rows from the bottom, written to path as OpenEXR and packed into the .blend."""
+    h, w, _ = rgb_bottom_up.shape
+    staging = bpy.data.images.new("staging", w, h, alpha=True, float_buffer=True)
+    staging.colorspace_settings.name = "Non-Color"  # else the save encodes it as sRGB
+    rgba = np.ones((h, w, 4), np.float32)
+    rgba[..., :3] = rgb_bottom_up
+    staging.pixels.foreach_set(rgba.reshape(-1))
+    staging.filepath_raw = path
+    staging.file_format = "OPEN_EXR"
+    staging.save()
+    bpy.data.images.remove(staging)
+    image = bpy.data.images.load(path)
+    image.colorspace_settings.name = "Non-Color"
+    image.pack()
+    return image
+
+
+def sky_image(texels, side, width=2048):
+    """The octahedral sky map as an equirectangular image in Cycles' convention: u = (pi - atan2(y, x)) / 2 pi, v the
+    elevation from -90 at the bottom row to +90 at the top; the map bilinear."""
+    height = width // 2
+    u = (np.arange(width) + 0.5) / width
+    v = (np.arange(height) + 0.5) / height
+    azimuth = np.pi - 2 * np.pi * u
+    elevation = (v - 0.5) * np.pi
+    az, el = np.meshgrid(azimuth, elevation)
+    b = np.stack([np.cos(el) * np.cos(az), np.cos(el) * np.sin(az), np.sin(el)], -1)
+    d = blender(b)  # the swap is its own inverse
+    scale = 1 / np.abs(d).sum(-1)
+    pu, pv = d[..., 0] * scale, d[..., 2] * scale
+    below = d[..., 1] < 0
+    fu = (1 - np.abs(pv)) * np.where(pu >= 0, 1, -1)
+    fv = (1 - np.abs(pu)) * np.where(pv >= 0, 1, -1)
+    pu, pv = np.where(below, fu, pu), np.where(below, fv, pv)
+    # Bilinear between the map's texels, so the reference's sky shows no facets of the map's nearest texels.
+    fx = np.clip((pu * 0.5 + 0.5) * side - 0.5, 0, side - 1)
+    fy = np.clip((pv * 0.5 + 0.5) * side - 0.5, 0, side - 1)
+    x0, y0 = np.minimum(fx.astype(int), side - 2), np.minimum(fy.astype(int), side - 2)
+    ax, ay = (fx - x0)[..., None], (fy - y0)[..., None]
+    t = texels.reshape(side * side, 4)[:, :3]
+    at = lambda x, y: t[y * side + x]
+    return ((at(x0, y0) * (1 - ax) + at(x0 + 1, y0) * ax) * (1 - ay) + (at(x0, y0 + 1) * (1 - ax) + at(x0 + 1, y0 + 1) * ax) * ay).astype(np.float32)
+
+
+def wave_heights(wind, heading, tile, n, seed=1):
+    """A tileable height field in meters, tile meters across in n x n texels: Phillips' spectrum for the wind with
+    cos^2 spreading, waves shorter than 2 texels cut, scaled so its mean square slope is Cox and Munk's for a clean
+    surface, 0.003 + 0.00512 U. Returns the heights and (mean square slope, significant wave height)."""
+    g = 9.81
+    k = 2 * np.pi * np.fft.fftfreq(n, tile / n)
+    kx, ky = np.meshgrid(k, k)
+    kk = np.hypot(kx, ky)
+    kk[0, 0] = 1
+    L = wind * wind / g
+    w = np.array([math.cos(heading), math.sin(heading)])
+    cosine = (kx * w[0] + ky * w[1]) / kk
+    p = np.exp(-1 / (kk * L) ** 2) / kk ** 4 * cosine ** 2 * np.exp(-(kk * 0.002) ** 2)
+    p[0, 0] = 0
+    rng = np.random.default_rng(seed)
+    h0 = (rng.standard_normal((n, n)) + 1j * rng.standard_normal((n, n))) * np.sqrt(p / 2)
+    h = np.real(np.fft.ifft2(h0))
+    hx = (np.roll(h, -1, 1) - np.roll(h, 1, 1)) / (2 * tile / n)
+    hy = (np.roll(h, -1, 0) - np.roll(h, 1, 0)) / (2 * tile / n)
+    target = 0.003 + 0.00512 * wind
+    h *= math.sqrt(target / max((hx * hx + hy * hy).mean(), 1e-30))
+    return h.astype(np.float32), (target, 4 * float(h.std()))
+
+
+def make_mesh(name, corners, attributes):
+    """Triangles as a Blender mesh with shared vertices (equal corners merged) and per-face FLOAT_COLOR attributes."""
+    flat = np.ascontiguousarray(corners.reshape(-1, 3).astype(np.float32))
+    keys = flat.view(np.dtype((np.void, 12))).reshape(-1)
+    _, first, inverse = np.unique(keys, return_index=True, return_inverse=True)
+    verts = flat[first]
+    me = bpy.data.meshes.new(name)
+    me.vertices.add(len(verts))
+    me.vertices.foreach_set("co", verts.reshape(-1))
+    count = len(corners)
+    me.loops.add(3 * count)
+    me.loops.foreach_set("vertex_index", inverse.astype(np.int32).reshape(-1))
+    me.polygons.add(count)
+    me.polygons.foreach_set("loop_start", np.arange(0, 3 * count, 3, dtype=np.int32))
+    me.polygons.foreach_set("loop_total", np.full(count, 3, np.int32))
+    for attr_name, values in attributes.items():
+        a = me.attributes.new(attr_name, "FLOAT_COLOR", "FACE")
+        rgba = np.ones((count, 4), np.float32)
+        rgba[:, :3] = values
+        a.data.foreach_set("color", rgba.reshape(-1))
+    me.update(calc_edges=True)
+    me.validate(clean_customdata=False)
+    return me
+
+
+def node_material(name):
+    mat = bpy.data.materials.new(name)
+    mat.use_nodes = True
+    nodes = mat.node_tree.nodes
+    nodes.clear()
+    out = nodes.new("ShaderNodeOutputMaterial")
+    return mat, nodes, mat.node_tree.links, out
+
+
+def surface_material(name, emit):
+    mat, nodes, links, out = node_material(name)
+    albedo = nodes.new("ShaderNodeAttribute")
+    albedo.attribute_name = "albedo"
+    albedo.attribute_type = "GEOMETRY"
+    diffuse = nodes.new("ShaderNodeBsdfDiffuse")
+    links.new(albedo.outputs["Color"], diffuse.inputs["Color"])
+    shader = diffuse.outputs[0]
+    if emit:
+        lamp = nodes.new("ShaderNodeAttribute")
+        lamp.attribute_name = "emit"
+        emission = nodes.new("ShaderNodeEmission")
+        emission.inputs["Strength"].default_value = 1
+        links.new(lamp.outputs["Color"], emission.inputs["Color"])
+        add = nodes.new("ShaderNodeAddShader")
+        links.new(shader, add.inputs[0])
+        links.new(emission.outputs[0], add.inputs[1])
+        shader = add.outputs[0]
+    links.new(shader, out.inputs["Surface"])
+    return mat
+
+
+def water_material(name, absorb, scatter, g, heights, tile):
+    """Glass of IOR 1.333 holding absorb and scatter per meter; with heights, the waves bump its normal."""
+    mat, nodes, links, out = node_material(name)
+    glass = nodes.new("ShaderNodeBsdfGlass")
+    glass.inputs["IOR"].default_value = 1.333
+    glass.inputs["Roughness"].default_value = 0
+    if heights is not None:
+        geometry = nodes.new("ShaderNodeNewGeometry")
+        mapping = nodes.new("ShaderNodeMapping")
+        mapping.inputs["Scale"].default_value = (1 / tile, 1 / tile, 1)
+        links.new(geometry.outputs["Position"], mapping.inputs["Vector"])
+        texture = nodes.new("ShaderNodeTexImage")
+        texture.image = heights
+        texture.interpolation = "Cubic"
+        texture.extension = "REPEAT"
+        links.new(mapping.outputs["Vector"], texture.inputs["Vector"])
+        bump = nodes.new("ShaderNodeBump")
+        bump.inputs["Strength"].default_value = 1
+        bump.inputs["Distance"].default_value = 1
+        links.new(texture.outputs["Color"], bump.inputs["Height"])
+        links.new(bump.outputs["Normal"], glass.inputs["Normal"])
+    links.new(glass.outputs[0], out.inputs["Surface"])
+    density = max(max(absorb), 1e-6)
+    absorption = nodes.new("ShaderNodeVolumeAbsorption")
+    absorption.inputs["Density"].default_value = density
+    absorption.inputs["Color"].default_value = (*[1 - a / density for a in absorb], 1)
+    volume = absorption.outputs[0]
+    if scatter > 0:
+        scattering = nodes.new("ShaderNodeVolumeScatter")
+        scattering.inputs["Density"].default_value = scatter
+        scattering.inputs["Color"].default_value = (1, 1, 1, 1)
+        scattering.inputs["Anisotropy"].default_value = g
+        add = nodes.new("ShaderNodeAddShader")
+        links.new(volume, add.inputs[0])
+        links.new(scattering.outputs[0], add.inputs[1])
+        volume = add.outputs[0]
+    links.new(volume, out.inputs["Volume"])
+    mat.cycles.homogeneous_volume = True
+    mat.cycles.volume_sampling = "MULTIPLE_IMPORTANCE"
+    return mat
+
+
+def water_box(name, low, high, level, depth, surface, wall):
+    """A closed box of water (Blender axes): x and y from low to high, its top at level facing up, its bottom depth lower."""
+    bm = bmesh.new()
+    corners = [(low[0], low[1]), (high[0], low[1]), (high[0], high[1]), (low[0], high[1])]
+    top = [bm.verts.new((x, y, level)) for x, y in corners]
+    bottom = [bm.verts.new((x, y, level - depth)) for x, y in corners]
+    bm.faces.new(top).material_index = 0
+    bm.faces.new(list(reversed(bottom))).material_index = 1
+    for i in range(4):
+        j = (i + 1) % 4
+        bm.faces.new([top[i], top[j], bottom[j], bottom[i]][::-1]).material_index = 1
+    bm.normal_update()
+    me = bpy.data.meshes.new(name)
+    bm.to_mesh(me)
+    bm.free()
+    me.materials.append(surface)
+    me.materials.append(wall)
+    return bpy.data.objects.new(name, me)
+
+
+def main():
+    argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("folder")
+    parser.add_argument("out")
+    parser.add_argument("--spp", type=int, default=256)
+    parser.add_argument("--size", default="1920x1080")
+    parser.add_argument("--wind", type=float, default=2)
+    parser.add_argument("--wind-dir", type=float, default=30)
+    parser.add_argument("--clarity", type=float, default=4)
+    parser.add_argument("--absorb")
+    parser.add_argument("--scatter", type=float, default=0.2)
+    parser.add_argument("--g", type=float, default=0.9)
+    parser.add_argument("--depth", type=float, default=60)
+    parser.add_argument("--keep-cards", action="store_true")
+    parser.add_argument("--no-denoise", action="store_true")
+    parser.add_argument("--cpu", action="store_true")
+    parser.add_argument("--guide", action="store_true")
+    parser.add_argument("--no-render", action="store_true")
+    args = parser.parse_args(argv)
+    start = time.time()
+    os.makedirs(args.out, exist_ok=True)
+    info = json.load(open(os.path.join(args.folder, "scene.json")))
+    load = lambda name, dtype=np.float32: np.fromfile(os.path.join(args.folder, name), dtype)
+    corners = blender(load("triangles.f32").reshape(-1, 3, 3))
+    albedo, lamps = load("albedo.f32").reshape(-1, 3), load("lamps.f32").reshape(-1, 3)
+    classes = load("class.u8", np.uint8)
+
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    scene = bpy.context.scene
+    collection = scene.collection
+
+    # The world's triangles: lit by the game's lights or not, the cards left out unless asked for.
+    keep = classes != WATER
+    if not args.keep_cards:
+        keep &= (classes != CLASSES.index("vegetation")) & (classes != CLASSES.index("foliage"))
+    lit = lamps.max(1) > 0
+    for name, mask, emit in (("World", keep & ~lit, False), ("Lit by the game's lights", keep & lit, True)):
+        if not mask.any():
+            continue
+        attributes = {"albedo": albedo[mask]}
+        if emit:
+            attributes["emit"] = lamps[mask]
+        me = make_mesh(name, corners[mask], attributes)
+        me.materials.append(surface_material(name, emit))
+        collection.objects.link(bpy.data.objects.new(name, me))
+    print(f"INFO {keep.sum()} of {len(classes)} triangles, {(keep & lit).sum()} lit by the game's lights, {time.time() - start:.0f} s")
+
+    # The water: a body for each level of the game's water triangles.
+    if args.absorb:
+        absorb = [float(a) for a in args.absorb.split(",")]
+    else:
+        absorb = [a * 6 / args.clarity + 0.01 for a in (0.45, 0.07, 0.035)]
+    tile, n = 32.0, 2048
+    heights, stats = None, None
+    if args.wind > 0:
+        # Unity's heading from +x toward +z is Blender's from +x toward +y.
+        h, stats = wave_heights(args.wind, math.radians(args.wind_dir), tile, n)
+        heights = float_image(os.path.join(args.out, "waves.exr"), np.repeat(h[..., None], 3, -1))
+    surface = water_material("Water surface", absorb, args.scatter, args.g, heights, tile)
+    wall = water_material("Water wall", absorb, args.scatter, args.g, None, tile)
+    # The game draws each level's water as overlapping tiles of several sizes with gaps between, so a body made of its
+    # triangles would stack glass on glass. Each level becomes one box over its triangles' extent instead, the levels
+    # with the most area first; a box that would overlap one already built is left out.
+    water = corners[classes == WATER]
+    levels = np.round(water[..., 2].mean(1), 2)
+    area = np.linalg.norm(np.cross(water[:, 1] - water[:, 0], water[:, 2] - water[:, 0]), axis=1) / 2
+    boxes = []
+    for level in sorted(np.unique(levels), key=lambda v: -area[levels == v].sum()):
+        tris = water[levels == level]
+        low, high = tris[..., :2].min((0, 1)), tris[..., :2].max((0, 1))
+        if any((low < h_[:2]).all() and (high > l_[:2]).all() and level > l_[2] and level - args.depth < h_[2] for l_, h_ in boxes):
+            print(f"INFO the water at {level:+.2f} m overlaps a larger body and is left out")
+            continue
+        boxes.append((np.array([*low, level - args.depth]), np.array([*high, level])))
+        collection.objects.link(water_box(f"Water at {level:+.2f} m", low, high, level, args.depth, surface, wall))
+    print(f"INFO {len(boxes)} water bodies, absorption {', '.join(f'{a:.3f}' for a in absorb)} per meter, scattering "
+          f"{args.scatter} (g {args.g})" + (f", waves for {args.wind} m/s: mean square slope {stats[0]:.4f}, significant height {100 * stats[1]:.1f} cm"
+                                             if stats else ", flat"))
+
+    # The sky and the sun.
+    world = bpy.data.worlds.new("Sky")
+    scene.world = world
+    world.use_nodes = True
+    nodes, links = world.node_tree.nodes, world.node_tree.links
+    nodes.clear()
+    sky = nodes.new("ShaderNodeTexEnvironment")
+    sky.image = float_image(os.path.join(args.out, "sky.exr"), sky_image(load("sky.f32"), info["sky_side"]))
+    sky.interpolation = "Linear"
+    background = nodes.new("ShaderNodeBackground")
+    output = nodes.new("ShaderNodeOutputWorld")
+    links.new(sky.outputs["Color"], background.inputs["Color"])
+    links.new(background.outputs[0], output.inputs["Surface"])
+    toward = Vector(blender(info["sun_toward"]).tolist())
+    color = np.array(info["sun_color"], np.float64)
+    if toward.length > 0 and color.max() > 0:
+        sun = bpy.data.lights.new("Sun", "SUN")
+        # A sun lamp's strength is the irradiance it gives a surface facing it; the game's color is that surface's radiance.
+        sun.energy = math.pi * color.max()
+        sun.color = (color / color.max()).tolist()
+        sun.angle = math.radians(0.53)
+        lamp = bpy.data.objects.new("Sun", sun)
+        lamp.rotation_euler = (-toward).to_track_quat("-Z", "Y").to_euler()
+        collection.objects.link(lamp)
+
+    # The view face's camera, the reference at the scene's origin.
+    width, height = (int(v) for v in args.size.split("x"))
+    camera = bpy.data.cameras.new("View")
+    camera.sensor_fit = "VERTICAL"
+    camera.angle_y = 2 * math.atan(1 / info["view_to_clip"][5])
+    camera.clip_start, camera.clip_end = 0.05, 10000
+    forward = Vector(blender(info["camera_forward"]).tolist()).normalized()
+    up = Vector(blender(info["camera_up"]).tolist()).normalized()
+    right = forward.cross(up).normalized()
+    up = right.cross(forward)
+    position = blender(np.array(info["camera_position"]) - np.array(info["reference"]))
+    view = bpy.data.objects.new("View", camera)
+    view.matrix_world = Matrix((
+        (right.x, up.x, -forward.x, position[0]),
+        (right.y, up.y, -forward.y, position[1]),
+        (right.z, up.z, -forward.z, position[2]),
+        (0, 0, 0, 1)))
+    collection.objects.link(view)
+    scene.camera = view
+
+    scene.render.engine = "CYCLES"
+    prefs = bpy.context.preferences.addons["cycles"].preferences
+    prefs.compute_device_type = "METAL"
+    prefs.get_devices()
+    for d in prefs.devices:
+        d.use = True
+    cycles = scene.cycles
+    cycles.device = "CPU" if args.cpu or args.guide else "GPU"
+    if args.guide:
+        cycles.use_guiding = True
+        cycles.use_surface_guiding = True
+        cycles.use_volume_guiding = True
+    cycles.samples = args.spp
+    cycles.use_adaptive_sampling = False
+    cycles.use_denoising = not args.no_denoise
+    cycles.max_bounces = 32
+    cycles.diffuse_bounces = 6
+    cycles.glossy_bounces = 16
+    cycles.transmission_bounces = 32
+    cycles.volume_bounces = 8
+    cycles.transparent_max_bounces = 8
+    cycles.caustics_reflective = cycles.caustics_refractive = True
+    cycles.blur_glossy = 0
+    cycles.sample_clamp_direct = cycles.sample_clamp_indirect = 0
+    scene.render.resolution_x, scene.render.resolution_y = width, height
+    scene.render.resolution_percentage = 100
+    scene.view_settings.view_transform = "Standard"
+    scene.view_settings.look = "None"
+    scene.view_settings.exposure = 0
+    scene.render.image_settings.file_format = "OPEN_EXR"
+    scene.render.image_settings.color_depth = "32"
+    scene.render.filepath = os.path.join(args.out, "render.exr")
+    bpy.ops.wm.save_as_mainfile(filepath=os.path.join(args.out, "scene.blend"), compress=True)
+    print(f"INFO scene.blend saved, {time.time() - start:.0f} s")
+
+    if info.get("view_width"):
+        w, h = info["view_width"], info["view_height"]
+        save_png(os.path.join(args.out, "game.png"), game_curve(load("view.f32").reshape(h, w, 3)[::-1]))
+    if args.no_render:
+        return
+    began = time.time()
+    bpy.ops.render.render(write_still=True)
+    print(f"INFO rendered {width}x{height} at {args.spp} samples in {time.time() - began:.0f} s")
+    image = bpy.data.images.load(os.path.join(args.out, "render.exr"))
+    pixels = np.empty(width * height * 4, np.float32)
+    image.pixels.foreach_get(pixels)
+    hdr = pixels.reshape(height, width, 4)[::-1, :, :3]
+    save_png(os.path.join(args.out, "render.png"), game_curve(hdr))
+    print(f"PASS {args.out}: render.exr, render.png, mean luminance {(hdr @ [0.2126, 0.7152, 0.0722]).mean():.5f}, {time.time() - start:.0f} s")
+
+
+main()
