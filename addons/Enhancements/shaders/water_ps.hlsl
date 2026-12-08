@@ -215,6 +215,8 @@ bool character_at(int2 pixel)
 // side the frame cannot see, taken as lit by all but the sun. It is not the sky behind it, which drew the water under a
 // deck white. What lies under the water at world height level is not
 // met: the mirrored ray rises from the surface, and the legs of a character swimming showed upside down above its head.
+static const float kSolid = 1.5; // meters: how thick a thing the frame shows is taken to be behind its face
+
 float4 reflected_scene(float3 p, float3 r, float level)
 {
     float t = 0.1, last = 0;
@@ -260,6 +262,11 @@ float4 reflected_scene(float3 p, float3 r, float level)
             float2 edge = saturate(min(uv, 1 - uv) * 12);
             return float4(scene.Load(int3(pixel, 0)), edge.x * edge.y * sure);
         }
+        // A ray that crossed less than a solid's thickness behind the surface went into the thing the frame shows, under
+        // a boat's hull from the water at its side: it met that thing's underside. Taken as passing behind it, it came
+        // out in front of the boat's floor and showed the sky in a white band along the hull's waterline.
+        if (miss < kSolid)
+            return float4(unlit_scene(pixel), 1);
         hidden = true;
         under = pixel;
     }
@@ -665,13 +672,21 @@ float4 main(float4 position : SV_Position) : SV_Target0
         // drawn over the rest of its way, streaked the water behind the character in a column.
         else if (hidden)
             filled = hidden_bed(squeezed_pixel(uv, at + dv * (depth_m / max(-bent.y, 0.05))), level, filled_color, filled_unlit, bed_pixel);
-        // A ray that met nothing keeps the straight view's water: the bed it ends at lies nearer than the one it would
-        // meet, and the water behind a character standing in it drew a pale column.
+        float end_at = game_depth.Load(int3(bed_pixel, 0));
+        float3 f = sky_world_from_view(view_position((float2(bed_pixel) + 0.5) * render_size.zw, max(end_at, 1e-7)));
         if (met)
         {
-            float3 f = sky_world_from_view(view_position((float2(bed_pixel) + 0.5) * render_size.zw, game_depth.Load(int3(bed_pixel, 0))));
             depth_m = max(level - f.y, 0);
             through = exp(-absorb * length(f - sky_world_from_view(at)));
+        }
+        // A ray that met nothing keeps the straight view's water where it is the deeper: the bed it ends at can lie
+        // nearer than the one it would meet, and the water behind a character standing in it drew a pale column. Where the
+        // straight view ends at something just under the surface, as a boat's hull, the ray passes under it to a bed
+        // meters down, which took the few centimeters of water over the hull and drew a white band along the waterline.
+        else if (!filled && end_at > 0 && f.y < level)
+        {
+            depth_m = max(depth_m, level - f.y);
+            through = min(through, exp(-absorb * length(f - sky_world_from_view(at))));
         }
     }
     float3 here = scene.Load(int3(pixel, 0));
