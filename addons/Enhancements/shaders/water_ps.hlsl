@@ -336,8 +336,10 @@ bool afloat(float3 f)
 }
 
 // The frame's pixel at view point q, seen from the water pixel at uv. Off the frame the bent ray's bed is not drawn:
-// within twice its reach of the frame's edge the shift from uv shrinks to half the room left, so the bed there is drawn
-// stretched by two and meets the straight view at the edge. Falling back to a less bent ray jumped from one bend to the
+// within four times its reach of the frame's edge the shift from uv shrinks to a quarter of the room left, so the bed
+// there is drawn stretched by a third and meets the straight view at the edge. Deep water lifts the bed a quarter of the
+// frame: stretched by two over twice that, the lower half of the view looked pulled down and a brace across it bent.
+// Falling back to a less bent ray jumped from one bend to the
 // next in rows near the edge, which drew the bed's shade in stair steps, and holding the read at the edge smeared its
 // last row down.
 int2 squeezed_pixel(float2 uv, float3 q)
@@ -348,7 +350,7 @@ int2 squeezed_pixel(float2 uv, float3 q)
     if (off.x < 0) room = min(room, (uv.x - edge.x) / -off.x);
     if (off.y > 0) room = min(room, (1 - edge.y - uv.y) / off.y);
     if (off.y < 0) room = min(room, (uv.y - edge.y) / -off.y);
-    return clamp(int2((uv + off * saturate(0.5 * room)) * render_size.xy), int2(0, 0), int2(render_size.xy) - 1);
+    return clamp(int2((uv + off * saturate(0.25 * room)) * render_size.xy), int2(0, 0), int2(render_size.xy) - 1);
 }
 
 static const uint kMetNothing = 0, kMetSolid = 1, kMetFloater = 2, kMetHidden = 3, kMetBody = 4;
