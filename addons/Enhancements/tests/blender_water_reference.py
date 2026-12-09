@@ -9,7 +9,10 @@ renders the view face's camera:
   render.png       render.exr through the game's tone curve at the census's exposure, as scene_light.h inverts it
   game.png         the view face's HDR (the game's own water, before any pass of ours) through the same curve, at its size
 Triangles are diffuse on both sides at their albedo, the game's lights baked on their fronts emit, the sky map is the world
-and the sun a sun lamp. Each level of the game's water triangles becomes a box of water over their extent, `--depth`
+and the sun a sun lamp. Cycles cannot carry that sun through the water's surface (its shadow rays stop at the glass, and
+a path finds the half-degree sun through it by chance almost never), so with tests/water_sun_photons.py's map in the
+export folder the sun lamp leaves out what lies under the water, and those triangles emit the light the map holds for
+them instead: the sun through the waves, caustics and shadows included. Each level of the game's water triangles becomes a box of water over their extent, `--depth`
 meters deep. The box is glass of IOR 1.333 holding a homogeneous medium, so Cycles
 traces refraction, Fresnel, total internal reflection, absorption, scattering and the caustics that come of them. Waves
 are a height map on the top: the shot's own (core/waves.h), or a wind-driven spectrum scaled to Cox and Munk's mean
@@ -23,7 +26,7 @@ Options:
   --wind-dir DEG     the wind's heading from +x toward +z in Unity's axes (30)
   --clarity C        the add-on's WaterClarity (the shot's, else 4): absorption (0.45, 0.07, 0.035) * 6 / C + 0.01 per meter
   --absorb R,G,B     absorption per meter instead of the clarity's
-  --scatter B        scattering per meter (0.2), Henyey-Greenstein
+  --scatter B        scattering per meter (0.03, clear water), Henyey-Greenstein
   --g G              its anisotropy (0.9)
   --depth M          how far below its surface a water body ends (60)
   --own-waves        a spectrum of the script's own for --wind instead of the shot's waves (an export with a trace
@@ -227,7 +230,89 @@ def node_material(name):
     return mat, nodes, mat.node_tree.links, out
 
 
-def surface_material(name, emit):
+def load_underwater_sun(folder, out, absorb, scatter, sun):
+    """tests/water_sun_photons.py's map when the export folder has one, made for this render's water and sun: its
+    json, and its light and distance as images. None without one."""
+    path = os.path.join(folder, "underwater-sun.json")
+    if not os.path.exists(path):
+        return None
+    m = json.load(open(path))
+    if not (np.allclose(m["absorb"], absorb, rtol=1e-4) and abs(m["scatter"] - scatter) < 1e-9 and np.allclose(m["sun"], sun, rtol=1e-4)):
+        sys.exit(f"FAIL {path} was made for other water or another sun: run water_sun_photons.py with this render's --clarity and --scatter")
+    a = np.fromfile(os.path.join(folder, "underwater-sun.f32"), np.float32).reshape(m["height"], m["width"], 4)
+    light = float_image(os.path.join(out, "underwater-light.exr"), a[..., :3])
+    distance = float_image(os.path.join(out, "underwater-distance.exr"), np.repeat(a[..., 3:], 3, -1))
+    return m, light, distance
+
+
+def underwater_sun_emission(nodes, links, albedo, under):
+    """The light of the sun through the water that tests/water_sun_photons.py's map gives the point being shaded,
+    as a diffuse surface of albedo sends it back: albedo / pi times the map's light times max(n . -t, 0) / |t.y|, where the
+    point is under the level and no deeper along t than the first hit in its cell."""
+    m, light, distance = under
+    t = blender(np.array(m["toward"]))
+    level, w, h = m["level"], m["width"] * m["cell"], m["height"] * m["cell"]
+    geometry = nodes.new("ShaderNodeNewGeometry")
+
+    def linear(vector, offset):
+        dot = nodes.new("ShaderNodeVectorMath")
+        dot.operation = "DOT_PRODUCT"
+        dot.inputs[1].default_value = vector
+        links.new(geometry.outputs["Position"], dot.inputs[0])
+        add = nodes.new("ShaderNodeMath")
+        add.inputs[1].default_value = offset
+        links.new(dot.outputs["Value"], add.inputs[0])
+        return add.outputs[0]
+
+    def op(operation, a, b):
+        node = nodes.new("ShaderNodeMath")
+        node.operation = operation
+        for i, v in enumerate((a, b)):
+            if isinstance(v, float):
+                node.inputs[i].default_value = v
+            else:
+                links.new(v, node.inputs[i])
+        return node.outputs[0]
+
+    # Carried up along t to the level: x - (t.x / t.z) (z - level), and the same for y; the distance (z - level) / t.z.
+    u = linear((1 / w, 0, -t[0] / t[2] / w), (t[0] / t[2] * level - m["x0"]) / w)
+    v = linear((0, 1 / h, -t[1] / t[2] / h), (t[1] / t[2] * level - m["z0"]) / h)
+    along = linear((0, 0, 1 / t[2]), -level / t[2])
+    uv = nodes.new("ShaderNodeCombineXYZ")
+    links.new(u, uv.inputs["X"])
+    links.new(v, uv.inputs["Y"])
+    taps = []
+    for image in (light, distance):
+        tap = nodes.new("ShaderNodeTexImage")
+        tap.image = image
+        tap.interpolation = "Closest" if image is distance else "Linear"
+        tap.extension = "CLIP"
+        links.new(uv.outputs[0], tap.inputs["Vector"])
+        taps.append(tap)
+    split = nodes.new("ShaderNodeSeparateColor")
+    links.new(taps[1].outputs["Color"], split.inputs["Color"])
+    tolerance = 0.05 + 2 * m["cell"]
+    lit = op("MULTIPLY", op("GREATER_THAN", along, 0.0), op("LESS_THAN", op("SUBTRACT", along, split.outputs["Red"]), tolerance))
+    facing = nodes.new("ShaderNodeVectorMath")
+    facing.operation = "DOT_PRODUCT"
+    facing.inputs[1].default_value = tuple(-t / abs(t[2]))
+    links.new(geometry.outputs["Normal"], facing.inputs[0])
+    gain = op("MULTIPLY", op("MAXIMUM", facing.outputs["Value"], 0.0), op("MULTIPLY", lit, 1 / math.pi))
+    color = nodes.new("ShaderNodeVectorMath")
+    color.operation = "MULTIPLY"
+    links.new(taps[0].outputs["Color"], color.inputs[0])
+    links.new(albedo, color.inputs[1])
+    scaled = nodes.new("ShaderNodeVectorMath")
+    scaled.operation = "SCALE"
+    links.new(color.outputs[0], scaled.inputs[0])
+    links.new(gain, scaled.inputs["Scale"])
+    emission = nodes.new("ShaderNodeEmission")
+    emission.inputs["Strength"].default_value = 1
+    links.new(scaled.outputs[0], emission.inputs["Color"])
+    return emission.outputs[0]
+
+
+def surface_material(name, emit, under=None):
     mat, nodes, links, out = node_material(name)
     albedo = nodes.new("ShaderNodeAttribute")
     albedo.attribute_name = "albedo"
@@ -235,6 +320,11 @@ def surface_material(name, emit):
     diffuse = nodes.new("ShaderNodeBsdfDiffuse")
     links.new(albedo.outputs["Color"], diffuse.inputs["Color"])
     shader = diffuse.outputs[0]
+    if under:
+        add = nodes.new("ShaderNodeAddShader")
+        links.new(shader, add.inputs[0])
+        links.new(underwater_sun_emission(nodes, links, albedo.outputs["Color"], under), add.inputs[1])
+        shader = add.outputs[0]
     if emit:
         lamp = nodes.new("ShaderNodeAttribute")
         lamp.attribute_name = "emit"
@@ -365,7 +455,7 @@ def main():
     parser.add_argument("--wind-dir", type=float, default=30)
     parser.add_argument("--clarity", type=float)
     parser.add_argument("--absorb")
-    parser.add_argument("--scatter", type=float, default=0.2)
+    parser.add_argument("--scatter", type=float, default=0.03)
     parser.add_argument("--g", type=float, default=0.9)
     parser.add_argument("--depth", type=float, default=60)
     parser.add_argument("--resolve", type=float, default=0)
@@ -398,27 +488,44 @@ def main():
     scene = bpy.context.scene
     collection = scene.collection
 
+    if args.absorb:
+        absorb = [float(a) for a in args.absorb.split(",")]
+    else:
+        absorb = [a * 6 / args.clarity + 0.01 for a in (0.45, 0.07, 0.035)]
+    under = load_underwater_sun(args.folder, args.out, absorb, args.scatter, math.pi * np.array(info["sun_color"], np.float64))
+    # What lies wholly under the map's water, inside its triangles' extent: the sun lamp leaves it to the map.
+    below = np.zeros(len(classes), bool)
+    if under:
+        level = under[0]["level"]
+        surface = corners[(classes == WATER) & (np.abs(corners[..., 2].mean(1) - level) < 0.01)]
+        low, high = surface[..., :2].min((0, 1)), surface[..., :2].max((0, 1))
+        middle = corners[..., :2].mean(1)
+        below = (corners[..., 2].max(1) < level - 0.01) & (middle >= low).all(1) & (middle <= high).all(1)
+
     # The world's triangles: lit by the game's lights or not, the cards left out unless asked for.
     keep = classes != WATER
     if not args.keep_cards:
         keep &= (classes != CLASSES.index("vegetation")) & (classes != CLASSES.index("foliage"))
     lit = lamps.max(1) > 0
+    underwater = []
     for name, mask, emit in (("World", keep & ~lit, False), ("Lit by the game's lights", keep & lit, True)):
-        if not mask.any():
-            continue
-        attributes = {"albedo": albedo[mask]}
-        if emit:
-            attributes["emit"] = lamps[mask]
-        me = make_mesh(name, corners[mask], attributes)
-        me.materials.append(surface_material(name, emit))
-        collection.objects.link(bpy.data.objects.new(name, me))
-    print(f"INFO {keep.sum()} of {len(classes)} triangles, {(keep & lit).sum()} lit by the game's lights, {time.time() - start:.0f} s")
+        material = surface_material(name, emit, under)
+        for part, inside, sunk in ((name, mask & ~below, False), (name + " under the water", mask & below, True)):
+            if not inside.any():
+                continue
+            attributes = {"albedo": albedo[inside]}
+            if emit:
+                attributes["emit"] = lamps[inside]
+            me = make_mesh(part, corners[inside], attributes)
+            me.materials.append(material)
+            obj = bpy.data.objects.new(part, me)
+            collection.objects.link(obj)
+            if sunk:
+                underwater.append(obj)
+    print(f"INFO {keep.sum()} of {len(classes)} triangles, {(keep & lit).sum()} lit by the game's lights, "
+          f"{(keep & below).sum()} under the water the sun reaches through the map, {time.time() - start:.0f} s")
 
     # The water: a body for each level of the game's water triangles.
-    if args.absorb:
-        absorb = [float(a) for a in args.absorb.split(",")]
-    else:
-        absorb = [a * 6 / args.clarity + 0.01 for a in (0.45, 0.07, 0.035)]
     tile, n = 32.0, 2048
     heights, stats, offset = None, None, (0.0, 0.0)
     if "waves" in info and not args.own_waves:
@@ -481,6 +588,14 @@ def main():
         lamp = bpy.data.objects.new("Sun", sun)
         lamp.rotation_euler = (-toward).to_track_quat("-Z", "Y").to_euler()
         collection.objects.link(lamp)
+        if underwater:
+            # A receiver collection of excluded objects only: the lamp lights every other object.
+            receivers = bpy.data.collections.new("Lit through the water by the map")
+            for obj in underwater:
+                receivers.objects.link(obj)
+            lamp.light_linking.receiver_collection = receivers
+            for link in receivers.collection_objects:
+                link.light_linking.link_state = "EXCLUDE"
 
     # The view face's camera, the reference at the scene's origin.
     width, height = (int(v) for v in args.size.split("x"))
