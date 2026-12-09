@@ -469,6 +469,10 @@ float4 main(float4 position : SV_Position) : SV_Target0
     // front, so the water covered a slab above it, showing it as if sunk. No water lies in front of the opaque scene.
     float2 uv = position.xy * render_size.zw;
     float3 at = view_position(uv, position.z);
+    float3 world = water_world_of(at);
+    // The world patch the pixel covers, for the waves: taken before any pixel is discarded, which would leave its
+    // neighbors none to difference with.
+    float2 world_dx = ddx(world.xz), world_dy = ddy(world.xz);
     float scene_depth = game_depth.Load(int3(pixel, 0));
     if (scene_depth > 0 && length(view_position(uv, scene_depth)) < length(at) - 0.01)
         discard;
@@ -480,18 +484,15 @@ float4 main(float4 position : SV_Position) : SV_Target0
     float before_depth = float(before & 0xFFFFFF);
     if ((before >> 24) == water_stamp && abs(before_depth - float(depth_bits)) <= max(0.01 * float(depth_bits), 16.0))
         discard;
-    float3 world = water_world_of(at);
     float3 v = -normalize(at);
     float3 v_world = sky_world_from_view(v);
     // The meters a pixel covers on the water here, across the view, and along it on the level surface.
     float pixel_m = length(at) / max(projection_scale, 1);
-    WaveField field = wave_field(world.xz);
-    // One surface, the waves' and the ripples' on them, for the reflections, the glints, the bed through it and, in
-    // caustics.hlsli, the caustics.
+    // One surface for the reflections, the glints, the bed through it and, in caustics.hlsli, the caustics.
     float hidden, curved;
     float stretch = 1 / max(abs(v_world.y), 0.15);
     float2 level_view = v_world.xz / max(length(v_world.xz), 1e-6);
-    float2 slope = surface_slope(world.xz, pixel_m, pixel_m, level_view * sqrt(stretch * stretch - 1), field, true, hidden, curved);
+    float2 slope = surface_slope(world.xz, world_dx, world_dy, hidden, curved);
     float3 n_world = normalize(float3(-slope.x, 1, -slope.y));
     float3 n = normalize(sky_view_from_world(n_world));
     float nv = saturate(dot(n, v));

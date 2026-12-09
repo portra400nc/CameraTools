@@ -17,6 +17,7 @@
 #include "../core/night_lamps.h"
 #include "../core/plan.h"
 #include "../core/sky.h"
+#include "../core/waves.h"
 
 #include <unordered_map>
 #include <d3d11_1.h>
@@ -682,7 +683,7 @@ namespace enhancements
 
     private:
         // The pixel shader resource slots a draw of the game's binds, which draw_in_place saves and puts back.
-        static constexpr UINT kGameSlots = 30;
+        static constexpr UINT kGameSlots = 33;
         // The stops the last tone map added, or null when it metered none.
         ID3D11ShaderResourceView *last_auto_exposure() const { return exposure_kept_ ? exposure_[exposure_at_ ^ 1].srv() : nullptr; }
         // Draws the game's draw with ps and srvs (kGameSlots of them) and our samplers and constants, at blend, or at the
@@ -733,7 +734,7 @@ namespace enhancements
         Scratch sky_view_[5];       // sky_view_ps.hlsl's tables, kSkyViewSize, R32G32B32A32_FLOAT
         // The physical sky's tables from atmosphere when it is not the one uploaded. false when a texture failed.
         bool sync_sky_tables(const std::shared_ptr<const Atmosphere> &atmosphere);
-        ComPtr<ID3D11ComputeShader> dof_scatter_cs_, cloud_shape_cs_, cloud_sky_cs_;
+        ComPtr<ID3D11ComputeShader> dof_scatter_cs_, cloud_shape_cs_, cloud_sky_cs_, waves_rows_cs_, waves_columns_cs_;
         ComPtr<ID3D11PixelShader> ao_ps_, ambient_ps_, ambient_specular_ps_, contact_ps_, contact_shadows_ps_, sun_ps_, sun_shadows_ps_, atmosphere_ps_, cloud_map_ps_, clouds_ps_, cloud_sky_ps_, cloud_shadows_ps_, clouds_apply_ps_, clouds_resolve_ps_, clouds_painted_ps_,
             tonemap_ps_, view_ps_, accumulate_ps_, present_ps_, trails_delta_ps_, trails_ps_, lift_ps_, wetness_ps_, shafts_ps_, light_shafts_ps_, traced_lights_ps_, character_light_ps_, character_pool_ps_, character_pool_coarse_ps_, character_shadow_ps_, character_sun_ps_, grass_capture_ps_, grass_ps_, grass_apply_ps_, character_balance_ps_, character_balance_adapt_ps_, sky_dome_view_ps_, game_clouds_ps_, game_cloud_layer_ps_, sky_direction_ps_, apply_trace_ps_, gather_average_ps_, gather_filter_ps_, gather_noise_ps_, gather_fit_ps_, gather_refine_ps_,
             apply_gather_ps_, reflect_apply_ps_, dof_focus_ps_, dof_prefilter_ps_, dof_tiles_ps_, dof_dilate_ps_, dof_gather_ps_, dof_post_ps_, dof_composite_ps_, dof_soften_ps_, dof_glare_down_ps_, dof_glare_mip_ps_, dof_glare_ps_, dof_behind_ps_,
@@ -808,6 +809,22 @@ namespace enhancements
         std::array<float, 2> caustic_anchor_ {};
         float caustic_time_ = 0;                // the water's time they are drawn at
         std::vector<CausticTile> caustic_tiles_;    // the tiles still to draw, the last first
+        // The waves (waves_cs.hlsli): the spectrum's noise, the row pass's output (R32G32_FLOAT, the tiles one above the
+        // other) and each tile's slopes (R16G16B16A16_FLOAT, with mips), made again by sync_waves for any other clock or
+        // settings than the last's.
+        ComPtr<ID3D11Buffer> wave_noise_, wave_constants_;
+        ComPtr<ID3D11ShaderResourceView> wave_noise_srv_, wave_rows_srv_;
+        ComPtr<ID3D11Texture2D> wave_rows_;
+        ComPtr<ID3D11UnorderedAccessView> wave_rows_uav_;
+        ComPtr<ID3D11Texture2D> wave_slopes_[kWaveTiles];
+        ComPtr<ID3D11ShaderResourceView> wave_slopes_srv_[kWaveTiles];
+        ComPtr<ID3D11UnorderedAccessView> wave_slopes_uav_[kWaveTiles];
+        std::array<float, 4> waves_made_ {};    // the Wave height, Wave size, wind and clock of the slopes made
+        bool waves_ready_ = false;
+        float wave_hidden_ = 0;
+        // The waves' slopes for the settings and clock of the water's constants k, made unless the last ones are theirs,
+        // and k's water_wave_hidden. false when a resource could not be made.
+        bool sync_waves(struct Constants &k);
         size_t caustic_tile_count_ = 0;
         ComPtr<ID3D11PixelShader> caustic_runs_ps_;
         ComPtr<ID3D11VertexShader> caustics_vs_;

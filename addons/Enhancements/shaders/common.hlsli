@@ -160,7 +160,7 @@ cbuffer Constants : register(b0)
     float water_bed_traced;     // 1: the trace's gather carried the bed's light other than the sun's through the water
     float water_mirror_traced;  // 1: the reflection kernel traced the water's mirrored rays into reflect_sum (reflect.hlsli)
     float water_sparkles;       // 1: the glints' brightest facets drawn as points; 0: their mean, a smooth sheen
-    float water_pad;
+    float water_wave_hidden;    // the slope variance of the waves too short for the finest tile (core/waves.h)
     float4 water_caustic_tile;  // the caustics' tiles (caustics.hlsli): their window's anchor, world x and z, level 0's
                                 // meters between grid points, and the level of the tile drawn
 };

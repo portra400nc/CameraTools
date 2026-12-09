@@ -25,6 +25,8 @@ Options:
   --scatter B        scattering per meter (0.2), Henyey-Greenstein
   --g G              its anisotropy (0.9)
   --depth M          how far below its surface a water body ends (60)
+  --resolve M        leave waves shorter than M meters out of the height map and give their slope variance to the glass
+                     as GGX roughness, as a renderer that cannot draw them does
   --keep-cards       keep the alpha-tested cards (vegetation, foliage), drawn as full quads
   --no-denoise       the raw samples
   --cpu              render on the CPU (with --guide, path guiding)
@@ -119,10 +121,11 @@ def sky_image(texels, side, width=2048):
     return ((at(x0, y0) * (1 - ax) + at(x0 + 1, y0) * ax) * (1 - ay) + (at(x0, y0 + 1) * (1 - ax) + at(x0 + 1, y0 + 1) * ax) * ay).astype(np.float32)
 
 
-def wave_heights(wind, heading, tile, n, seed=1):
+def wave_heights(wind, heading, tile, n, seed=1, shortest=0):
     """A tileable height field in meters, tile meters across in n x n texels: Phillips' spectrum for the wind with
     cos^2 spreading, waves shorter than 2 texels cut, scaled so its mean square slope is Cox and Munk's for a clean
-    surface, 0.003 + 0.00512 U. Returns the heights and (mean square slope, significant wave height)."""
+    surface, 0.003 + 0.00512 U. Waves shorter than shortest meters are left out of the heights, and the slope variance
+    they carried is returned. Returns the heights and (mean square slope, significant wave height, that variance)."""
     g = 9.81
     k = 2 * np.pi * np.fft.fftfreq(n, tile / n)
     kx, ky = np.meshgrid(k, k)
@@ -135,12 +138,17 @@ def wave_heights(wind, heading, tile, n, seed=1):
     p[0, 0] = 0
     rng = np.random.default_rng(seed)
     h0 = (rng.standard_normal((n, n)) + 1j * rng.standard_normal((n, n))) * np.sqrt(p / 2)
+    mss = lambda f: float((((np.roll(f, -1, 1) - np.roll(f, 1, 1)) ** 2 + (np.roll(f, -1, 0) - np.roll(f, 1, 0)) ** 2)
+                           / (2 * tile / n) ** 2).mean())
     h = np.real(np.fft.ifft2(h0))
-    hx = (np.roll(h, -1, 1) - np.roll(h, 1, 1)) / (2 * tile / n)
-    hy = (np.roll(h, -1, 0) - np.roll(h, 1, 0)) / (2 * tile / n)
     target = 0.003 + 0.00512 * wind
-    h *= math.sqrt(target / max((hx * hx + hy * hy).mean(), 1e-30))
-    return h.astype(np.float32), (target, 4 * float(h.std()))
+    scale = math.sqrt(target / max(mss(h), 1e-30))
+    h *= scale
+    hidden = 0.0
+    if shortest > 0:
+        h = np.real(np.fft.ifft2(np.where(kk < 2 * np.pi / shortest, h0, 0))) * scale
+        hidden = max(target - mss(h), 0.0)
+    return h.astype(np.float32), (target, 4 * float(h.std()), hidden)
 
 
 def make_mesh(name, corners, attributes):
@@ -199,12 +207,14 @@ def surface_material(name, emit):
     return mat
 
 
-def water_material(name, absorb, scatter, g, heights, tile):
-    """Glass of IOR 1.333 holding absorb and scatter per meter; with heights, the waves bump its normal."""
+def water_material(name, absorb, scatter, g, heights, tile, hidden=0.0):
+    """Glass of IOR 1.333 holding absorb and scatter per meter; with heights, the waves bump its normal. hidden is the
+    slope variance of waves the heights leave out, GGX's alpha squared, whose roughness is its fourth root."""
     mat, nodes, links, out = node_material(name)
     glass = nodes.new("ShaderNodeBsdfGlass")
+    glass.distribution = "GGX"
     glass.inputs["IOR"].default_value = 1.333
-    glass.inputs["Roughness"].default_value = 0
+    glass.inputs["Roughness"].default_value = hidden ** 0.25
     if heights is not None:
         geometry = nodes.new("ShaderNodeNewGeometry")
         mapping = nodes.new("ShaderNodeMapping")
@@ -275,6 +285,7 @@ def main():
     parser.add_argument("--scatter", type=float, default=0.2)
     parser.add_argument("--g", type=float, default=0.9)
     parser.add_argument("--depth", type=float, default=60)
+    parser.add_argument("--resolve", type=float, default=0)
     parser.add_argument("--keep-cards", action="store_true")
     parser.add_argument("--no-denoise", action="store_true")
     parser.add_argument("--cpu", action="store_true")
@@ -324,9 +335,9 @@ def main():
     heights, stats = None, None
     if args.wind > 0:
         # Unity's heading from +x toward +z is Blender's from +x toward +y.
-        h, stats = wave_heights(args.wind, math.radians(args.wind_dir), tile, n)
+        h, stats = wave_heights(args.wind, math.radians(args.wind_dir), tile, n, shortest=args.resolve)
         heights = float_image(os.path.join(args.out, "waves.exr"), np.repeat(h[..., None], 3, -1))
-    surface = water_material("Water surface", absorb, args.scatter, args.g, heights, tile)
+    surface = water_material("Water surface", absorb, args.scatter, args.g, heights, tile, stats[2] if stats else 0.0)
     wall = water_material("Water wall", absorb, args.scatter, args.g, None, tile)
     # The game draws each level's water as overlapping tiles of several sizes with gaps between, so a body made of its
     # triangles would stack glass on glass. Each level becomes one box over its triangles' extent instead, the levels
@@ -345,6 +356,7 @@ def main():
         collection.objects.link(water_box(f"Water at {level:+.2f} m", low, high, level, args.depth, surface, wall))
     print(f"INFO {len(boxes)} water bodies, absorption {', '.join(f'{a:.3f}' for a in absorb)} per meter, scattering "
           f"{args.scatter} (g {args.g})" + (f", waves for {args.wind:.2f} m/s: mean square slope {stats[0]:.4f}, significant height {100 * stats[1]:.1f} cm"
+                                             + (f", {stats[2]:.4f} of it under {args.resolve} m as roughness" if stats[2] else "")
                                              if stats else ", flat"))
 
     # The sky and the sun.

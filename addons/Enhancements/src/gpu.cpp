@@ -188,7 +188,7 @@ namespace enhancements
         float water_bed_traced;     // 1: the trace's gather carried the bed's light other than the sun's through the water
         float water_mirror_traced;  // 1: the reflection kernel traced the water's mirrored rays into reflect_sum (reflect.hlsli)
         float water_sparkles;       // 1: the glints' brightest facets drawn as points; 0: their mean
-        float water_pad;
+        float water_wave_hidden;    // the slope variance of the waves too short for the finest tile (core/waves.h)
         float water_caustic_tile[4];
     };
     // The caustics' tiles' four depths, in meters below the water (caustics.hlsli): a pond's shallows to its deep middle.
@@ -930,6 +930,8 @@ namespace enhancements
             && SUCCEEDED(device->CreatePixelShader(kCloudsResolvePs, sizeof kCloudsResolvePs, nullptr, &made.clouds_resolve_ps_))
             && SUCCEEDED(device->CreatePixelShader(kCloudsPaintedPs, sizeof kCloudsPaintedPs, nullptr, &made.clouds_painted_ps_))
             && SUCCEEDED(device->CreateComputeShader(kCloudShapeCs, sizeof kCloudShapeCs, nullptr, &made.cloud_shape_cs_))
+            && SUCCEEDED(device->CreateComputeShader(kWavesRowsCs, sizeof kWavesRowsCs, nullptr, &made.waves_rows_cs_))
+            && SUCCEEDED(device->CreateComputeShader(kWavesColumnsCs, sizeof kWavesColumnsCs, nullptr, &made.waves_columns_cs_))
 
             && SUCCEEDED(device->CreatePixelShader(kTonemapPs, sizeof kTonemapPs, nullptr, &made.tonemap_ps_))
             && SUCCEEDED(device->CreatePixelShader(kExposureMeterPs, sizeof kExposureMeterPs, nullptr, &made.exposure_meter_ps_))
@@ -3548,6 +3550,8 @@ namespace enhancements
         k.water_time = seconds;
         k.water_wind = wind_radians;
         k.water_stamp = static_cast<uint32_t>(frame % 255) + 1;
+        if (!sync_waves(k))
+            return false;
         k.water_bed_traced = gathered_frame_ == frame_ ? 1.0f : 0.0f;
         k.water_mirror_traced = mirror_frame_ == frame_ ? 1.0f : 0.0f;
         // No cascades tells the water there is no atlas to read, and it takes the light at its surface from the shadow mask.
@@ -3598,6 +3602,8 @@ namespace enhancements
         ours[28] = mirror_frame_ == frame_ ? mirror_sums_.Get() : nullptr;
         ours[29] = water_depth_copied_ ? water_depth_.stencil_srv() : nullptr;
         ours[5] = shaded ? sun_atlas_.srv() : nullptr;
+        for (UINT i = 0; i < kWaveTiles; i++)
+            ours[30 + i] = wave_slopes_srv_[i].Get();
         // The game draws some water in overlapping meshes, and the change added twice drew a straight, deeper blue strip
         // where two met (2026-11-24, Inazuma's harbor): the marks let each surface's water into a pixel once a frame. The
         // UAV takes the last slot, after any render target the game's water draw binds, and the mirrored rays the one
@@ -3625,6 +3631,97 @@ namespace enhancements
         context_->OMSetRenderTargetsAndUnorderedAccessViews(D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, nullptr, nullptr, kWaterMirrorSlot, 2, none, nullptr);
         if (game_depth)
             game_depth->Release();
+        return true;
+    }
+
+    bool Gpu::sync_waves(Constants &k)
+    {
+        const std::array<float, 4> wanted = { k.water_waves, k.water_size, k.water_wind, k.water_time };
+        if (waves_ready_ && wanted == waves_made_)
+        {
+            k.water_wave_hidden = wave_hidden_;
+            return true;
+        }
+        ID3D11Device *d = device_.Get();
+        if (!wave_noise_)
+        {
+            const std::vector<float> noise = wave_noise();
+            D3D11_BUFFER_DESC desc = {};
+            desc.ByteWidth = static_cast<UINT>(noise.size() * sizeof(float));
+            desc.Usage = D3D11_USAGE_IMMUTABLE;
+            desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+            desc.StructureByteStride = 2 * sizeof(float);
+            const D3D11_SUBRESOURCE_DATA data = { noise.data(), 0, 0 };
+            D3D11_BUFFER_DESC constants = {};
+            constants.ByteWidth = sizeof(WaveConstants);
+            constants.Usage = D3D11_USAGE_DYNAMIC;
+            constants.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+            constants.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+            D3D11_TEXTURE2D_DESC rows = {};
+            rows.Width = kWaveTexels;
+            rows.Height = kWaveTexels * kWaveTiles;
+            rows.MipLevels = rows.ArraySize = 1;
+            rows.Format = DXGI_FORMAT_R32G32_FLOAT;
+            rows.SampleDesc.Count = 1;
+            rows.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+            D3D11_TEXTURE2D_DESC slopes = rows;
+            slopes.Height = kWaveTexels;
+            slopes.MipLevels = 0;
+            slopes.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+            slopes.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_RENDER_TARGET;
+            slopes.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+            D3D11_UNORDERED_ACCESS_VIEW_DESC top = {};
+            top.Format = slopes.Format;
+            top.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
+            bool ok = SUCCEEDED(d->CreateBuffer(&desc, &data, &wave_noise_)) && SUCCEEDED(d->CreateShaderResourceView(wave_noise_.Get(), nullptr, &wave_noise_srv_))
+                && SUCCEEDED(d->CreateBuffer(&constants, nullptr, &wave_constants_))
+                && SUCCEEDED(d->CreateTexture2D(&rows, nullptr, &wave_rows_)) && SUCCEEDED(d->CreateShaderResourceView(wave_rows_.Get(), nullptr, &wave_rows_srv_))
+                && SUCCEEDED(d->CreateUnorderedAccessView(wave_rows_.Get(), nullptr, &wave_rows_uav_));
+            for (UINT i = 0; ok && i < kWaveTiles; i++)
+                ok = SUCCEEDED(d->CreateTexture2D(&slopes, nullptr, &wave_slopes_[i])) && SUCCEEDED(d->CreateShaderResourceView(wave_slopes_[i].Get(), nullptr, &wave_slopes_srv_[i]))
+                    && SUCCEEDED(d->CreateUnorderedAccessView(wave_slopes_[i].Get(), &top, &wave_slopes_uav_[i]));
+            if (!ok)
+            {
+                wave_noise_.Reset();
+                return false;
+            }
+        }
+        const WaveSpectrum spectrum = wave_spectrum(k.water_waves, k.water_size, k.water_wind, k.water_time);
+        D3D11_MAPPED_SUBRESOURCE mapped;
+        if (FAILED(context_->Map(wave_constants_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
+            return false;
+        std::memcpy(mapped.pData, &spectrum.constants, sizeof spectrum.constants);
+        context_->Unmap(wave_constants_.Get(), 0);
+        {
+            const char *moved = nullptr;
+            StateGuard guard(context_.Get(), moved);
+            ID3D11DeviceContext1 *c = context_.Get();
+            ID3D11Buffer *const buffers[] = { wave_constants_.Get() };
+            ID3D11ShaderResourceView *const noise[] = { wave_noise_srv_.Get(), nullptr };
+            ID3D11UnorderedAccessView *const rows[] = { wave_rows_uav_.Get() };
+            c->CSSetConstantBuffers(0, 1, buffers);
+            c->CSSetShaderResources(0, 2, noise);
+            c->CSSetUnorderedAccessViews(0, 1, rows, nullptr);
+            c->CSSetShader(waves_rows_cs_.Get(), nullptr, 0);
+            c->Dispatch(kWaveTexels, kWaveTiles, 1);
+            ID3D11UnorderedAccessView *const slopes[kWaveTiles] = { wave_slopes_uav_[0].Get(), wave_slopes_uav_[1].Get(), wave_slopes_uav_[2].Get() };
+            ID3D11ShaderResourceView *const ran[] = { wave_noise_srv_.Get(), wave_rows_srv_.Get() };
+            c->CSSetUnorderedAccessViews(0, kWaveTiles, slopes, nullptr);
+            c->CSSetShaderResources(0, 2, ran);
+            c->CSSetShader(waves_columns_cs_.Get(), nullptr, 0);
+            c->Dispatch(kWaveTexels, kWaveTiles, 1);
+            ID3D11UnorderedAccessView *const no_uavs[kWaveTiles] = {};
+            ID3D11ShaderResourceView *const no_srvs[2] = {};
+            c->CSSetUnorderedAccessViews(0, kWaveTiles, no_uavs, nullptr);
+            c->CSSetShaderResources(0, 2, no_srvs);
+        }
+        for (UINT i = 0; i < kWaveTiles; i++)
+            context_->GenerateMips(wave_slopes_srv_[i].Get());
+        waves_made_ = wanted;
+        waves_ready_ = true;
+        wave_hidden_ = spectrum.hidden;
+        k.water_wave_hidden = wave_hidden_;
         return true;
     }
 
@@ -3755,11 +3852,17 @@ namespace enhancements
         const char *moved = nullptr;
         StateGuard guard(context_.Get(), moved);
         ID3D11DeviceContext1 *c = context_.Get();
+        if (!sync_waves(k))
+            return;
         // b7, the dome's camera turn, is past StateGuard's slots: the game's own buffer there is put back after.
         ID3D11Buffer *game_vs_b7 = nullptr;
         c->VSGetConstantBuffers(7, 1, &game_vs_b7);
         upload(k);
+        ID3D11ShaderResourceView *const slopes[] = { wave_slopes_srv_[0].Get(), wave_slopes_srv_[1].Get(), wave_slopes_srv_[2].Get() };
+        c->PSSetShaderResources(30, kWaveTiles, slopes);
         draw_fullscreen(caustic_runs_ps_.Get(), nullptr, 0, caustic_runs_.rtv(), Size { kCausticPoints, kCausticPoints });
+        ID3D11ShaderResourceView *const no_slopes[kWaveTiles] = {};
+        c->PSSetShaderResources(30, kWaveTiles, no_slopes);
         // Each grid cell's two triangles, landed at each of the four depths (caustics_vs.hlsl): the viewport clips what
         // lands past the tile.
         const float zero[4] = {};
@@ -3974,7 +4077,7 @@ namespace enhancements
     {
         ID3D11DeviceContext1 *c = context_.Get();
         // The game's bindings, which its next draws still expect.
-        constexpr UINT kSamplers = 4;
+        constexpr UINT kSamplers = 5;
         ID3D11ShaderResourceView *game_srvs[kGameSlots] = {};
         ID3D11SamplerState *game_samplers[kSamplers] = {};
         ID3D11Buffer *game_cb = nullptr;
@@ -3991,7 +4094,7 @@ namespace enhancements
         UINT game_mask = 0;
         c->OMGetBlendState(&game_blend, game_factor, &game_mask);
 
-        ID3D11SamplerState *const samplers[kSamplers] = { point_.Get(), linear_.Get(), lit_compare_.Get(), wrap_.Get() };
+        ID3D11SamplerState *const samplers[kSamplers] = { point_.Get(), linear_.Get(), lit_compare_.Get(), wrap_.Get(), anisotropic_wrap_.Get() };
         ID3D11Buffer *const buffers[] = { constants_.Get() };
         c->PSSetShaderResources(0, kGameSlots, srvs);
         c->PSSetSamplers(0, kSamplers, samplers);
