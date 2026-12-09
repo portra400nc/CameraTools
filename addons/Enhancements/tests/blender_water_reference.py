@@ -12,7 +12,8 @@ Triangles are diffuse on both sides at their albedo, the game's lights baked on 
 and the sun a sun lamp. Each level of the game's water triangles becomes a box of water over their extent, `--depth`
 meters deep. The box is glass of IOR 1.333 holding a homogeneous medium, so Cycles
 traces refraction, Fresnel, total internal reflection, absorption, scattering and the caustics that come of them. Waves
-are a height map on the top, a wind-driven spectrum scaled to Cox and Munk's mean square slope for the wind.
+are a height map on the top: the shot's own (core/waves.h), or a wind-driven spectrum scaled to Cox and Munk's mean
+square slope for the wind.
 
 Options:
   --spp N            samples a pixel (256)
@@ -25,6 +26,8 @@ Options:
   --scatter B        scattering per meter (0.2), Henyey-Greenstein
   --g G              its anisotropy (0.9)
   --depth M          how far below its surface a water body ends (60)
+  --own-waves        a spectrum of the script's own for --wind instead of the shot's waves (an export with a trace
+                     folder from 2026-12-09 on carries them)
   --resolve M        leave waves shorter than M meters out of the height map and give their slope variance to the glass
                      as GGX roughness, as a renderer that cannot draw them does
   --keep-cards       keep the alpha-tested cards (vegetation, foliage), drawn as full quads
@@ -32,6 +35,7 @@ Options:
   --cpu              render on the CPU (with --guide, path guiding)
   --guide            path guiding, CPU only
   --no-render        build and save scene.blend only
+  --mask             render mask.png instead, white where the camera sees water
 """
 import argparse
 import json
@@ -151,6 +155,38 @@ def wave_heights(wind, heading, tile, n, seed=1, shortest=0):
     return h.astype(np.float32), (target, 4 * float(h.std()), hidden)
 
 
+def shot_waves(waves, noise):
+    """The shot's own waves, as shaders/waves_cs.hlsli makes them from scene.json's "waves" and waves-noise.f32: each tile's
+    heights in meters, n x n texels a side, rows along world z. Tessendorf's h(k, t) over the tile's band, the same noise,
+    spectrum and clock, transformed to heights instead of slopes."""
+    n = waves["texels"]
+    noise = noise.reshape(len(waves["tile"]), n, n, 2)
+    band = list(waves["band"]) + [1e30]
+    wx, wz = waves["wind_xz"]
+    step = waves["omega_step"]
+    index = np.where(np.arange(n) < n // 2, np.arange(n), np.arange(n) - n)
+    mx, my = np.meshgrid(index, index)
+    flip = (-np.arange(n)) % n
+    tiles = []
+    for t, side in enumerate(waves["tile"]):
+        cell = 2 * np.pi / side
+        kx, kz = mx * cell, my * cell
+        k = np.hypot(kx, kz)
+        k1 = np.where(k > 0, k, 1)
+        cosine = (kx * wx + kz * wz) / k1
+        phillips = np.exp(-1 / (k1 * waves["peak"]) ** 2) / k1 ** 4 * cosine ** 2 * np.exp(-(k1 * waves["damping"]) ** 2)
+        amplitude = np.sqrt(waves["amplitude"] * phillips * 0.5) * cell
+        amplitude[(k < band[t]) | (k >= band[t + 1]) | (k <= 0) | (mx == -n // 2) | (my == -n // 2)] = 0
+        h0 = (noise[t, ..., 0] + 1j * noise[t, ..., 1]) * amplitude
+        mirror = h0[flip][:, flip]
+        omega = np.sqrt(9.81 * k + 7.28e-5 * k ** 3)
+        omega = np.maximum(np.round(omega / step), 1) * step
+        turn = np.exp(1j * omega * waves["time"])
+        h = h0 * turn + np.conj(mirror) * np.conj(turn)
+        tiles.append((side, (np.real(np.fft.ifft2(h)) * n * n).astype(np.float32)))
+    return tiles
+
+
 def make_mesh(name, corners, attributes):
     """Triangles as a Blender mesh with shared vertices (equal corners merged) and per-face FLOAT_COLOR attributes."""
     flat = np.ascontiguousarray(corners.reshape(-1, 3).astype(np.float32))
@@ -207,9 +243,11 @@ def surface_material(name, emit):
     return mat
 
 
-def water_material(name, absorb, scatter, g, heights, tile, hidden=0.0):
-    """Glass of IOR 1.333 holding absorb and scatter per meter; with heights, the waves bump its normal. hidden is the
-    slope variance of waves the heights leave out, GGX's alpha squared, whose roughness is its fourth root."""
+def water_material(name, absorb, scatter, g, heights, tile, hidden=0.0, offset=(0.0, 0.0)):
+    """Glass of IOR 1.333 holding absorb and scatter per meter; with heights, the waves bump its normal. heights is one
+    image tile meters a side, or a list of (image, tile) summed, each placed so Blender's (x, y) reads it at (x, y) plus
+    offset. hidden is the slope variance of waves the heights leave out, GGX's alpha squared, whose roughness is its
+    fourth root."""
     mat, nodes, links, out = node_material(name)
     glass = nodes.new("ShaderNodeBsdfGlass")
     glass.distribution = "GGX"
@@ -217,18 +255,29 @@ def water_material(name, absorb, scatter, g, heights, tile, hidden=0.0):
     glass.inputs["Roughness"].default_value = hidden ** 0.25
     if heights is not None:
         geometry = nodes.new("ShaderNodeNewGeometry")
-        mapping = nodes.new("ShaderNodeMapping")
-        mapping.inputs["Scale"].default_value = (1 / tile, 1 / tile, 1)
-        links.new(geometry.outputs["Position"], mapping.inputs["Vector"])
-        texture = nodes.new("ShaderNodeTexImage")
-        texture.image = heights
-        texture.interpolation = "Cubic"
-        texture.extension = "REPEAT"
-        links.new(mapping.outputs["Vector"], texture.inputs["Vector"])
+        height = None
+        for image, side in (heights if isinstance(heights, list) else [(heights, tile)]):
+            mapping = nodes.new("ShaderNodeMapping")
+            mapping.inputs["Scale"].default_value = (1 / side, 1 / side, 1)
+            mapping.inputs["Location"].default_value = (offset[0] / side, offset[1] / side, 0)
+            links.new(geometry.outputs["Position"], mapping.inputs["Vector"])
+            texture = nodes.new("ShaderNodeTexImage")
+            texture.image = image
+            texture.interpolation = "Cubic"
+            texture.extension = "REPEAT"
+            links.new(mapping.outputs["Vector"], texture.inputs["Vector"])
+            value = texture.outputs["Color"]
+            if height is not None:
+                add = nodes.new("ShaderNodeMath")
+                add.operation = "ADD"
+                links.new(height, add.inputs[0])
+                links.new(value, add.inputs[1])
+                value = add.outputs[0]
+            height = value
         bump = nodes.new("ShaderNodeBump")
         bump.inputs["Strength"].default_value = 1
         bump.inputs["Distance"].default_value = 1
-        links.new(texture.outputs["Color"], bump.inputs["Height"])
+        links.new(height, bump.inputs["Height"])
         links.new(bump.outputs["Normal"], glass.inputs["Normal"])
     links.new(glass.outputs[0], out.inputs["Surface"])
     density = max(max(absorb), 1e-6)
@@ -286,6 +335,8 @@ def main():
     parser.add_argument("--g", type=float, default=0.9)
     parser.add_argument("--depth", type=float, default=60)
     parser.add_argument("--resolve", type=float, default=0)
+    parser.add_argument("--own-waves", action="store_true")
+    parser.add_argument("--mask", action="store_true")
     parser.add_argument("--keep-cards", action="store_true")
     parser.add_argument("--no-denoise", action="store_true")
     parser.add_argument("--cpu", action="store_true")
@@ -332,12 +383,21 @@ def main():
     else:
         absorb = [a * 6 / args.clarity + 0.01 for a in (0.45, 0.07, 0.035)]
     tile, n = 32.0, 2048
-    heights, stats = None, None
-    if args.wind > 0:
+    heights, stats, offset = None, None, (0.0, 0.0)
+    if "waves" in info and not args.own_waves:
+        # The shot's own waves, placed in the world as the shot placed them: Blender's (x, y) is Unity's (x, z) from the
+        # reference.
+        waves = info["waves"]
+        heights = [(float_image(os.path.join(args.out, f"waves-{i}.exr"), np.repeat(h[..., None], 3, -1)), side)
+                   for i, (side, h) in enumerate(shot_waves(waves, load("waves-noise.f32")))]
+        offset = (info["reference"][0], info["reference"][2])
+        stats = (0.003 * min(waves["height"], 1) + 0.00512 * 2 * waves["height"], 0.0, waves["hidden"])
+        print(f"INFO the shot's waves: Wave height {waves['height']:.2f}, size {waves['size']:.2f}, clock {waves['seconds']:.3f} s")
+    elif args.wind > 0:
         # Unity's heading from +x toward +z is Blender's from +x toward +y.
         h, stats = wave_heights(args.wind, math.radians(args.wind_dir), tile, n, shortest=args.resolve)
         heights = float_image(os.path.join(args.out, "waves.exr"), np.repeat(h[..., None], 3, -1))
-    surface = water_material("Water surface", absorb, args.scatter, args.g, heights, tile, stats[2] if stats else 0.0)
+    surface = water_material("Water surface", absorb, args.scatter, args.g, heights, tile, stats[2] if stats else 0.0, offset)
     wall = water_material("Water wall", absorb, args.scatter, args.g, None, tile)
     # The game draws each level's water as overlapping tiles of several sizes with gaps between, so a body made of its
     # triangles would stack glass on glass. Each level becomes one box over its triangles' extent instead, the levels
@@ -443,6 +503,32 @@ def main():
         w, h = info["view_width"], info["view_height"]
         save_png(os.path.join(args.out, "game.png"), game_curve(load("view.f32").reshape(h, w, 3)[::-1]))
     if args.no_render:
+        return
+    if args.mask:
+        # Every surface flat emission, the water's white and the rest black, and no sky: the share of each pixel that is
+        # water, for tests/compare_water.py.
+        for mat in bpy.data.materials:
+            nodes, links = mat.node_tree.nodes, mat.node_tree.links
+            out = next(n for n in nodes if n.type == "OUTPUT_MATERIAL")
+            emission = nodes.new("ShaderNodeEmission")
+            emission.inputs["Color"].default_value = (1, 1, 1, 1) if mat.name.startswith("Water") else (0, 0, 0, 1)
+            for link in list(out.inputs["Surface"].links) + list(out.inputs["Volume"].links):
+                links.remove(link)
+            links.new(emission.outputs[0], out.inputs["Surface"])
+        world.node_tree.nodes["Background"].inputs["Strength"].default_value = 0
+        for o in list(collection.objects):
+            if o.type == "LIGHT":
+                bpy.data.objects.remove(o)
+        cycles.samples = 16
+        cycles.use_denoising = False
+        scene.render.filepath = os.path.join(args.out, "mask.exr")
+        bpy.ops.render.render(write_still=True)
+        image = bpy.data.images.load(os.path.join(args.out, "mask.exr"))
+        pixels = np.empty(width * height * 4, np.float32)
+        image.pixels.foreach_get(pixels)
+        mask = pixels.reshape(height, width, 4)[::-1, :, 0]
+        save_png(os.path.join(args.out, "mask.png"), np.repeat(np.clip(mask, 0, 1)[..., None], 3, -1))
+        print(f"PASS {args.out}: mask.png, {100 * mask.mean():.1f}% water")
         return
     began = time.time()
     bpy.ops.render.render(write_still=True)

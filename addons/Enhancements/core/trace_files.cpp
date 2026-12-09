@@ -133,6 +133,7 @@ namespace enhancements
         row("light", s.light != 0 || s.gathering ? s.scene : "-");
         row("light_flags", std::to_string(s.light));
         row("light_faces", std::to_string(s.light_faces));
+        row("water", list(s.water.data(), 4));
         return out;
     }
 
@@ -215,6 +216,12 @@ namespace enhancements
             if (get("state") == kTraceStateNames[i])
                 s.state = static_cast<TraceState>(i);
         s.why = get("why") == "-" ? std::string() : get("why");
+        {
+            std::istringstream text(get("water"));
+            std::string item;
+            for (size_t k = 0; k < s.water.size() && std::getline(text, item, ','); k++)
+                s.water[k] = std::strtof(item.c_str(), nullptr);
+        }
         for (const auto &[key, values, count] : { std::tuple { "world_to_view", s.camera.world_to_view, 16 }, std::tuple { "view_to_clip", s.camera.view_to_clip, 16 },
                  std::tuple { "pushed_sun", s.camera.toward_sun, 3 } })
         {

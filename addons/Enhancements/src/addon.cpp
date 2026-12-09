@@ -1237,6 +1237,8 @@ namespace enhancements
             s.mrays = trace_gpu.mrays();
             s.frame = frames;
             s.gather = settings.gather;
+            if (settings.water.enabled && celestial)
+                s.water = { settings.water.waves, settings.water.size, settings.clouds.wind_direction * 0.01745329f, celestial->water_seconds };
             return s;
         }
 

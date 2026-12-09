@@ -62,6 +62,7 @@ int main(int argc, char **argv)
     s.counters = { 1000, 1, 2, 30, 1, 20, 0, 0, 0, 10, 0, 0, 1, 0, 0, 0, 0 };
     s.mrays = 12.5;
     s.frame = 4321;
+    s.water = { 1, 2, 0.5f, 1234.5f };
     const std::string tsv = trace_tsv(s);
     check("trace.tsv names the scene, the BVH's hash, the samples, the state and why, the counters, the frame of the scene and the settings",
         tsv.find("key\tvalue\nwidth\t3\nheight\t2\nframe\t4321\nscene\tscene-20261011-194351\ngeneration\t3\nbvh_hash\tb090ff09807266ca\n"
@@ -70,7 +71,8 @@ int main(int argc, char **argv)
                  "grid_144_nearer\t0\ngrid_144_farther\t1\ngrid_other_tested\t0\ngrid_other_no_hit\t0\ngrid_other_nearer\t0\ngrid_other_farther\t0\n"
                  "mrays\t12.5\nreference\t1648.5,229.75,9468.25\nfloating_origin\t1648.68604,0,9468.5293\nsun_source\tgame\ntoward_sun\t0,1,0\npushed_sun\t0.25,0,0\n"
                  "eye\t0,1.5,0\nworld_to_view\t1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0\n") == 0
-            && tsv.find("trace.ao_samples\t16\n") != std::string::npos && tsv.find("ambient.level\t0.600000024\n") != std::string::npos);
+            && tsv.find("trace.ao_samples\t16\n") != std::string::npos && tsv.find("ambient.level\t0.600000024\n") != std::string::npos
+            && tsv.find("water\t1,2,0.5,1234.5\n") != std::string::npos);
     if (argc > 1)
     {
         const std::filesystem::path folder = std::filesystem::path(argv[1]) / "trace-roundtrip";
@@ -84,7 +86,7 @@ int main(int argc, char **argv)
         const std::optional<TraceSave> back = read_trace_folder(folder, why);
         check("and read back as the reference tracer needs them", back && back->size == s.size && back->history == s.history && back->depth == s.depth
             && back->stencil == s.stencil && back->normals == s.normals && back->mask == s.mask && back->scene == s.scene && back->bvh_hash == s.bvh_hash
-            && back->passes == 12 && back->generation == 3 && back->reference == s.reference && back->constants.eye_position[1] == 1.5f && back->sun
+            && back->passes == 12 && back->generation == 3 && back->reference == s.reference && back->water == s.water && back->constants.eye_position[1] == 1.5f && back->sun
             && (*back->sun)[5] == 9 && back->state == TraceState::stale && back->why == s.why && back->camera.world_to_view[0] == 1
             && back->camera.view_to_clip[11] == -1 && back->camera.view_to_clip[10] == 0 && back->camera.toward_sun[0] == 0.25f);
         TraceSave ready = s;

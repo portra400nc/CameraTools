@@ -5,6 +5,7 @@
 
 #include "trace.h"
 
+#include <array>
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -41,6 +42,9 @@ namespace enhancements
         TraceCounts counters {};            // every dispatch's, since the samples last started again
         double mrays = 0;                   // the last measured rays a second, in millions
         uint64_t frame = 0;                 // the add-on's frame count of the saved frame
+        // Physical water's Wave height, Wave size, the wind's heading (radians from world +x toward +z) and the water's clock
+        // in seconds, which make its waves (core/waves.h); all 0 while it was off.
+        std::array<float, 4> water {};
 
         // The gather's, when the trace gathered: its settings, the constants its last dispatch uploaded, its two buffers of
         // 4 floats a pixel (the hits' light summed and the sun-lit hits; the misses' sky summed and the misses), the

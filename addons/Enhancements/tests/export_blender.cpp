@@ -5,7 +5,9 @@
 //
 // With the trace folder a traced shot saved beside the scene (trace-*), the sky and the sun are the ones the shot's gather
 // traced with: sky-map.f32, our physical sky with its clouds while it was up, and gather.bin's sun; and scene.json names
-// the shot's physical water, its mean square slope and its clarity. Without it, the scene's own sky map and sun, the game's.
+// the shot's physical water, its mean square slope and its clarity, and its waves: the spectrum's numbers for the shot's
+// clock (core/waves.h) in scene.json's "waves" and its noise in waves-noise.f32, so Cycles draws the very waves the shot
+// drew. Without it, the scene's own sky map and sun, the game's.
 //
 // The scene is loaded as export_mitsuba loads it, from the scene folder alone, the game's lights baked into its triangles.
 // Out folder gets plain little-endian arrays, every triangle in the BVH's order:
@@ -20,6 +22,7 @@
 #include "../include/enhancements.h"
 #include "../core/alpha_bake.h"
 #include "../core/trace_files.h"
+#include "../core/waves.h"
 #include "scene_light.h"
 
 #include <algorithm>
@@ -65,8 +68,12 @@ int main(int argc, char **argv)
     // The shot's sky, sun and water when a trace folder is given.
     std::vector<float> sky = {};
     std::optional<GatherConstants> gather;
+    std::array<float, 4> water {};
     if (argc == 4)
     {
+        std::string why;
+        if (const std::optional<TraceSave> save = read_trace_folder(argv[3], why))
+            water = save->water;
         std::vector<float> traced;
         const fs::path trace = argv[3];
         if (!scene_light::read_raw(trace / "sky-map.f32", size_t(kSkyMapSide) * kSkyMapSide * 4, traced))
@@ -177,7 +184,20 @@ int main(int argc, char **argv)
          << ", \"water_clarity\": " << clarity << ",\n  \"view_width\": " << (view.empty() ? 0 : view_width)
          << ", \"view_height\": " << (view.empty() ? 0 : view_height) << ",\n  \"camera_position\": [" << camera["position"]
          << "], \"camera_forward\": [" << camera["forward"] << "], \"camera_up\": [" << camera["up"] << "],\n  \"view_to_clip\": ["
-         << camera["view_to_clip"] << "]\n}\n";
+         << camera["view_to_clip"] << "]";
+    // The shot's waves, where its physical water was on: the spectrum's constants as waves_cs.hlsli takes them.
+    if (water[0] > 0)
+    {
+        const WaveSpectrum spectrum = wave_spectrum(water[0], water[1], water[2], water[3]);
+        const WaveConstants &w = spectrum.constants;
+        json << ",\n  \"waves\": {\"height\": " << water[0] << ", \"size\": " << water[1] << ", \"wind\": " << water[2] << ", \"seconds\": " << water[3]
+             << ",\n    \"tile\": [" << w.tile[0] << ", " << w.tile[1] << ", " << w.tile[2] << "], \"band\": [" << w.band[0] << ", " << w.band[1] << ", "
+             << w.band[2] << "], \"wind_xz\": [" << w.wind[0] << ", " << w.wind[1] << "], \"amplitude\": " << w.amplitude << ", \"peak\": " << w.peak
+             << ", \"damping\": " << w.damping << ", \"time\": " << w.time << ", \"omega_step\": " << w.omega_step << ", \"texels\": " << kWaveTexels
+             << ", \"hidden\": " << spectrum.hidden << "}";
+        ok = ok && write(out / "waves-noise.f32", wave_noise());
+    }
+    json << "\n}\n";
     ok = ok && bool(json);
     std::printf("%s %zu triangles (%zu water), %zu of the game's lights, view %ux%u, to %s\n", ok ? "PASS" : "FAIL", bvh.triangles.size(),
         per_class[static_cast<size_t>(TraceClass::water)], lamps_count, view.empty() ? 0 : view_width, view.empty() ? 0 : view_height,
