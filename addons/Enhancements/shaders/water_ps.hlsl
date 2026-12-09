@@ -36,6 +36,7 @@ Texture2D<float3> bed_irradiance : register(t27);   // the game's diffuse irradi
 StructuredBuffer<float4> mirror_sums : register(t28); // the reflection kernel's reflect_sum, water_mirror_traced set
 Texture2D<uint2> scene_stencil : register(t29);     // the game's stencil as the first water draw found it, in .g
 SamplerState linear_wrap : register(s3);
+Texture2D<float2> cloud_shadow : register(t33);  // cloud_shadows_ps.hlsl's map, where water_cloud_map.z is not 0
 Texture2D<float> atlas : register(t5);              // mirror of the game's sun atlas, copied at its shadow-mask draw
 SamplerComparisonState lit_compare : register(s2);  // bilinear, GREATER_EQUAL: lit where the receiver is at least as
                                                     // near the sun as what the atlas holds
@@ -605,10 +606,21 @@ float4 main(float4 position : SV_Position) : SV_Target0
     // shadow's edge on the surface.
     float tolerance = max(0.15, 0.3 * depth_m);
     float lit_surface = shallow && mask_size.x > 0 && toward_light.y > 0.05 ? mask_at(at, flat * (depth_m / max(-flat.y, 0.05)), tolerance, lit) : lit;
-    // The atlas at the surface where it can say, since the mask's light is the bed's.
+    // The atlas at the surface where it can say, since the mask's light is the bed's. The atlas has no clouds, which the
+    // mask has (cloud_shadows_ps.hlsl), so the glints and the sunlit bed under a cloud's shadow shone as in full sun: the
+    // clouds' map, read where the surface's ray toward the sun enters their lowest base, as the mask's pixels read it.
     float atlas_lit = surface_sun(uv, position.z);
     if (atlas_lit >= 0)
+    {
         lit_surface = atlas_lit;
+        float3 l = cloud_toward_sun;
+        if (sun_casts && water_cloud_map.z > 0 && l.y >= 0.02 && world.y < water_cloud_map.w)
+        {
+            float2 cloud_uv = (world.xz + l.xz * ((water_cloud_map.w - world.y) / l.y) - water_cloud_map.xy) / water_cloud_map.z + 0.5;
+            if (all(cloud_uv > 0) && all(cloud_uv < 1))
+                lit_surface *= cloud_shadow.SampleLevel(linear_clamp, cloud_uv, 0).x;
+        }
+    }
 
     // The bed is seen along the view ray bent by the surface, so ripples wobble it and still water lifts it. The bent ray
     // is marched through the frame (bent_meets) to the first surface it passes behind, bed, a bank's slope or a rock's

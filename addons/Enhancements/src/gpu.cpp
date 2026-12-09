@@ -191,6 +191,7 @@ namespace enhancements
         float water_wave_hidden;    // the slope variance of the waves too short for the finest tile (core/waves.h)
         float water_caustic_tile[4];
         float water_wave_shape[4];  // x: the meters above the level the waves' crests rarely pass (core/waves.h's crest)
+        float water_cloud_map[4];   // cloud_shadow_map_'s center x and z, span and lowest base for the water; span 0 none
     };
     // The caustics' tiles' four depths, in meters below the water (caustics.hlsli): a pond's shallows to its deep middle.
     // A bed between two takes their light by its depth; past the last, the last's.
@@ -198,7 +199,7 @@ namespace enhancements
     // The caustics' tiles a frame draws: some 30 ms each on the Deck.
     constexpr size_t kCausticTilesAFrame = 6;
 
-    static_assert(sizeof(Constants) == 1168 && offsetof(Constants, water_wave_shape) == 1152 && offsetof(Constants, water_caustic_tile) == 1136 && offsetof(Constants, water_bed_traced) == 1120 && offsetof(Constants, water_mirror_traced) == 1124 && offsetof(Constants, water_sparkles) == 1128 && offsetof(Constants, water_caustic_area) == 1088 && offsetof(Constants, cloud_shadow_map) == 1072 && offsetof(Constants, accum_lift) == 1020 && offsetof(Constants, accum_lift_depth) == 1040 && offsetof(Constants, accum_chromatic) == 1008 && offsetof(Constants, cloud_mid_coverage) == 960 && offsetof(Constants, water_clarity) == 864 && offsetof(Constants, sky_aerial) == 848 && offsetof(Constants, sky_vegetation) == 852 && offsetof(Constants, sky_toward_sun) == 736 && offsetof(Constants, sky_cloud_illuminance) == 844 && offsetof(Constants, cloud_prev_world_to_view) == 576 && offsetof(Constants, cloud_phase) == 704
+    static_assert(sizeof(Constants) == 1184 && offsetof(Constants, water_cloud_map) == 1168 && offsetof(Constants, water_wave_shape) == 1152 && offsetof(Constants, water_caustic_tile) == 1136 && offsetof(Constants, water_bed_traced) == 1120 && offsetof(Constants, water_mirror_traced) == 1124 && offsetof(Constants, water_sparkles) == 1128 && offsetof(Constants, water_caustic_area) == 1088 && offsetof(Constants, cloud_shadow_map) == 1072 && offsetof(Constants, accum_lift) == 1020 && offsetof(Constants, accum_lift_depth) == 1040 && offsetof(Constants, accum_chromatic) == 1008 && offsetof(Constants, cloud_mid_coverage) == 960 && offsetof(Constants, water_clarity) == 864 && offsetof(Constants, sky_aerial) == 848 && offsetof(Constants, sky_vegetation) == 852 && offsetof(Constants, sky_toward_sun) == 736 && offsetof(Constants, sky_cloud_illuminance) == 844 && offsetof(Constants, cloud_prev_world_to_view) == 576 && offsetof(Constants, cloud_phase) == 704
         && sizeof(Constants) % 16 == 0 && offsetof(Constants, cloud_coverage) == 496 && offsetof(Constants, cloud_map_center) == 528
         && offsetof(Constants, cloud_toward_sun) == 560 && offsetof(Constants, tone_shadows) == 480 && offsetof(Constants, accum_gain) == 488 && offsetof(Constants, flare_sun_uv) == 456 && offsetof(Constants, wetness) == 408 && offsetof(Constants, shafts_anisotropy) == 432 && offsetof(Constants, label) == 272 && offsetof(Constants, sun_color) == 304
         && offsetof(Constants, sky_color) == 320 && offsetof(Constants, bloom_strength) == 352 && offsetof(Constants, sun_cascades) == 368
@@ -2454,6 +2455,13 @@ namespace enhancements
                 cloud_shape_srv_.Get() };
             draw_fullscreen(cloud_shadows_ps_.Get(), fill, 8, cloud_shadow_map_.rtv(), { kCloudShadowMapSide, kCloudShadowMapSide });
             constants.cloud_shadow_map[3] = 1;
+            cloud_shadow_place_[0] = constants.cloud_shadow_map[0];
+            cloud_shadow_place_[1] = constants.cloud_shadow_map[1];
+            cloud_shadow_place_[2] = kCloudShadowMapSpan;
+            cloud_shadow_place_[3] = base;
+            for (int k = 0; k < 3; k++)
+                cloud_shadow_toward_[k] = l[k];
+            cloud_shadow_frame_ = frame_;
         }
         upload(constants);
         shadow_mask_in_.copy_from(c, native(mask));
@@ -3563,6 +3571,15 @@ namespace enhancements
             k.sun_columns = sun->columns;
             k.sun_rows = sun->rows;
         }
+        // The clouds' shadow, which the atlas lacks, for the light at the surface where the water reads the atlas.
+        const bool clouded = shaded && cloud_shadow_frame_ == frame_;
+        if (clouded)
+        {
+            for (int i = 0; i < 4; i++)
+                k.water_cloud_map[i] = cloud_shadow_place_[i];
+            for (int i = 0; i < 3; i++)
+                k.cloud_toward_sun[i] = cloud_shadow_toward_[i];
+        }
         if (!water_marks_.sync(device_.Get(), map.render, DXGI_FORMAT_R32_UINT, false, true)
             || !water_mirror_.sync(device_.Get(), map.render, DXGI_FORMAT_R32_UINT, false, true))
             return false;
@@ -3605,6 +3622,7 @@ namespace enhancements
         ours[5] = shaded ? sun_atlas_.srv() : nullptr;
         for (UINT i = 0; i < kWaveTiles; i++)
             ours[30 + i] = wave_slopes_srv_[i].Get();
+        ours[33] = clouded ? cloud_shadow_map_.srv() : nullptr;
         // The game draws some water in overlapping meshes, and the change added twice drew a straight, deeper blue strip
         // where two met (2026-11-24, Inazuma's harbor): the marks let each surface's water into a pixel once a frame. The
         // UAV takes the last slot, after any render target the game's water draw binds, and the mirrored rays the one

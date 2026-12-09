@@ -683,7 +683,7 @@ namespace enhancements
 
     private:
         // The pixel shader resource slots a draw of the game's binds, which draw_in_place saves and puts back.
-        static constexpr UINT kGameSlots = 33;
+        static constexpr UINT kGameSlots = 34;
         // The stops the last tone map added, or null when it metered none.
         ID3D11ShaderResourceView *last_auto_exposure() const { return exposure_kept_ ? exposure_[exposure_at_ ^ 1].srv() : nullptr; }
         // Draws the game's draw with ps and srvs (kGameSlots of them) and our samplers and constants, at blend, or at the
@@ -913,6 +913,11 @@ namespace enhancements
         CloudPattern cloud_pattern_ = CloudPattern::noise;      // the one cloud_pattern_srv_ holds
         Scratch cloud_map_;         // kCloudMapSize square, R16G16_FLOAT: the weather around the camera
         Scratch cloud_shadow_map_;  // kCloudShadowMapSide square, R16G16_FLOAT: the light through the clouds toward the sun
+        // The map's place as run_cloud_shadows last filled it, for the water's light at its surface (draw_water): center x
+        // and z, span and the lowest layer's base, the sun it looks toward, and frame_ then.
+        float cloud_shadow_place_[4] = {};
+        float cloud_shadow_toward_[3] = {};
+        uint64_t cloud_shadow_frame_ = 0;
         // What cloud_map_ was last baked for; the bake runs again only when any of it changes.
         struct CloudMapKey
         {
