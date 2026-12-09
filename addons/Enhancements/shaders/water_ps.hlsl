@@ -436,14 +436,8 @@ RWTexture2D<uint> water_marks : register(u7);  // the frame (top 8 bits) and dep
 // the water, which rocks and weed under the surface shade as well, and the glints over them went dark in the rocks'
 // shapes though the sun reaches the surface there. -1 where the atlas cannot say: draw_water bound none (no cascades),
 // or the surface lies outside the cascades or past the shadow distance.
-float surface_sun(float2 uv, float z)
+float atlas_sun(float3 p)
 {
-    if (sun_cascades == 0)
-        return -1;
-    float3 view = game_view_at(uv, z);
-    if (-view.z > game_b0[10].x)
-        return -1;
-    float3 p = game_world(view);
     float edge;
     int c = cascade_of(p, 0, edge);
     if (c < 0)
@@ -461,6 +455,16 @@ float surface_sun(float2 uv, float z)
         lit += atlas.SampleCmpLevelZero(lit_compare, clamp(a.xy / a.w + offset * texel, tile.xy, tile.zw), a.z / a.w + 2e-5);
     }
     return lit / 4;
+}
+
+float surface_sun(float2 uv, float z)
+{
+    if (sun_cascades == 0)
+        return -1;
+    float3 view = game_view_at(uv, z);
+    if (-view.z > game_b0[10].x)
+        return -1;
+    return atlas_sun(game_world(view));
 }
 
 // Early depth, so a mesh's water hidden behind the scene leaves no mark.
@@ -610,16 +614,17 @@ float4 main(float4 position : SV_Position) : SV_Target0
     // mask has (cloud_shadows_ps.hlsl), so the glints and the sunlit bed under a cloud's shadow shone as in full sun: the
     // clouds' map, read where the surface's ray toward the sun enters their lowest base, as the mask's pixels read it.
     float atlas_lit = surface_sun(uv, position.z);
+    float clouded = 1;
     if (atlas_lit >= 0)
     {
-        lit_surface = atlas_lit;
         float3 l = cloud_toward_sun;
         if (sun_casts && water_cloud_map.z > 0 && l.y >= 0.02 && world.y < water_cloud_map.w)
         {
             float2 cloud_uv = (world.xz + l.xz * ((water_cloud_map.w - world.y) / l.y) - water_cloud_map.xy) / water_cloud_map.z + 0.5;
             if (all(cloud_uv > 0) && all(cloud_uv < 1))
-                lit_surface *= cloud_shadow.SampleLevel(linear_clamp, cloud_uv, 0).x;
+                clouded = cloud_shadow.SampleLevel(linear_clamp, cloud_uv, 0).x;
         }
+        lit_surface = atlas_lit * clouded;
     }
 
     // The bed is seen along the view ray bent by the surface, so ripples wobble it and still water lifts it. The bent ray
@@ -792,8 +797,33 @@ float4 main(float4 position : SV_Position) : SV_Target0
             bed *= (direct * light_through + sky_light * rest_factor) / max(direct + sky_light, 1e-9);
         }
     }
-    // The water's own color: the sky's and the light's scattered back by the water it lies in.
-    float3 lit_by = (air_light(float3(0, 1, 0)) * kSkyPi * sky_seen + lit_surface * (sky_light_at(sky_viewer_radius(), sky_toward_sun.y) * max(sky_toward_sun.y, 0)
+    // The water's own color: the sky's and the light's scattered back by the water it lies in. The light's is scattered
+    // back by the whole column the view crosses, each point of it lit along the light's bent way up to the surface: taken
+    // at the view's own point on the surface, a deck's shadow cut the glow at the shadow's sharp edge on the surface,
+    // where the column shifts it down that way and spreads it over the water's depth. The points are drawn by the share
+    // of the glow each depth gives, the light's way down and the view's way up both absorbed, from the frame's number
+    // too, so a shot's frames average them.
+    float lit_body = lit_surface;
+    if (atlas_lit >= 0 && toward_light.y > 0.05)
+    {
+        float3 entry = game_world(game_view_at(uv, position.z));
+        float a = 0.5 * (absorb.g + absorb.b);
+        float rate = a * (1 + max(-view_in.y, 0.05) / max(-flat.y, 0.05));
+        float run = depth_m / max(-view_in.y, 0.05);
+        float kept = 1 - exp(-rate * run);
+        float2 noise_at = float2(pixel) + 5.588238 * float(water_stamp % 64u);
+        float noise = frac(52.9829189 * frac(dot(noise_at, float2(0.06711056, 0.00583715))));
+        float sum = 0;
+        [unroll] for (uint k = 0; k < 6; k++)
+        {
+            float s = -log(1 - kept * (k + noise) / 6) / rate;
+            float3 p = entry + view_in * s - flat * (s * -view_in.y / max(-flat.y, 0.05));
+            float seen = atlas_sun(p);
+            sum += seen >= 0 ? seen : atlas_lit;
+        }
+        lit_body = sum / 6 * clouded;
+    }
+    float3 lit_by = (air_light(float3(0, 1, 0)) * kSkyPi * sky_seen + lit_body * (sky_light_at(sky_viewer_radius(), sky_toward_sun.y) * max(sky_toward_sun.y, 0)
         + sky_light_at(sky_viewer_radius(), sky_toward_moon.y) * sky_moon_illuminance * max(sky_toward_moon.y, 0))) * sky_scale;
     float3 body = lit_by * float3(0.004, 0.012, 0.014) * (1 - through);
 
