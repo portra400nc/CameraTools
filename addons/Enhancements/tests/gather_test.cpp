@@ -804,6 +804,52 @@ int main()
         check("with no sky, the surface returns the bed's own light: past the critical angle all of it, inside Fresnel's share, 2 climbs absorbed", returned);
     }
     {
+        // A bed 8 m under the water, seen from 0.5 m above it, and a roof 4 m over the water whose edge casts a shadow across
+        // the bed point of pixel (4, 4) with the sun 37 degrees off vertical, the roof's edge moved by offset past where flat
+        // water puts that point's light. Through flat water the shadow's edge is sharp; through waves of mean square slope
+        // 0.0132 (Waves 100%) each sun ray leaves through its own wave's slope and the edge blurs: the light there reaches
+        // the roof's plane 0.27 m apart (standard deviation, the same refraction in Monte Carlo), so a point that far into
+        // the shadow keeps some 16% of its sun, and one that far out of it loses some 16%.
+        const float level = 8, roof = 12;
+        const Vec3 eye = { 0, level + 0.5f, 0 }, toward = unit({ 0.6f, 0.8f, 0 });
+        const float vx = 4.5f / 8 * 2 - 1, vy = 1 - 4.5f / 8 * 2, bed_x = eye[1] * vx;
+        // The pixel's ray starts 0.02 m + 1e-4 of its distance off the bed; it climbs the flat water's refracted light to the
+        // level, then goes on toward the sun.
+        const float start = 0.02f + 1e-4f * eye[1] * std::sqrt(1 + vx * vx + vy * vy), run = toward[0] / 1.333f;
+        const float flat_edge = bed_x + (level - start) * run / std::sqrt(1 - run * run) + (roof - level) * toward[0] / toward[1];
+        const auto sun_share = [&](float offset, float slopes) {
+            std::vector<TraceTriangle> scene;
+            quad(scene, { -1000, 0, -1000 }, { -1000, 0, 1000 }, { 1000, 0, 1000 }, { 1000, 0, -1000 }, 0);
+            const float edge = flat_edge + offset;
+            quad(scene, { -1000, roof, -1000 }, { -1000, roof, 1000 }, { edge, roof, 1000 }, { edge, roof, -1000 }, 0);
+            const Bvh bvh = build_bvh(scene);
+            Frame f = cast(bvh, eye, { 0, -1, 0 }, { 0, 0, 1 }, { 8, 8 });
+            const uint32_t stamp = 9;
+            f.image.water.assign(f.image.depth.size(), 0);
+            for (size_t i = 0; i < f.image.depth.size(); i++)
+                if (f.image.depth[i] > 0)
+                    f.image.water[i] = stamp << 24 | uint32_t(std::lround(f.image.depth[i] * eye[1] / (eye[1] - level) * 16777215.0));
+            TraceSettings settings;
+            settings.sun_size = 0;
+            TraceConstants c = *trace_constants(settings, 1, f.camera, false, f.image.size, { 0, 0, 0 }, toward, 3);
+            c.trace_counts[3] |= stamp << 8;
+            c.trace_water[0] = slopes;
+            std::array<float, 4> h = {};
+            for (int i = 0; i < 256; i++)
+                h = trace_pixel(bvh, f.image, c, 4, 4, h).history;
+            return h[1] / h[3];
+        };
+        const float sharp_in = sun_share(0.05f, 0), sharp_out = sun_share(-0.05f, 0);
+        const float in = sun_share(0.27f, 0.0132f), at = sun_share(0, 0.0132f), out = sun_share(-0.27f, 0.0132f);
+        const float deep_in = sun_share(1.2f, 0.0132f), far_out = sun_share(-1.2f, 0.0132f);
+        std::printf("INFO a bed 8 m down by a shadow's edge: flat water %.3f in, %.3f out; waves %.3f at 1.2 m in, %.3f at 0.27 m in, %.3f at the "
+            "edge, %.3f at 0.27 m out, %.3f at 1.2 m out\n", sharp_in, sharp_out, deep_in, in, at, out, far_out);
+        check("through flat water a bed 8 m down has a sharp shadow: no sun 5 cm inside its edge, all of it 5 cm outside", sharp_in == 0 && sharp_out == 1);
+        check("through waves its edge blurs by their slopes: half the sun at the edge, some 16% 0.27 m inside, some 84% 0.27 m outside",
+            at > 0.4f && at < 0.6f && in > 0.08f && in < 0.26f && out > 0.74f && out < 0.92f);
+        check("and 1.2 m from the edge the bed is in full shadow or full sun", deep_in < 0.01f && far_out > 0.99f);
+    }
+    {
         // The water's own reflection: the ray water_ps mirrored over a pixel, traced from the surface 1 m above the bed. One
         // toward a card 3 m off meets it every sample and brings its ambient light; one toward the sky brings the sky map's
         // light along its own way. A ray 6 cm past a card's edge misses it off still water, and off rough water meets it

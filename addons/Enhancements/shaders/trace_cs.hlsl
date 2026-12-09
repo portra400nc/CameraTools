@@ -14,6 +14,7 @@ cbuffer Trace : register(b0)
     uint4 trace_counts;
     uint4 trace_tiles;
     uint4 trace_render;
+    float4 trace_water;
 };
 
 cbuffer GatherLights : register(b3)

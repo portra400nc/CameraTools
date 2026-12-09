@@ -60,7 +60,9 @@ MAX_GROUP_SHARED = 64 * 24 * 4 + 32 * 4
 # The water's exact Fresnel in place of Schlick's (shaders/water_fresnel.hlsli), at the gather's four uses, took it to 2,620.
 # The water's samples from Beckmann's Gaussian slopes, each weighted by its facet's Fresnel, what the view sees of it and
 # the next wave's Fresnel where it dips (reflect.hlsli), took the reflection kernel to 2,430.
-KERNELS = (("trace_cs", 50, 1830), ("gather_cs", 61, 2620), ("reflect_cs", 53, 2430))
+# Bending the trace's rays under water through a wave slope drawn from the waves' spread (trace_common.hlsli's
+# water_entry_of), so shadows on deep beds blur as under real waves, took the trace kernel to 51 and 1,878.
+KERNELS = (("trace_cs", 51, 1880), ("gather_cs", 61, 2620), ("reflect_cs", 53, 2430))
 
 
 def measure(asm):

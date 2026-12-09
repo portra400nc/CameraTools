@@ -234,13 +234,14 @@ namespace enhancements
         std::vector<uint8_t> constants;
         if (!read_vector(folder / "history.f32", pixels * 4, s.history) || !read_vector(folder / "depth.r32", pixels, s.depth)
             || !read_vector(folder / "stencil.r8", pixels, s.stencil) || !read_vector(folder / "normals.r10g10b10a2", pixels, s.normals)
-            || !read_vector(folder / "constants.bin", sizeof s.constants, constants))
+            || !(read_vector(folder / "constants.bin", sizeof s.constants, constants) || read_vector(folder / "constants.bin", kTraceConstantsBeforeWater, constants)))
         {
             why = "history.f32, depth.r32, stencil.r8, normals.r10g10b10a2 or constants.bin is missing or not " + std::to_string(s.size.width) + "x"
                 + std::to_string(s.size.height);
             return std::nullopt;
         }
-        std::memcpy(&s.constants, constants.data(), sizeof s.constants);
+        s.constants = {};
+        std::memcpy(&s.constants, constants.data(), constants.size());
         read_vector(folder / "mask.r8g8", pixels * 2, s.mask);
         read_vector(folder / "irradiance.r11g11b10", pixels * 4, s.irradiance);
         std::vector<uint8_t> sun;

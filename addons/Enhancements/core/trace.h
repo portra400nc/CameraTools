@@ -33,8 +33,12 @@ namespace enhancements
         uint32_t trace_counts[4];   // ao_samples, sun_samples, caster classes, outputs (1 occlusion, 2 sun)
         uint32_t trace_tiles[4];    // this dispatch's first tile in tile_order, the frame's tile count, 0, the seed
         uint32_t trace_render[4];   // width, height, 1 when game targets are stored upside down, the consistency grid's stride
+        float trace_water[4];       // x: the physical water's mean square slope, which spreads the light bent down to its beds;
+                                    // 0 without physical water
     };
-    static_assert(sizeof(TraceConstants) == 160);
+    static_assert(sizeof(TraceConstants) == 176);
+    // A trace save's constants.bin from before trace_water: its fields up to trace_render.
+    constexpr size_t kTraceConstantsBeforeWater = 160;
 
     // The camera's view of the scene for these settings: clip_rows from the pushed camera's inverse projection and view,
     // in double, with the reference subtracted, and the cone of toward_sun (zero: no sun). Empty when a matrix does not

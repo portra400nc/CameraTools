@@ -73,7 +73,7 @@ namespace enhancements
     };
 
     // history.f32, depth.r32, stencil.r8, normals.r10g10b10a2, mask.r8g8 and irradiance.r11g11b10 (each when the save
-    // holds it), constants.bin (160 bytes), sun.bin (2224 bytes, when there were constants) and trace.tsv (one key and value
+    // holds it), constants.bin (176 bytes, 160 before trace_water), sun.bin (2224 bytes, when there were constants) and trace.tsv (one key and value
     // a line); when it gathered, gather-hit.f32, gather-sky.f32, gather.bin (112 bytes) and sky-map.f32; and albedo.rgba8,
     // hdr.r11g11b10 and irradiance-out.r11g11b10 when it holds them. Creates the folder.
     // Returns the names of the files that could not be written.

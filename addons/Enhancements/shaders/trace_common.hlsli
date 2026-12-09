@@ -15,6 +15,7 @@
 
 static const uint kAoSalt = 0x68E31DA4u;
 static const uint kSunSalt = 0xB5297A4Du;
+static const uint kWaveSalt = 0x1B56C4E9u;  // and the next: the waves' slopes for the occlusion and sun rays under water
 // Sun rays look this far: past everything a scene capture holds.
 static const float kSunReach = 1.0e5f;
 // The classes a ray from the camera checks the scene against: world and other, never cards nor characters.
@@ -141,16 +142,25 @@ float water_level_of(int2 pixel, float bed)
 }
 
 // Where a ray from o under water at level, leaving the surface along d, meets the surface: its start in place of o. Light
-// bends toward the vertical as it enters the water, so under it the ray climbs steeper, its level part shorter by the
-// index of refraction (Snell's law turned around), and enters the air where it meets the surface taken as flat: a deck's
-// shadow lies closer under the deck, and the bed sees the whole sky through a cone 49 degrees wide. trace.hlsli tests the
-// climb to it for what stands in the water. Above the water, or for a ray not climbing, o.
-float3 water_entry_of(float3 o, float3 d, float level)
+// bends as it enters the water, toward the normal of the wave it enters through, so under it the ray climbs along the light
+// refracted at that wave (Snell's law turned around) and enters the air where it meets the level: a deck's shadow lies
+// closer under the deck, and the bed sees the whole sky through a cone 49 degrees wide. The waves bend each ray a little
+// differently, so a shadow's edge on a bed meters down blurs by the depth times their spread, as under real waves: the
+// wave a ray leaves through has a slope drawn from the sequence's point (seed, salt, index), normal with variance
+// mean_square / 2 along each of x and z, as wind waves' slopes are (Cox and Munk); mean_square 0 is a flat surface.
+// trace.hlsli tests the climb to it for what stands in the water. Above the water, or for a ray not climbing, o.
+float3 water_entry_of(float3 o, float3 d, float level, float mean_square, uint seed, uint salt, uint index)
 {
     if (!(d.y > 0.0f) || !(o.y < level))
         return o;
-    float3 climb = float3(d.x * (1.0f / kWaterIor), 0.0f, d.z * (1.0f / kWaterIor));
-    climb.y = sqrt(max(1.0f - climb.x * climb.x - climb.z * climb.z, 0.0f));
+    float2 u = sequence_point_of(seed, salt, index);
+    float2 slope = sqrt(-mean_square * log(max(u.x, 1.0e-7f))) * float2(cos(6.2831853f * u.y), sin(6.2831853f * u.y));
+    float3 n = normalize(float3(-slope.x, 1.0f, -slope.y));
+    // The light down into the water along -d, refracted at n; the ray climbs back up it.
+    float c1 = dot(n, d), eta = 1.0f / kWaterIor;
+    float3 climb = eta * d + (sqrt(max(1.0f - eta * eta * (1.0f - c1 * c1), 0.0f)) - eta * c1) * n;
+    if (!(climb.y > 0.05f))
+        return o;
     return o + climb * ((level - o.y) / climb.y);
 }
 

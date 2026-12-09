@@ -142,7 +142,7 @@ PixelTraceData trace_pixel_of(int2 pixel, float4 history, float4 lights, uint la
         bool climbing = false;
         if (kind < 2u)
         {
-            float3 entry = water_entry_of(o, d, level);
+            float3 entry = water_entry_of(o, d, level, trace_water.x, seed, kWaveSalt + kind, uint(kind == 0u ? r.history.z : r.history.w));
             float climb = length(entry - o);
             if (!climbed && climb > 0.02f)
             {

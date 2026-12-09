@@ -80,7 +80,7 @@ int main(int argc, char **argv)
         check("the folder's files hold the save's bytes", failed.empty() && std::filesystem::file_size(folder / "history.f32") == 96
             && std::filesystem::file_size(folder / "depth.r32") == 24 && std::filesystem::file_size(folder / "stencil.r8") == 6
             && std::filesystem::file_size(folder / "normals.r10g10b10a2") == 24 && std::filesystem::file_size(folder / "mask.r8g8") == 12
-            && std::filesystem::file_size(folder / "irradiance.r11g11b10") == 24 && std::filesystem::file_size(folder / "constants.bin") == 160
+            && std::filesystem::file_size(folder / "irradiance.r11g11b10") == 24 && std::filesystem::file_size(folder / "constants.bin") == 176
             && std::filesystem::file_size(folder / "sun.bin") == kSunCbufferTotal && slurp(folder / "trace.tsv") == tsv);
         std::string why;
         const std::optional<TraceSave> back = read_trace_folder(folder, why);

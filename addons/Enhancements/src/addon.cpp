@@ -1061,6 +1061,10 @@ namespace enhancements
                 return;
             if (trace_scene.counts.past_max > 0)
                 constants->eye_position[3] = static_cast<float>(trace_scene.counts.kept_reach);
+            // The physical water's waves bend the light down to its beds each a little differently (trace_common.hlsli's
+            // water_entry_of), as gather.hlsli's sun off them takes it.
+            if (settings.water.enabled)
+                constants->trace_water[0] = kWaterSlopes * settings.water.waves * settings.water.waves;
             // The gather over a scene with light: the sun as the game shades with it now, and the ambient light the scene
             // was built with.
             gather_without_light = settings.gather.enabled && !trace_gpu.light();
