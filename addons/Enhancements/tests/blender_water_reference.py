@@ -36,6 +36,9 @@ Options:
   --guide            path guiding, CPU only
   --no-render        build and save scene.blend only
   --mask             render mask.png instead, white where the camera sees water
+  --passes           also write Cycles' glossy, transmission and volume passes to passes/<name>0001.exr (not denoised)
+  --normals          render normals.exr instead: the water's normal in Unity's axes as n * 0.5 + 0.5, the rest black, as
+                     the game draws its water with shaders/water_ps.hlsl's normal debug, for tests/compare_water.py
 """
 import argparse
 import json
@@ -247,7 +250,8 @@ def water_material(name, absorb, scatter, g, heights, tile, hidden=0.0, offset=(
     """Glass of IOR 1.333 holding absorb and scatter per meter; with heights, the waves bump its normal. heights is one
     image tile meters a side, or a list of (image, tile) summed, each placed so Blender's (x, y) reads it at (x, y) plus
     offset. hidden is the slope variance of waves the heights leave out, GGX's alpha squared, whose roughness is its
-    fourth root."""
+    fourth root. A bump has no waves to hide each other: a ray it mirrors down goes into the water, and its height
+    differences over a pixel drop the slopes finer than one. tests/water_optics_reference.py marches real waves."""
     mat, nodes, links, out = node_material(name)
     glass = nodes.new("ShaderNodeBsdfGlass")
     glass.distribution = "GGX"
@@ -337,6 +341,8 @@ def main():
     parser.add_argument("--resolve", type=float, default=0)
     parser.add_argument("--own-waves", action="store_true")
     parser.add_argument("--mask", action="store_true")
+    parser.add_argument("--normals", action="store_true")
+    parser.add_argument("--passes", action="store_true")
     parser.add_argument("--keep-cards", action="store_true")
     parser.add_argument("--no-denoise", action="store_true")
     parser.add_argument("--cpu", action="store_true")
@@ -504,7 +510,7 @@ def main():
         save_png(os.path.join(args.out, "game.png"), game_curve(load("view.f32").reshape(h, w, 3)[::-1]))
     if args.no_render:
         return
-    if args.mask:
+    if args.mask or args.normals:
         # Every surface flat emission, the water's white and the rest black, and no sky: the share of each pixel that is
         # water, for tests/compare_water.py.
         for mat in bpy.data.materials:
@@ -512,6 +518,20 @@ def main():
             out = next(n for n in nodes if n.type == "OUTPUT_MATERIAL")
             emission = nodes.new("ShaderNodeEmission")
             emission.inputs["Color"].default_value = (1, 1, 1, 1) if mat.name.startswith("Water") else (0, 0, 0, 1)
+            bump = next((n for n in nodes if n.type == "BUMP"), None)
+            if args.normals and bump is not None:
+                # Blender's (x, y, z) is Unity's (x, z, y).
+                split = nodes.new("ShaderNodeSeparateXYZ")
+                join = nodes.new("ShaderNodeCombineXYZ")
+                scale = nodes.new("ShaderNodeVectorMath")
+                scale.operation = "MULTIPLY_ADD"
+                scale.inputs[1].default_value = (0.5, 0.5, 0.5)
+                scale.inputs[2].default_value = (0.5, 0.5, 0.5)
+                links.new(bump.outputs["Normal"], split.inputs[0])
+                for a, b in ((0, 0), (2, 1), (1, 2)):
+                    links.new(split.outputs[a], join.inputs[b])
+                links.new(join.outputs[0], scale.inputs[0])
+                links.new(scale.outputs[0], emission.inputs["Color"])
             for link in list(out.inputs["Surface"].links) + list(out.inputs["Volume"].links):
                 links.remove(link)
             links.new(emission.outputs[0], out.inputs["Surface"])
@@ -521,6 +541,11 @@ def main():
                 bpy.data.objects.remove(o)
         cycles.samples = 16
         cycles.use_denoising = False
+        if args.normals:
+            scene.render.filepath = os.path.join(args.out, "normals.exr")
+            bpy.ops.render.render(write_still=True)
+            print(f"PASS {args.out}: normals.exr")
+            return
         scene.render.filepath = os.path.join(args.out, "mask.exr")
         bpy.ops.render.render(write_still=True)
         image = bpy.data.images.load(os.path.join(args.out, "mask.exr"))
@@ -530,6 +555,28 @@ def main():
         save_png(os.path.join(args.out, "mask.png"), np.repeat(np.clip(mask, 0, 1)[..., None], 3, -1))
         print(f"PASS {args.out}: mask.png, {100 * mask.mean():.1f}% water")
         return
+    if args.passes:
+        # The light by the kind of the camera ray's first bounce: glossy (the water's reflection, glints included) and
+        # transmission (what comes back through its surface), each direct plus indirect times its color.
+        layer = scene.view_layers[0]
+        names = ["GlossDir", "GlossInd", "GlossCol", "TransDir", "TransInd", "TransCol", "VolumeDir", "VolumeInd"]
+        for p in ("glossy_direct", "glossy_indirect", "glossy_color", "transmission_direct", "transmission_indirect",
+                  "transmission_color"):
+            setattr(layer, "use_pass_" + p, True)
+        layer.cycles.use_pass_volume_direct = layer.cycles.use_pass_volume_indirect = True
+        scene.use_nodes = True
+        tree = scene.node_tree
+        layers = tree.nodes.new("CompositorNodeRLayers")
+        composite = next((n for n in tree.nodes if n.type == "COMPOSITE"), None) or tree.nodes.new("CompositorNodeComposite")
+        tree.links.new(layers.outputs["Image"], composite.inputs["Image"])
+        files = tree.nodes.new("CompositorNodeOutputFile")
+        files.base_path = os.path.join(args.out, "passes")
+        files.format.file_format = "OPEN_EXR"
+        files.format.color_depth = "32"
+        files.file_slots.clear()
+        for name in names:
+            files.file_slots.new(name)
+            tree.links.new(layers.outputs[name], files.inputs[name])
     began = time.time()
     bpy.ops.render.render(write_still=True)
     print(f"INFO rendered {width}x{height} at {args.spp} samples in {time.time() - began:.0f} s")
