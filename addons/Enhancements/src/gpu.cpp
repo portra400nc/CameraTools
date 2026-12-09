@@ -3786,7 +3786,9 @@ namespace enhancements
         if (caustic_step_ == CausticStep::need)
         {
             // A point a pixel and an instance (caustic_need_vs.hlsl), into the need map, which is read back frames later.
-            if (!caustic_need_.sync(d, Size { kCausticWindow, kCausticWindow * kCausticLevels * kCausticSets }, DXGI_FORMAT_R8_UNORM))
+            // caustic_need_vs.hlsl spreads its rows over all of them: a viewport of one set's rows put every tile at half its row.
+            const UINT need_rows = kCausticWindow * kCausticLevels * kCausticSets;
+            if (!caustic_need_.sync(d, Size { kCausticWindow, need_rows }, DXGI_FORMAT_R8_UNORM))
                 return;
             {
                 StateGuard guard(context_.Get(), moved);
@@ -3800,7 +3802,7 @@ namespace enhancements
                 ID3D11Buffer *const sky[] = { sky_camera() };
                 ID3D11ShaderResourceView *const seen[] = { depth_.srv(), water_marks_.srv() };
                 ID3D11RenderTargetView *const target[] = { caustic_need_.rtv() };
-                const D3D11_VIEWPORT viewport = { 0, 0, static_cast<float>(kCausticWindow), static_cast<float>(kCausticWindow * kCausticLevels), 0, 1 };
+                const D3D11_VIEWPORT viewport = { 0, 0, static_cast<float>(kCausticWindow), static_cast<float>(need_rows), 0, 1 };
                 c->IASetInputLayout(nullptr);
                 c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
                 c->VSSetShader(caustic_need_vs_.Get(), nullptr, 0);
