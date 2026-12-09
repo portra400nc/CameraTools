@@ -467,6 +467,10 @@ float surface_sun(float2 uv, float z)
     return atlas_sun(game_world(view));
 }
 
+// The water a view ray crosses to the bed past which the bed is not drawn: even clear water passes under a tenth of its
+// blue there.
+static const float kBentReach = 60;
+
 // Early depth, so a mesh's water hidden behind the scene leaves no mark.
 [earlydepthstencil]
 float4 main(float4 position : SV_Position) : SV_Target0
@@ -572,6 +576,7 @@ float4 main(float4 position : SV_Position) : SV_Target0
     path = max(path, max(length(at) - 100, 0) * 0.05);
     // Near the end of the seabed the game draws, the water deepens over some 120 m of the surface instead of at once: past
     // it the depth buffer holds no bed, and the shallows' sunlit sand ended at a hard line against deep water.
+    float drawn = 0;
     if (bed_depth > 0)
     {
         float reach = clamp(120 / max(pixel_m, 1e-3), 4, 160);
@@ -582,17 +587,21 @@ float4 main(float4 position : SV_Position) : SV_Target0
             int2 q = clamp(pixel + int2(float2(cos(angle), sin(angle)) * radius), int2(0, 0), int2(render_size.xy) - 1);
             bedded += game_depth.Load(int3(q, 0)) > 0 ? 1 : 0;
         }
-        path = lerp(max(path, 100), path, smoothstep(0.3, 1, bedded / 18));
+        drawn = smoothstep(0.3, 1, bedded / 18);
+        path = lerp(max(path, 100), path, drawn);
     }
     float3 absorb = float3(0.45, 0.07, 0.035) * (6 / water_clarity) + 0.01;
     // The view ray bends toward the vertical as it enters, so it crosses less water to the bed than the straight ray
-    // through the depth buffer's bed: at a low view about a quarter. Deep water, whose bed is far or not drawn, keeps
-    // the straight path: its depth is a stand-in that hides the missing seabed.
+    // through the depth buffer's bed: at a low view about a quarter. Deep water whose bed is not drawn keeps the straight
+    // path: its depth is a stand-in that hides the missing seabed. A drawn bed kept it too past 10 m of path, and past
+    // 30 m lost its relight and its bent ray, so a low camera saw an 8 m bed through three times the water it lies under,
+    // in a dark patch that grew as the camera came down.
     float3 v_down = -v_world;
     float depth_m = path * max(-v_down.y, 0.05);
     float3 view_in = refract(v_down, float3(0, 1, 0), 1 / kWaterIor);
-    float bend = lerp(max(-v_down.y, 0.05) / max(-view_in.y, 0.05), 1, smoothstep(10, 30, path));
+    float bend = lerp(1, max(-v_down.y, 0.05) / max(-view_in.y, 0.05), drawn);
     float3 through = exp(-absorb * path * bend);
+    bool seen_bed = bed_depth > 0 && path * bend < kBentReach;
     // The sun's or the moon's light here, whichever the game's shadows follow, from the mask; 1 without one.
     uint2 mask_size;
     shadow_mask.GetDimensions(mask_size.x, mask_size.y);
@@ -601,7 +610,7 @@ float4 main(float4 position : SV_Position) : SV_Target0
     float3 toward_light = sun_casts ? sky_toward_sun : sky_toward_moon;
     float3 light = sun_casts ? sky_light_at(sky_viewer_radius(), sky_toward_sun.y)
         : sky_light_at(sky_viewer_radius(), sky_toward_moon.y) * sky_moon_illuminance;
-    bool shallow = bed_depth > 0 && path < 30;
+    bool shallow = seen_bed;
     // The light bent into the water: its way down from a point of the surface.
     float3 flat = refract(-toward_light, float3(0, 1, 0), 1 / kWaterIor);
     // The light at the surface: the mask's at the bed point the light reaches through it, as a traced shot's mask
@@ -639,24 +648,24 @@ float4 main(float4 position : SV_Position) : SV_Target0
     bool character_body = bed_depth > 0 && character_at(pixel);
     bool filled = false;
     float3 filled_color = 0, filled_unlit = 0;
-    if (bed_depth > 0 && path < 30 && !character_body)
+    if (seen_bed && !character_body)
     {
         float3 bent = refract(v_down, n_world, 1 / kWaterIor);
         float3 dv = sky_view_from_world(bent);
-        float reach = min(3 * max(depth_m, 0.1) / max(-bent.y, 0.05), 30);
+        float reach = min(3 * max(depth_m, 0.1) / max(-bent.y, 0.05), kBentReach);
         // A surface the ray crossed in a step lies no nearer than the ray's distance from the eye at the step's start.
         float t0 = 0, t1 = 0, thick = 0.05;
         bool met = false, under = false, hidden = false;
         int2 floater_pixel = pixel;
-        // A ray that meets nothing over its reach goes on in 12 more steps to 30 m: the straight view's depth under a boat
+        // A ray that meets nothing over its reach goes on in 12 more steps to kBentReach: the straight view's depth under a boat
         // is the few centimeters to its hull, and the ray, passing under the hull to the bed meters down, stopped a meter
         // in and took a few centimeters of water, a pale band along the waterline.
         [loop] for (uint k = 1; k <= 24 && !met; k++)
         {
-            if (k > 12 && (hidden || reach >= 30))
+            if (k > 12 && (hidden || reach >= kBentReach))
                 break;
-            float t = k <= 12 ? reach * k / 12 : reach + (30 - reach) * (k - 12) / 12;
-            float before = k <= 12 ? reach * (k - 1) / 12 : reach + (30 - reach) * (k - 13) / 12;
+            float t = k <= 12 ? reach * k / 12 : reach + (kBentReach - reach) * (k - 12) / 12;
+            float before = k <= 12 ? reach * (k - 1) / 12 : reach + (kBentReach - reach) * (k - 13) / 12;
             if ((at + dv * t).z > -0.05)
                 break;
             thick = max(length(at + dv * t) - length(at + dv * before), 0) + 0.05;
