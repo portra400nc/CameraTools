@@ -36,6 +36,8 @@ Options:
   --guide            path guiding, CPU only
   --no-render        build and save scene.blend only
   --mask             render mask.png instead, white where the camera sees water
+  --slope-normals    with the shot's waves, the glass's normal from their slopes at each point instead of a bump of
+                     their heights, which smooths away the slopes finer than a pixel and mirrors far water too sharply
   --passes           also write Cycles' glossy, transmission and volume passes to passes/<name>0001.exr (not denoised)
   --normals          render normals.exr instead: the water's normal in Unity's axes as n * 0.5 + 0.5, the rest black, as
                      the game draws its water with shaders/water_ps.hlsl's normal debug, for tests/compare_water.py
@@ -186,7 +188,8 @@ def shot_waves(waves, noise):
         omega = np.maximum(np.round(omega / step), 1) * step
         turn = np.exp(1j * omega * waves["time"])
         h = h0 * turn + np.conj(mirror) * np.conj(turn)
-        tiles.append((side, (np.real(np.fft.ifft2(h)) * n * n).astype(np.float32)))
+        fields = [np.real(np.fft.ifft2(f)) * n * n for f in (h, 1j * kx * h, 1j * kz * h)]
+        tiles.append((side, np.stack(fields, -1).astype(np.float32)))
     return tiles
 
 
@@ -246,20 +249,22 @@ def surface_material(name, emit):
     return mat
 
 
-def water_material(name, absorb, scatter, g, heights, tile, hidden=0.0, offset=(0.0, 0.0)):
+def water_material(name, absorb, scatter, g, heights, tile, hidden=0.0, offset=(0.0, 0.0), slope_normals=False):
     """Glass of IOR 1.333 holding absorb and scatter per meter; with heights, the waves bump its normal. heights is one
     image tile meters a side, or a list of (image, tile) summed, each placed so Blender's (x, y) reads it at (x, y) plus
     offset. hidden is the slope variance of waves the heights leave out, GGX's alpha squared, whose roughness is its
     fourth root. A bump has no waves to hide each other: a ray it mirrors down goes into the water, and its height
-    differences over a pixel drop the slopes finer than one. tests/water_optics_reference.py marches real waves."""
+    differences over a pixel drop the slopes finer than one. tests/water_optics_reference.py marches real waves.
+    An image's red is the height; the shot's waves carry the x and z slopes in green and blue, and slope_normals takes the
+    normal from them at the point itself, every slope kept."""
     mat, nodes, links, out = node_material(name)
     glass = nodes.new("ShaderNodeBsdfGlass")
     glass.distribution = "GGX"
     glass.inputs["IOR"].default_value = 1.333
     glass.inputs["Roughness"].default_value = hidden ** 0.25
+    height = None
     if heights is not None:
         geometry = nodes.new("ShaderNodeNewGeometry")
-        height = None
         for image, side in (heights if isinstance(heights, list) else [(heights, tile)]):
             mapping = nodes.new("ShaderNodeMapping")
             mapping.inputs["Scale"].default_value = (1 / side, 1 / side, 1)
@@ -270,18 +275,43 @@ def water_material(name, absorb, scatter, g, heights, tile, hidden=0.0, offset=(
             texture.interpolation = "Cubic"
             texture.extension = "REPEAT"
             links.new(mapping.outputs["Vector"], texture.inputs["Vector"])
-            value = texture.outputs["Color"]
+            split = nodes.new("ShaderNodeSeparateColor")
+            links.new(texture.outputs["Color"], split.inputs["Color"])
+            value = split.outputs["Red"], split.outputs["Green"], split.outputs["Blue"]
             if height is not None:
-                add = nodes.new("ShaderNodeMath")
-                add.operation = "ADD"
-                links.new(height, add.inputs[0])
-                links.new(value, add.inputs[1])
-                value = add.outputs[0]
+                summed = []
+                for a, b in zip(height, value):
+                    add = nodes.new("ShaderNodeMath")
+                    add.operation = "ADD"
+                    links.new(a, add.inputs[0])
+                    links.new(b, add.inputs[1])
+                    summed.append(add.outputs[0])
+                value = tuple(summed)
             height = value
+        if slope_normals:
+            # Blender's (x, y, z) is Unity's (x, z, y): the normal (-dh/dx, -dh/dz, 1), normalized.
+            negate = []
+            for slope in height[1:]:
+                minus = nodes.new("ShaderNodeMath")
+                minus.operation = "MULTIPLY"
+                minus.inputs[1].default_value = -1
+                links.new(slope, minus.inputs[0])
+                negate.append(minus.outputs[0])
+            join = nodes.new("ShaderNodeCombineXYZ")
+            links.new(negate[0], join.inputs["X"])
+            links.new(negate[1], join.inputs["Y"])
+            join.inputs["Z"].default_value = 1
+            unit = nodes.new("ShaderNodeVectorMath")
+            unit.operation = "NORMALIZE"
+            unit.name = "Slope normal"
+            links.new(join.outputs[0], unit.inputs[0])
+            links.new(unit.outputs[0], glass.inputs["Normal"])
+            height = None
+    if height is not None:
         bump = nodes.new("ShaderNodeBump")
         bump.inputs["Strength"].default_value = 1
         bump.inputs["Distance"].default_value = 1
-        links.new(height, bump.inputs["Height"])
+        links.new(height[0], bump.inputs["Height"])
         links.new(bump.outputs["Normal"], glass.inputs["Normal"])
     links.new(glass.outputs[0], out.inputs["Surface"])
     density = max(max(absorb), 1e-6)
@@ -343,6 +373,7 @@ def main():
     parser.add_argument("--mask", action="store_true")
     parser.add_argument("--normals", action="store_true")
     parser.add_argument("--passes", action="store_true")
+    parser.add_argument("--slope-normals", action="store_true")
     parser.add_argument("--keep-cards", action="store_true")
     parser.add_argument("--no-denoise", action="store_true")
     parser.add_argument("--cpu", action="store_true")
@@ -394,8 +425,8 @@ def main():
         # The shot's own waves, placed in the world as the shot placed them: Blender's (x, y) is Unity's (x, z) from the
         # reference.
         waves = info["waves"]
-        heights = [(float_image(os.path.join(args.out, f"waves-{i}.exr"), np.repeat(h[..., None], 3, -1)), side)
-                   for i, (side, h) in enumerate(shot_waves(waves, load("waves-noise.f32")))]
+        heights = [(float_image(os.path.join(args.out, f"waves-{i}.exr"), fields), side)
+                   for i, (side, fields) in enumerate(shot_waves(waves, load("waves-noise.f32")))]
         offset = (info["reference"][0], info["reference"][2])
         stats = (0.003 * min(waves["height"], 1) + 0.00512 * 2 * waves["height"], 0.0, waves["hidden"])
         print(f"INFO the shot's waves: Wave height {waves['height']:.2f}, size {waves['size']:.2f}, clock {waves['seconds']:.3f} s")
@@ -403,7 +434,8 @@ def main():
         # Unity's heading from +x toward +z is Blender's from +x toward +y.
         h, stats = wave_heights(args.wind, math.radians(args.wind_dir), tile, n, shortest=args.resolve)
         heights = float_image(os.path.join(args.out, "waves.exr"), np.repeat(h[..., None], 3, -1))
-    surface = water_material("Water surface", absorb, args.scatter, args.g, heights, tile, stats[2] if stats else 0.0, offset)
+    surface = water_material("Water surface", absorb, args.scatter, args.g, heights, tile, stats[2] if stats else 0.0, offset,
+                             slope_normals=args.slope_normals and "waves" in info and not args.own_waves)
     wall = water_material("Water wall", absorb, args.scatter, args.g, None, tile)
     # The game draws each level's water as overlapping tiles of several sizes with gaps between, so a body made of its
     # triangles would stack glass on glass. Each level becomes one box over its triangles' extent instead, the levels
@@ -518,7 +550,7 @@ def main():
             out = next(n for n in nodes if n.type == "OUTPUT_MATERIAL")
             emission = nodes.new("ShaderNodeEmission")
             emission.inputs["Color"].default_value = (1, 1, 1, 1) if mat.name.startswith("Water") else (0, 0, 0, 1)
-            bump = next((n for n in nodes if n.type == "BUMP"), None)
+            bump = next((n for n in nodes if n.type == "BUMP" or n.name == "Slope normal"), None)
             if args.normals and bump is not None:
                 # Blender's (x, y, z) is Unity's (x, z, y).
                 split = nodes.new("ShaderNodeSeparateXYZ")
@@ -527,7 +559,7 @@ def main():
                 scale.operation = "MULTIPLY_ADD"
                 scale.inputs[1].default_value = (0.5, 0.5, 0.5)
                 scale.inputs[2].default_value = (0.5, 0.5, 0.5)
-                links.new(bump.outputs["Normal"], split.inputs[0])
+                links.new(bump.outputs[0], split.inputs[0])
                 for a, b in ((0, 0), (2, 1), (1, 2)):
                     links.new(split.outputs[a], join.inputs[b])
                 links.new(join.outputs[0], scale.inputs[0])
