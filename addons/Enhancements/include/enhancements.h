@@ -987,7 +987,10 @@ typedef struct EnhancementsCamera
                                 // w: the seconds this frame stands for, while a video renders frame by frame, which the
                                 // passes that move over time step by in place of the time between presents; 0 for those.
                                 // Version 64 added it.
-    float sun_color[4];         // rgb: the sun light's color in linear RGB times its intensity; w is unused
+    float sun_color[4];         // rgb: the sun light's color in linear RGB times its intensity; w: the sunlight the game
+                                // shades with over the physical sky's sun that CameraTools drives the sun light at, 1 when
+                                // it does not drive it (its Sunlight row's Bright gives about 2 by day); 0 is taken as 1,
+                                // and more than 16 as 16
     float sky_color[4];         // rgb: the sky's ambient light in linear RGB; w: the weather's wetness, 0 dry to 1 soaked,
                                 // clamped to 0..1, which the wetness pass follows while EnhancementsWetness.wetness is 0
     float lens_sample[4];       // xy: the point in the unit aperture disk the camera was moved to, x right and y up, clamped

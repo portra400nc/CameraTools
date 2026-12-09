@@ -677,7 +677,10 @@ float4 main(float4 position : SV_Position) : SV_Target0
     float lit = mask_size.x > 0 ? shadow_mask.Load(int3(pixel, 0)).x : 1;
     bool sun_casts = sky_toward_sun.y > 0;
     float3 toward_light = sun_casts ? sky_toward_sun : sky_toward_moon;
-    float3 light = sun_casts ? sky_light_at(sky_viewer_radius(), sky_toward_sun.y)
+    // The sun lights the water as the game lights the scene around it, so the glints, the water's glow and the bed match
+    // the land: under the Sunlight row's Bright, some twice as bright as the physical sky's. Left at the physical sky's,
+    // the glints and the glow showed a stop darker than Cycles' render of the same scene and sun.
+    float3 light = sun_casts ? sky_light_at(sky_viewer_radius(), sky_toward_sun.y) * water_sun_gain
         : sky_light_at(sky_viewer_radius(), sky_toward_moon.y) * sky_moon_illuminance;
     bool shallow = seen_bed;
     // The light bent into the water: its way down from a point of the surface.
@@ -855,11 +858,11 @@ float4 main(float4 position : SV_Position) : SV_Target0
         }
         lit_body = sum / 6 * clouded;
     }
-    float3 lit_by = (air_light(float3(0, 1, 0)) * kSkyPi * sky_seen + lit_body * (sky_light_at(sky_viewer_radius(), sky_toward_sun.y) * max(sky_toward_sun.y, 0)
+    float3 lit_by = (air_light(float3(0, 1, 0)) * kSkyPi * sky_seen + lit_body * (sky_light_at(sky_viewer_radius(), sky_toward_sun.y) * water_sun_gain * max(sky_toward_sun.y, 0)
         + sky_light_at(sky_viewer_radius(), sky_toward_moon.y) * sky_moon_illuminance * max(sky_toward_moon.y, 0))) * sky_scale;
     float3 body = lit_by * float3(0.004, 0.012, 0.014) * (1 - through);
 
-    float3 sun = sky_light_at(sky_viewer_radius(), sky_toward_sun.y) * sky_scale;
+    float3 sun = sky_light_at(sky_viewer_radius(), sky_toward_sun.y) * sky_scale * water_sun_gain;
     float3 moon = sky_light_at(sky_viewer_radius(), sky_toward_moon.y) * sky_moon_illuminance * sky_scale;
     float3 glints = lit_surface * (glint(n_world, v_world, sky_toward_sun, sun, hidden, curved, world.xz, pixel_m, stretch, level_view, 0x2C1B3C6Du)
         + glint(n_world, v_world, sky_toward_moon, moon, hidden, curved, world.xz, pixel_m, stretch, level_view, 0x297A2D39u));

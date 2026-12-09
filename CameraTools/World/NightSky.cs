@@ -41,6 +41,11 @@ namespace CameraTools
         private static Quaternion gameRotation, ourRotation;
         private static Color gameColor, ourColor;
         private static float gameIntensity, ourIntensity;
+
+        // The sunlight the game shades with over the physical sky's: the game takes its main light's intensity through its
+        // 2.2 gamma, so Bright, which sets the physical intensity as it is, lights the world by day with its 2.2th power,
+        // some twice the physical sun. 1 while the physical sky does not drive the light.
+        public static float SunLightGain { get; private set; } = 1f;
         private static Color dayColor;
         private static float dayIntensity = -1f;
         private static float dayAmbient = AmbientLuminance(MeasuredDayAmbientSky, MeasuredDayAmbientGround);
@@ -157,8 +162,11 @@ namespace CameraTools
             var running = EnhancementsControl.RunningValues;
             bool layered = EnhancementsModel.CloudsRun(running) && (int)running[Enhancement.CloudType] == EnhancementsModel.LayeredClouds;
             float cover = WeatherFollow.Sun * (layered ? LayeredSky.SunShare(LayeredSky.Current) : 1f);
-            Light = CelestialLight.Of(known, new Vec3(world.SunR, world.SunG, world.SunB) * cover, new Vec3(world.MoonR, world.MoonG, world.MoonB) * cover
+            var sunLight = new Vec3(world.SunR, world.SunG, world.SunB) * cover;
+            Light = CelestialLight.Of(known, sunLight, new Vec3(world.MoonR, world.MoonG, world.MoonB) * cover
                 * (LightGammaFix ? 1f : MoonBoostWithoutGammaFix));
+            float sunIntensity = Math.Max(Math.Max(sunLight.X, sunLight.Y), sunLight.Z);
+            SunLightGain = LightGammaFix || !(sunIntensity > 1e-4f) ? 1f : MathF.Pow(sunIntensity, LightGamma - 1f);
             Drive();
             // The game keeps its ambient light up through the night, so the ambient pass takes it at the physical sky's
             // share of a day's sky light over the game's own share.
@@ -391,6 +399,7 @@ namespace CameraTools
                 held.transform.rotation = gameRotation;
                 held.color = gameColor;
                 held.intensity = gameIntensity;
+                SunLightGain = 1f;
                 Log("the main light is the game's again.");
             }
             held = null;

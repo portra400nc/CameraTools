@@ -913,7 +913,7 @@ namespace CameraToolsEnhancements
             camera[36] = sunColor.r;
             camera[37] = sunColor.g;
             camera[38] = sunColor.b;
-            camera[39] = 0;
+            camera[39] = sunColor.a;
             camera[40] = skyColor.r;
             camera[41] = skyColor.g;
             camera[42] = skyColor.b;

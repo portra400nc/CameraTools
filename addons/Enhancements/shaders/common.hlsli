@@ -166,6 +166,8 @@ cbuffer Constants : register(b0)
     float4 water_wave_shape;    // x: the meters above the level the waves' crests rarely pass (core/waves.h's crest)
     float4 water_cloud_map;     // cloud_shadows_ps.hlsl's map for the water: its center's world x and z, the meters it
                                 // spans (0 none), and the lowest layer's base; it looks along cloud_toward_sun
+    float water_sun_gain;       // the sunlight the game lights the scene with over the physical sky's sun: the
+                                // Sunlight row's Bright lights the world some twice as bright as the physical sun
 };
 
 SamplerState point_clamp : register(s0);

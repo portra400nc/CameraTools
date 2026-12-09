@@ -292,6 +292,11 @@ int main()
         raw.lens_sample[3] = 0;
         const Camera low = parse_camera(raw);
         check("-5 clamps to -1, index 7.9 is 7, and mark 0 is unmarked", low.lens.x == -1.0f && low.lens.index == 7 && !low.lens.mark);
+        check("an older caller's sun color w of 0 reads as a sun gain of 1", low.sun_gain == 1.0f);
+        raw.sun_color[3] = 1.95f;
+        check("a sun gain of 1.95 is copied", parse_camera(raw).sun_gain == 1.95f);
+        raw.sun_color[3] = NAN;
+        check("a NaN sun gain reads as 1", parse_camera(raw).sun_gain == 1.0f);
     }
     {
         FrameReport report;

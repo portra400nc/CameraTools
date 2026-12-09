@@ -192,11 +192,13 @@ namespace enhancements
         float water_caustic_tile[4];
         float water_wave_shape[4];  // x: the meters above the level the waves' crests rarely pass (core/waves.h's crest)
         float water_cloud_map[4];   // cloud_shadow_map_'s center x and z, span and lowest base for the water; span 0 none
+        float water_sun_gain;       // Camera::sun_gain: the game's sunlight over the physical sky's sun
+        float water_pad[3];
     };
     // The caustics' tiles a frame draws: some 30 ms each on the Deck.
     constexpr size_t kCausticTilesAFrame = 6;
 
-    static_assert(sizeof(Constants) == 1184 && offsetof(Constants, water_cloud_map) == 1168 && offsetof(Constants, water_wave_shape) == 1152 && offsetof(Constants, water_caustic_tile) == 1136 && offsetof(Constants, water_bed_traced) == 1120 && offsetof(Constants, water_mirror_traced) == 1124 && offsetof(Constants, water_sparkles) == 1128 && offsetof(Constants, water_caustic_area) == 1088 && offsetof(Constants, water_caustic_set) == 1104 && offsetof(Constants, cloud_shadow_map) == 1072 && offsetof(Constants, accum_lift) == 1020 && offsetof(Constants, accum_lift_depth) == 1040 && offsetof(Constants, accum_chromatic) == 1008 && offsetof(Constants, cloud_mid_coverage) == 960 && offsetof(Constants, water_clarity) == 864 && offsetof(Constants, sky_aerial) == 848 && offsetof(Constants, sky_vegetation) == 852 && offsetof(Constants, sky_toward_sun) == 736 && offsetof(Constants, sky_cloud_illuminance) == 844 && offsetof(Constants, cloud_prev_world_to_view) == 576 && offsetof(Constants, cloud_phase) == 704
+    static_assert(sizeof(Constants) == 1200 && offsetof(Constants, water_sun_gain) == 1184 && offsetof(Constants, water_cloud_map) == 1168 && offsetof(Constants, water_wave_shape) == 1152 && offsetof(Constants, water_caustic_tile) == 1136 && offsetof(Constants, water_bed_traced) == 1120 && offsetof(Constants, water_mirror_traced) == 1124 && offsetof(Constants, water_sparkles) == 1128 && offsetof(Constants, water_caustic_area) == 1088 && offsetof(Constants, water_caustic_set) == 1104 && offsetof(Constants, cloud_shadow_map) == 1072 && offsetof(Constants, accum_lift) == 1020 && offsetof(Constants, accum_lift_depth) == 1040 && offsetof(Constants, accum_chromatic) == 1008 && offsetof(Constants, cloud_mid_coverage) == 960 && offsetof(Constants, water_clarity) == 864 && offsetof(Constants, sky_aerial) == 848 && offsetof(Constants, sky_vegetation) == 852 && offsetof(Constants, sky_toward_sun) == 736 && offsetof(Constants, sky_cloud_illuminance) == 844 && offsetof(Constants, cloud_prev_world_to_view) == 576 && offsetof(Constants, cloud_phase) == 704
         && sizeof(Constants) % 16 == 0 && offsetof(Constants, cloud_coverage) == 496 && offsetof(Constants, cloud_map_center) == 528
         && offsetof(Constants, cloud_toward_sun) == 560 && offsetof(Constants, tone_shadows) == 480 && offsetof(Constants, accum_gain) == 488 && offsetof(Constants, flare_sun_uv) == 456 && offsetof(Constants, wetness) == 408 && offsetof(Constants, shafts_anisotropy) == 432 && offsetof(Constants, label) == 272 && offsetof(Constants, sun_color) == 304
         && offsetof(Constants, sky_color) == 320 && offsetof(Constants, bloom_strength) == 352 && offsetof(Constants, sun_cascades) == 368
@@ -3558,6 +3560,7 @@ namespace enhancements
         k.water_waves = water.waves;
         k.water_size = water.size;
         k.water_sparkles = water.sparkles ? 1.0f : 0.0f;
+        k.water_sun_gain = camera.sun_gain;
         k.water_time = seconds;
         k.water_wind = wind_radians;
         k.water_stamp = static_cast<uint32_t>(frame % 255) + 1;
