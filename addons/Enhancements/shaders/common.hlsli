@@ -163,6 +163,7 @@ cbuffer Constants : register(b0)
     float water_wave_hidden;    // the slope variance of the waves too short for the finest tile (core/waves.h)
     float4 water_caustic_tile;  // the caustics' tiles (caustics.hlsli): their window's anchor, world x and z, level 0's
                                 // meters between grid points, and the level of the tile drawn
+    float4 water_wave_shape;    // x: the meters above the level the waves' crests rarely pass (core/waves.h's crest)
 };
 
 SamplerState point_clamp : register(s0);

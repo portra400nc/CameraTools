@@ -45,26 +45,35 @@ namespace enhancements
         }
     }
 
-    double wave_tiles_variance(const WaveConstants &c)
+    namespace
     {
-        double sum = 0;
-        for (uint32_t tile = 0; tile < kWaveTiles; tile++)
+        // The tiles' texels' sum of k^power times each one's share of the variance, both of h(k)'s terms: power 2 the
+        // slopes', 0 the heights'.
+        double tiles_sum(const WaveConstants &c, int power)
         {
-            const double cell = 2 * kPi / c.tile[tile];
-            const double lo = c.band[tile], hi = tile + 1 < kWaveTiles ? c.band[tile + 1] : 1e30;
-            const int half = static_cast<int>(kWaveTexels / 2);
-            for (int y = -half + 1; y < half; y++)
-                for (int x = -half + 1; x < half; x++)
-                {
-                    const double kx = x * cell, kz = y * cell, k = std::hypot(kx, kz);
-                    if (k < lo || k >= hi || k <= 0)
-                        continue;
-                    const double cosine = (kx * c.wind[0] + kz * c.wind[1]) / k;
-                    sum += 2 * k * k * c.amplitude * phillips(k, c.peak, c.damping) * cosine * cosine * cell * cell;
-                }
+            double sum = 0;
+            for (uint32_t tile = 0; tile < kWaveTiles; tile++)
+            {
+                const double cell = 2 * kPi / c.tile[tile];
+                const double lo = c.band[tile], hi = tile + 1 < kWaveTiles ? c.band[tile + 1] : 1e30;
+                const int half = static_cast<int>(kWaveTexels / 2);
+                for (int y = -half + 1; y < half; y++)
+                    for (int x = -half + 1; x < half; x++)
+                    {
+                        const double kx = x * cell, kz = y * cell, k = std::hypot(kx, kz);
+                        if (k < lo || k >= hi || k <= 0)
+                            continue;
+                        const double cosine = (kx * c.wind[0] + kz * c.wind[1]) / k;
+                        sum += 2 * std::pow(k, power) * c.amplitude * phillips(k, c.peak, c.damping) * cosine * cosine * cell * cell;
+                    }
+            }
+            return sum;
         }
-        return sum;
     }
+
+    double wave_tiles_variance(const WaveConstants &c) { return tiles_sum(c, 2); }
+
+    double wave_tiles_height_variance(const WaveConstants &c) { return tiles_sum(c, 0); }
 
     WaveSpectrum wave_spectrum(float waves, float size, float wind_radians, double seconds)
     {
@@ -97,6 +106,7 @@ namespace enhancements
             return s;
         c.amplitude = static_cast<float>(s.target / (held + past));
         s.hidden = static_cast<float>(past * c.amplitude);
+        s.crest = static_cast<float>(3.5 * std::sqrt(wave_tiles_height_variance(c)));
         return s;
     }
 

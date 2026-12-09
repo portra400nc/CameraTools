@@ -3,7 +3,8 @@
 // (waves_columns_cs.hlsl). The spectrum is Phillips' with cos^2 spreading as Tessendorf gives it, damped under a few
 // millimeters and scaled so the slopes' mean square is Cox and Munk's for a clean sea in the wind (core/waves.h), as
 // tests/blender_water_reference.py makes Cycles' waves. Each tile holds its own band of wavenumbers, so every wave is in
-// one tile only. The two slopes are the real and imaginary parts of one transform: both fields are real.
+// one tile only. The two slopes are the real and imaginary parts of one transform, both fields being real; the heights
+// are a second transform beside it, for water_ps.hlsl's march to the wave the eye meets.
 #ifndef WAVES_CS_HLSLI
 #define WAVES_CS_HLSLI
 
@@ -47,9 +48,9 @@ float wave_amplitude_at(float2 k, uint tile)
     return sqrt(wave_amplitude * phillips * 0.5) * cell;
 }
 
-// Tile tile's slope spectrum at texel (x, y) at wave_time: i k times Tessendorf's h(k, t) = h0(k) e^(i w t) +
-// conj(h0(-k)) e^(-i w t), the x slope's in the real part and the z slope's times i in the imaginary part.
-float2 slope_spectrum(uint x, uint y, uint tile)
+// Tile tile's spectra at texel (x, y) at wave_time: in .xy i k times Tessendorf's h(k, t) = h0(k) e^(i w t) +
+// conj(h0(-k)) e^(-i w t), the x slope's in the real part and the z slope's times i in the imaginary part; in .zw h itself.
+float4 slope_spectrum(uint x, uint y, uint tile)
 {
     int2 m = int2(wave_index(x), wave_index(y));
     if (m.x == -int(kWaveTexels / 2) || m.y == -int(kWaveTexels / 2))
@@ -69,12 +70,12 @@ float2 slope_spectrum(uint x, uint y, uint tile)
     float2 turn = float2(cos(phase), sin(phase));
     float2 h = complex_mul(h0, turn) + complex_mul(float2(h0_mirror.x, -h0_mirror.y), float2(turn.x, -turn.y));
     // i kx h + i (i kz h) = i kx h - kz h.
-    return float2(-k.x * h.y, k.x * h.x) - k.y * h;
+    return float4(float2(-k.x * h.y, k.x * h.x) - k.y * h, h);
 }
 
 // An inverse FFT of kWaveTexels points in groupshared memory, by kWaveTexels / 2 threads: the points were stored at
 // their bit-reversed places, and each stage's butterflies combine pairs half a span apart.
-groupshared float2 wave_line[kWaveTexels];
+groupshared float4 wave_line[kWaveTexels];   // two lines of complex numbers, .xy and .zw
 
 void wave_fft(uint thread)
 {
@@ -84,8 +85,9 @@ void wave_fft(uint thread)
         uint half_span = span / 2, at = thread % half_span;
         uint a = (thread / half_span) * span + at, b = a + half_span;
         float angle = 6.2831853 * float(at) / float(span);
-        float2 odd = complex_mul(wave_line[b], float2(cos(angle), sin(angle)));
-        float2 even = wave_line[a];
+        float2 twiddle = float2(cos(angle), sin(angle));
+        float4 odd = float4(complex_mul(wave_line[b].xy, twiddle), complex_mul(wave_line[b].zw, twiddle));
+        float4 even = wave_line[a];
         wave_line[a] = even + odd;
         wave_line[b] = even - odd;
     }

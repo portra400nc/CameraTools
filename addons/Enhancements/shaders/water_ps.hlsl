@@ -492,7 +492,8 @@ float4 main(float4 position : SV_Position) : SV_Target0
     float hidden, curved;
     float stretch = 1 / max(abs(v_world.y), 0.15);
     float2 level_view = v_world.xz / max(length(v_world.xz), 1e-6);
-    float2 slope = surface_slope(world.xz, world_dx, world_dy, hidden, curved);
+    float2 seen_xz = surface_seen(world, water_world_of(float3(0, 0, 0)), world_dx, world_dy);
+    float2 slope = surface_slope(seen_xz, world_dx, world_dy, hidden, curved);
     float3 n_world = normalize(float3(-slope.x, 1, -slope.y));
     float3 n = normalize(sky_view_from_world(n_world));
     float nv = saturate(dot(n, v));

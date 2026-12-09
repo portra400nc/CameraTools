@@ -1,7 +1,7 @@
 // The waves' row pass (waves_cs.hlsli): each row of a tile's slope spectrum transformed along x into rows.
 #include "waves_cs.hlsli"
 
-RWTexture2D<float2> rows : register(u0);    // the tiles side by side along y, kWaveTexels rows each
+RWTexture2D<float4> rows : register(u0);    // the tiles side by side along y, kWaveTexels rows each: slopes, heights
 
 [numthreads(128, 1, 1)]
 void main(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)

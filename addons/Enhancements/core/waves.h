@@ -28,6 +28,7 @@ namespace enhancements
         WaveConstants constants;
         float hidden = 0;   // the slope variance of the waves shorter than the finest tile holds
         float target = 0;   // the mean square slope of all of them, Cox and Munk's for the wind
+        float crest = 0;    // meters above the level the tiles' summed heights rarely pass: 3.5 standard deviations
     };
 
     // The spectrum for the Physical water's Wave height waves (1 at 100%, a wind of two meters a second, the Blender
@@ -37,6 +38,9 @@ namespace enhancements
 
     // The slope variance the tiles hold, texel by texel as the row pass sums it: with spectrum.hidden, its target.
     double wave_tiles_variance(const WaveConstants &constants);
+
+    // The height variance the tiles hold, in square meters, texel by texel as the column pass sums it.
+    double wave_tiles_height_variance(const WaveConstants &constants);
 
     // A standard normal complex number a texel of each tile, the tiles one after another, row by row: the same on every
     // machine.

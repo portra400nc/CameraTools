@@ -36,6 +36,9 @@ int main()
     const WaveSpectrum large = wave_spectrum(1, 4, 0, 0);
     check("Wave size stretches the waves but keeps their slopes", std::fabs(wave_tiles_variance(large.constants) + large.hidden - reference.target) < 1e-4 * reference.target
         && std::fabs(large.constants.tile[0] - 4 * c.tile[0]) < 1e-3f);
+    std::printf("INFO crests to %.2f cm at 2 m/s\n", 100 * reference.crest);
+    check("at 2 m/s the crests stand a few centimeters high", reference.crest > 0.01f && reference.crest < 0.08f);
+    check("Wave size scales the crests' height with the waves' lengths", std::fabs(large.crest / reference.crest - 4) < 0.01f);
     check("Wave height 0% is a mirror", wave_spectrum(0, 1, 0, 0).constants.amplitude == 0);
     check("the clock wraps at 256 s", std::fabs(wave_spectrum(1, 1, 0, 1000.5).constants.time - 232.5f) < 1e-3f);
 

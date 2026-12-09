@@ -809,7 +809,7 @@ namespace enhancements
         std::array<float, 2> caustic_anchor_ {};
         float caustic_time_ = 0;                // the water's time they are drawn at
         std::vector<CausticTile> caustic_tiles_;    // the tiles still to draw, the last first
-        // The waves (waves_cs.hlsli): the spectrum's noise, the row pass's output (R32G32_FLOAT, the tiles one above the
+        // The waves (waves_cs.hlsli): the spectrum's noise, the row pass's output (R32G32B32A32_FLOAT, the tiles one above the
         // other) and each tile's slopes (R16G16B16A16_FLOAT, with mips), made again by sync_waves for any other clock or
         // settings than the last's.
         ComPtr<ID3D11Buffer> wave_noise_, wave_constants_;
@@ -821,9 +821,9 @@ namespace enhancements
         ComPtr<ID3D11UnorderedAccessView> wave_slopes_uav_[kWaveTiles];
         std::array<float, 4> waves_made_ {};    // the Wave height, Wave size, wind and clock of the slopes made
         bool waves_ready_ = false;
-        float wave_hidden_ = 0;
+        float wave_hidden_ = 0, wave_crest_ = 0;
         // The waves' slopes for the settings and clock of the water's constants k, made unless the last ones are theirs,
-        // and k's water_wave_hidden. false when a resource could not be made.
+        // and k's water_wave_hidden and water_wave_shape. false when a resource could not be made.
         bool sync_waves(struct Constants &k);
         size_t caustic_tile_count_ = 0;
         ComPtr<ID3D11PixelShader> caustic_runs_ps_;
