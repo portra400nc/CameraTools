@@ -28,7 +28,8 @@ int main()
     check("the tiles hold almost all of it at 2 m/s", reference.hidden < 0.01f * reference.target);
     const WaveConstants &c = reference.constants;
     check("each tile's band starts at least one wave a tile", c.band[0] >= 6.2831f / c.tile[0] && c.band[1] >= 6.2831f / c.tile[1] && c.band[2] >= 6.2831f / c.tile[2]);
-    check("each band ends at least 16 texels a wave", c.band[1] <= 6.2832f * 16 / c.tile[0] && c.band[2] <= 6.2832f * 16 / c.tile[1]);
+    check("each band ends at least 8 texels a wave", c.band[1] <= 6.2832f * 32 / c.tile[0] && c.band[2] <= 6.2832f * 32 / c.tile[1]);
+    check("each tile's longest waves fit four times into it", c.band[1] * c.tile[1] >= 6.2831f * 4 && c.band[2] * c.tile[2] >= 6.2831f * 4);
 
     const WaveSpectrum strong = wave_spectrum(3, 1, 0, 0);
     check("Wave height 300% is a 6 m/s wind", std::fabs(strong.target - (0.003f + 0.00512f * 6)) < 1e-6f);
@@ -39,6 +40,12 @@ int main()
     std::printf("INFO crests to %.2f cm at 2 m/s\n", 100 * reference.crest);
     check("at 2 m/s the crests stand a few centimeters high", reference.crest > 0.01f && reference.crest < 0.08f);
     check("Wave size scales the crests' height with the waves' lengths", std::fabs(large.crest / reference.crest - 4) < 0.01f);
+    const double along = wave_tiles_variance_along(c, c.wind[0], c.wind[1]), across = wave_tiles_variance_along(c, -c.wind[1], c.wind[0]);
+    const WaveConstants &s = strong.constants;
+    const double strong_along = wave_tiles_variance_along(s, s.wind[0], s.wind[1]), strong_across = wave_tiles_variance_along(s, -s.wind[1], s.wind[0]);
+    std::printf("INFO across / along the wind: %.3f at 2 m/s, %.3f at 6 m/s\n", across / along, strong_across / strong_along);
+    check("at 2 m/s the slopes lean to no side, as Cox and Munk measured", std::fabs(across / along - 1) < 0.03);
+    check("at 6 m/s across the wind holds Cox and Munk's 0.766 of along", std::fabs(strong_across / strong_along - 0.766) < 0.03);
     check("Wave height 0% is a mirror", wave_spectrum(0, 1, 0, 0).constants.amplitude == 0);
     check("the clock wraps at 256 s", std::fabs(wave_spectrum(1, 1, 0, 1000.5).constants.time - 232.5f) < 1e-3f);
 

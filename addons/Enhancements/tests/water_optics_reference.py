@@ -59,7 +59,8 @@ class Waves:
             k = np.hypot(kx, kz)
             k1 = np.where(k > 0, k, 1)
             cosine = (kx * wx + kz * wz) / k1
-            phillips = np.exp(-1 / (k1 * waves["peak"]) ** 2) / k1 ** 4 * cosine ** 2 * np.exp(-(k1 * waves["damping"]) ** 2)
+            lean = (1 + waves.get("spread", 1.0) * (2 * cosine ** 2 - 1)) / 2  # exports before "spread" had cos^2
+            phillips = np.exp(-1 / (k1 * waves["peak"]) ** 2) / k1 ** 4 * lean * np.exp(-(k1 * waves["damping"]) ** 2)
             amplitude = np.sqrt(waves["amplitude"] * phillips * 0.5) * cell
             amplitude[(k < band[t]) | (k >= band[t + 1]) | (k <= 0) | (mx == -n // 2) | (my == -n // 2)] = 0
             h0 = (noise[t, ..., 0] + 1j * noise[t, ..., 1]) * amplitude

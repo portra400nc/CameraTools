@@ -193,7 +193,7 @@ int main(int argc, char **argv)
         json << ",\n  \"waves\": {\"height\": " << water[0] << ", \"size\": " << water[1] << ", \"wind\": " << water[2] << ", \"seconds\": " << water[3]
              << ",\n    \"tile\": [" << w.tile[0] << ", " << w.tile[1] << ", " << w.tile[2] << "], \"band\": [" << w.band[0] << ", " << w.band[1] << ", "
              << w.band[2] << "], \"wind_xz\": [" << w.wind[0] << ", " << w.wind[1] << "], \"amplitude\": " << w.amplitude << ", \"peak\": " << w.peak
-             << ", \"damping\": " << w.damping << ", \"time\": " << w.time << ", \"omega_step\": " << w.omega_step << ", \"texels\": " << kWaveTexels
+             << ", \"damping\": " << w.damping << ", \"spread\": " << w.spread << ", \"time\": " << w.time << ", \"omega_step\": " << w.omega_step << ", \"texels\": " << kWaveTexels
              << ", \"hidden\": " << spectrum.hidden << "}";
         ok = ok && write(out / "waves-noise.f32", wave_noise());
     }

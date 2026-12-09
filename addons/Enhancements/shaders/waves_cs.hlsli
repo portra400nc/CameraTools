@@ -1,6 +1,6 @@
 // The waves' slopes, made fresh each frame for water_surface.hlsli: the wind's spectrum over three square tiles of the
 // water, each kWaveTexels a side, turned into slopes by an inverse FFT, a row pass (waves_rows_cs.hlsl) and a column pass
-// (waves_columns_cs.hlsl). The spectrum is Phillips' with cos^2 spreading as Tessendorf gives it, damped under a few
+// (waves_columns_cs.hlsl). The spectrum is Phillips', spread around the wind as Cox and Munk's slopes lean (core/waves.cpp), damped under a few
 // millimeters and scaled so the slopes' mean square is Cox and Munk's for a clean sea in the wind (core/waves.h), as
 // tests/blender_water_reference.py makes Cycles' waves. Each tile holds its own band of wavenumbers, so every wave is in
 // one tile only. The two slopes are the real and imaginary parts of one transform, both fields being real; the heights
@@ -22,7 +22,7 @@ cbuffer WaveConstants : register(b0)
     float wave_damping;     // the length under which the waves die away, in meters
     float wave_time;        // seconds, modulo the period wave_omega_step repeats in
     float wave_omega_step;  // the angular frequencies are whole multiples of it, so the waves repeat exactly
-    float wave_pad;
+    float wave_spread;      // the lean to the wind: (1 + wave_spread cos 2a) / 2 at a from it
 };
 
 StructuredBuffer<float2> wave_noise : register(t0);    // a standard normal complex number a texel of each tile
@@ -43,7 +43,7 @@ float wave_amplitude_at(float2 k, uint tile)
         return 0;
     float cosine = dot(k / kk, wave_wind);
     float cell = 6.2831853 / wave_tile[tile];
-    float phillips = exp(-1 / (kk * wave_peak * kk * wave_peak)) / (kk * kk * kk * kk) * cosine * cosine
+    float phillips = exp(-1 / (kk * wave_peak * kk * wave_peak)) / (kk * kk * kk * kk) * 0.5 * (1 + wave_spread * (2 * cosine * cosine - 1))
         * exp(-kk * kk * wave_damping * wave_damping);
     return sqrt(wave_amplitude * phillips * 0.5) * cell;
 }

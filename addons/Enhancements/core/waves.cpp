@@ -21,7 +21,7 @@ namespace enhancements
         }
 
         // The slope variance a spectrum of scale 1 holds past wavenumber from, per meter: k^2 times Phillips' density
-        // over the plane, its cos^2 spreading giving pi around a circle, both of h(k)'s terms.
+        // over the plane, its spreading giving pi around a circle, both of h(k)'s terms.
         double variance_past(double from, double peak, double damping)
         {
             const int steps = 4000;
@@ -48,8 +48,8 @@ namespace enhancements
     namespace
     {
         // The tiles' texels' sum of k^power times each one's share of the variance, both of h(k)'s terms: power 2 the
-        // slopes', 0 the heights'.
-        double tiles_sum(const WaveConstants &c, int power)
+        // slopes', 0 the heights'. With a direction, the slope's along it instead: (k.d)^2 in place of k^2.
+        double tiles_sum(const WaveConstants &c, int power, const double *along = nullptr)
         {
             double sum = 0;
             for (uint32_t tile = 0; tile < kWaveTiles; tile++)
@@ -64,7 +64,9 @@ namespace enhancements
                         if (k < lo || k >= hi || k <= 0)
                             continue;
                         const double cosine = (kx * c.wind[0] + kz * c.wind[1]) / k;
-                        sum += 2 * std::pow(k, power) * c.amplitude * phillips(k, c.peak, c.damping) * cosine * cosine * cell * cell;
+                        const double lean = (1 + c.spread * (2 * cosine * cosine - 1)) / 2;
+                        const double weight = along ? (kx * along[0] + kz * along[1]) * (kx * along[0] + kz * along[1]) : std::pow(k, power);
+                        sum += 2 * weight * c.amplitude * phillips(k, c.peak, c.damping) * lean * cell * cell;
                     }
             }
             return sum;
@@ -75,6 +77,12 @@ namespace enhancements
 
     double wave_tiles_height_variance(const WaveConstants &c) { return tiles_sum(c, 0); }
 
+    double wave_tiles_variance_along(const WaveConstants &c, double x, double z)
+    {
+        const double along[2] = { x, z };
+        return tiles_sum(c, 2, along);
+    }
+
     WaveSpectrum wave_spectrum(float waves, float size, float wind_radians, double seconds)
     {
         WaveSpectrum s;
@@ -82,11 +90,13 @@ namespace enhancements
         size = std::max(size, 0.05f);
         for (uint32_t i = 0; i < kWaveTiles; i++)
             c.tile[i] = kWaveTileSides[i] * size;
-        // Each tile holds the waves from its predecessor's sixteenth up: sixteen texels or more a wave in every tile but
-        // the finest, which goes on to its Nyquist.
+        // Each tile holds the waves from its predecessor's thirty-second up: eight texels or more a wave in every tile but
+        // the finest, which goes on to its Nyquist. From the sixteenth, a tile's longest waves, which carry most of its
+        // slope, fit only twice into it, and the water repeated every 7.93 m and every 1.03 m in a visible lattice; now
+        // four times.
         c.band[0] = static_cast<float>(2 * kPi / c.tile[0]);
-        c.band[1] = static_cast<float>(2 * kPi * 16 / c.tile[0]);
-        c.band[2] = static_cast<float>(2 * kPi * 16 / c.tile[1]);
+        c.band[1] = static_cast<float>(2 * kPi * 32 / c.tile[0]);
+        c.band[2] = static_cast<float>(2 * kPi * 32 / c.tile[1]);
         c.wind[0] = std::cos(wind_radians);
         c.wind[1] = std::sin(wind_radians);
         const double wind = 2.0 * std::max(waves, 0.0f);
@@ -99,6 +109,12 @@ namespace enhancements
         s.target = static_cast<float>(0.003 * std::min(waves, 1.0f) + 0.00512 * wind);
         if (!(s.target > 0))
             return s;
+        // Their lean to the wind, from Cox and Munk's two parts of it: 0.00316 per meter a second along the wind, the calm
+        // part and 0.00192 per meter a second across it. Phillips' cos^2 held three times the slope along the wind as
+        // across it at any wind, and the crests lay in parallel lines; at 2 m/s the sea leans neither way, and at 6 m/s
+        // across is three quarters of along. A sea that would lean across the wind is taken as leaning neither way.
+        const double up = 0.00316 * wind, across = 0.003 * std::min(waves, 1.0f) + 0.00192 * wind;
+        c.spread = static_cast<float>(std::clamp(2 * (up - across) / (up + across), 0.0, 1.0));
         const double nyquist = kPi * kWaveTexels / c.tile[kWaveTiles - 1];
         c.amplitude = 1;
         const double held = wave_tiles_variance(c), past = variance_past(nyquist, c.peak, c.damping);

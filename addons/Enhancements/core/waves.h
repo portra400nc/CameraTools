@@ -19,7 +19,8 @@ namespace enhancements
         float tile[4] = {};
         float band[4] = {};
         float wind[2] = {};
-        float amplitude = 0, peak = 0, damping = 0, time = 0, omega_step = 0, pad = 0;
+        float amplitude = 0, peak = 0, damping = 0, time = 0, omega_step = 0;
+        float spread = 0;   // the waves' lean to the wind: (1 + spread cos 2a) / 2 at a from it, 1 being cos^2
     };
     static_assert(sizeof(WaveConstants) == 64, "waves_cs.hlsli's cbuffer");
 
@@ -38,6 +39,10 @@ namespace enhancements
 
     // The slope variance the tiles hold, texel by texel as the row pass sums it: with spectrum.hidden, its target.
     double wave_tiles_variance(const WaveConstants &constants);
+
+    // The slope variance the tiles hold along world direction (x, z), a unit vector: along the wind and across it, Cox and
+    // Munk's two.
+    double wave_tiles_variance_along(const WaveConstants &constants, double x, double z);
 
     // The height variance the tiles hold, in square meters, texel by texel as the column pass sums it.
     double wave_tiles_height_variance(const WaveConstants &constants);
