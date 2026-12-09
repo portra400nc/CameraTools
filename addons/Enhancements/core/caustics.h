@@ -12,6 +12,8 @@ namespace enhancements
     // As caustics.hlsli's: a tile's grid points a side, the points of its margin, the levels and the tiles a side of a
     // level's window.
     constexpr uint32_t kCausticPoints = 1024, kCausticMargin = 64, kCausticLevels = 8, kCausticWindow = 64;
+    // As caustics.hlsli's kCausticDepths: the sets of four depths a tile's map is drawn at, each set a drawing of its own.
+    constexpr uint32_t kCausticSets = 2;
     // Level 0's meters between grid points: twenty to a twenty-centimeter ripple, the shortest, and map texels half that,
     // a little wider than the sun's disc spreads a focus under a meter of water.
     constexpr float kCausticCell = 0.01f;
@@ -19,11 +21,13 @@ namespace enhancements
     struct CausticTile
     {
         uint32_t level = 0, column = 0, row = 0;    // its level, and its place in the level's window
-        bool operator==(const CausticTile &o) const { return level == o.level && column == o.column && row == o.row; }
+        uint32_t set = 0;                           // the depths it is drawn at (kCausticSets)
+        bool operator==(const CausticTile &o) const { return level == o.level && column == o.column && row == o.row && set == o.set; }
     };
 
     // The tiles a need map lists (caustic_need_vs.hlsl): kCausticWindow bytes a row, kCausticWindow rows a level, the
-    // levels in order, non-zero where a tile is needed. Finest level first, row by row. Empty when need has not that size.
+    // levels in order, then the same for each further depth set, non-zero where a tile is needed. Set by set, finest level
+    // first, row by row. Empty when need has not that size.
     std::vector<CausticTile> caustic_tiles(const std::vector<uint8_t> &need);
 
     // A tile's water_caustic_area: its first grid point's world x and z, its meters between grid points and its points a

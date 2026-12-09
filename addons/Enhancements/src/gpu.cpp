@@ -184,7 +184,7 @@ namespace enhancements
         float accum_partial;
         float cloud_shadow_map[4];  // cloud_shadows_ps.hlsl's map: center x and z, span, mode
         float water_caustic_area[4];
-        float water_caustic_depths[4];
+        float water_caustic_set[4]; // x: the depth set of the tile drawn (shaders/caustics.hlsli's kCausticDepths)
         float water_bed_traced;     // 1: the trace's gather carried the bed's light other than the sun's through the water
         float water_mirror_traced;  // 1: the reflection kernel traced the water's mirrored rays into reflect_sum (reflect.hlsli)
         float water_sparkles;       // 1: the glints' brightest facets drawn as points; 0: their mean
@@ -193,13 +193,10 @@ namespace enhancements
         float water_wave_shape[4];  // x: the meters above the level the waves' crests rarely pass (core/waves.h's crest)
         float water_cloud_map[4];   // cloud_shadow_map_'s center x and z, span and lowest base for the water; span 0 none
     };
-    // The caustics' tiles' four depths, in meters below the water (caustics.hlsli): a pond's shallows to its deep middle.
-    // A bed between two takes their light by its depth; past the last, the last's.
-    constexpr float kCausticDepths[4] = { 0.15f, 0.4f, 0.9f, 2.0f };
     // The caustics' tiles a frame draws: some 30 ms each on the Deck.
     constexpr size_t kCausticTilesAFrame = 6;
 
-    static_assert(sizeof(Constants) == 1184 && offsetof(Constants, water_cloud_map) == 1168 && offsetof(Constants, water_wave_shape) == 1152 && offsetof(Constants, water_caustic_tile) == 1136 && offsetof(Constants, water_bed_traced) == 1120 && offsetof(Constants, water_mirror_traced) == 1124 && offsetof(Constants, water_sparkles) == 1128 && offsetof(Constants, water_caustic_area) == 1088 && offsetof(Constants, cloud_shadow_map) == 1072 && offsetof(Constants, accum_lift) == 1020 && offsetof(Constants, accum_lift_depth) == 1040 && offsetof(Constants, accum_chromatic) == 1008 && offsetof(Constants, cloud_mid_coverage) == 960 && offsetof(Constants, water_clarity) == 864 && offsetof(Constants, sky_aerial) == 848 && offsetof(Constants, sky_vegetation) == 852 && offsetof(Constants, sky_toward_sun) == 736 && offsetof(Constants, sky_cloud_illuminance) == 844 && offsetof(Constants, cloud_prev_world_to_view) == 576 && offsetof(Constants, cloud_phase) == 704
+    static_assert(sizeof(Constants) == 1184 && offsetof(Constants, water_cloud_map) == 1168 && offsetof(Constants, water_wave_shape) == 1152 && offsetof(Constants, water_caustic_tile) == 1136 && offsetof(Constants, water_bed_traced) == 1120 && offsetof(Constants, water_mirror_traced) == 1124 && offsetof(Constants, water_sparkles) == 1128 && offsetof(Constants, water_caustic_area) == 1088 && offsetof(Constants, water_caustic_set) == 1104 && offsetof(Constants, cloud_shadow_map) == 1072 && offsetof(Constants, accum_lift) == 1020 && offsetof(Constants, accum_lift_depth) == 1040 && offsetof(Constants, accum_chromatic) == 1008 && offsetof(Constants, cloud_mid_coverage) == 960 && offsetof(Constants, water_clarity) == 864 && offsetof(Constants, sky_aerial) == 848 && offsetof(Constants, sky_vegetation) == 852 && offsetof(Constants, sky_toward_sun) == 736 && offsetof(Constants, sky_cloud_illuminance) == 844 && offsetof(Constants, cloud_prev_world_to_view) == 576 && offsetof(Constants, cloud_phase) == 704
         && sizeof(Constants) % 16 == 0 && offsetof(Constants, cloud_coverage) == 496 && offsetof(Constants, cloud_map_center) == 528
         && offsetof(Constants, cloud_toward_sun) == 560 && offsetof(Constants, tone_shadows) == 480 && offsetof(Constants, accum_gain) == 488 && offsetof(Constants, flare_sun_uv) == 456 && offsetof(Constants, wetness) == 408 && offsetof(Constants, shafts_anisotropy) == 432 && offsetof(Constants, label) == 272 && offsetof(Constants, sun_color) == 304
         && offsetof(Constants, sky_color) == 320 && offsetof(Constants, bloom_strength) == 352 && offsetof(Constants, sun_cascades) == 368
@@ -3785,12 +3782,11 @@ namespace enhancements
         k.water_caustic_tile[1] = caustic_anchor_[1];
         k.water_caustic_tile[2] = kCausticCell;
         k.water_caustic_tile[3] = 0;
-        std::memcpy(k.water_caustic_depths, kCausticDepths, sizeof k.water_caustic_depths);
         const char *moved = nullptr;
         if (caustic_step_ == CausticStep::need)
         {
             // A point a pixel and an instance (caustic_need_vs.hlsl), into the need map, which is read back frames later.
-            if (!caustic_need_.sync(d, Size { kCausticWindow, kCausticWindow * kCausticLevels }, DXGI_FORMAT_R8_UNORM))
+            if (!caustic_need_.sync(d, Size { kCausticWindow, kCausticWindow * kCausticLevels * kCausticSets }, DXGI_FORMAT_R8_UNORM))
                 return;
             {
                 StateGuard guard(context_.Get(), moved);
@@ -3871,6 +3867,7 @@ namespace enhancements
         const std::array<float, 4> area = caustic_area(tile, caustic_anchor_);
         std::memcpy(k.water_caustic_area, area.data(), sizeof k.water_caustic_area);
         k.water_caustic_tile[3] = static_cast<float>(tile.level);
+        k.water_caustic_set[0] = static_cast<float>(tile.set);
         const char *moved = nullptr;
         StateGuard guard(context_.Get(), moved);
         ID3D11DeviceContext1 *c = context_.Get();

@@ -27,6 +27,15 @@ float3 caustic_light_direction() { return sky_toward_sun.y > 0 ? sky_toward_sun 
 static const uint kCausticPoints = 1024;    // a tile's grid points a side
 static const uint kCausticMargin = 64;      // grid points around a tile's own square whose light lands in it
 static const uint kCausticLevels = 8;
+// The depths a tile's map lands the light at, in meters under the water, four to a set, one set to each drawing of a
+// tile: the map has four channels. A bed takes the set whose depths span its own and its light between the two nearest,
+// past the deepest the deepest's. With one set of 0.15 to 2 m, an 8 m bed took the 2 m light, focused by the short
+// ripples, where at 8 m only the long waves still focus and the light comes down about twice as even (photon trace of the
+// shot's waves, 2026-12-09).
+static const uint kCausticSets = 2;         // kCausticSets in core/caustics.h
+static const float4 kCausticDepths[kCausticSets] = { float4(0.15, 0.4, 0.9, 2.0), float4(2.0, 4.0, 8.0, 16.0) };
+
+uint caustic_set_of(float depth_m) { return depth_m < kCausticDepths[1].x ? 0u : 1u; }
 static const uint kCausticWindow = 64;      // tiles a side of a level's window around the anchor
 // A tile owns the entry points of its square, and those this share of its side past its edges, which may also lie in
 // its neighbor's: caustic_need_vs.hlsl lists both, and the frame-sized texture keeps the weights' sum to divide by.
@@ -46,6 +55,7 @@ struct CausticPixel
     float2 entry;
     float depth_m;
     float blur_m;       // the meters the pixel's footprint and the sun's disc spread the light over
+    uint set;           // the depth set its depth lies in (kCausticDepths)
     uint level;
     float upper;        // level + 1's weight; level's is 1 - upper
 };
@@ -66,6 +76,7 @@ bool caustic_pixel(Texture2D<float> depth, Texture2D<uint> marks, int2 pixel, ou
     if (!(o.depth_m > 0))
         return false;
     o.entry = bed_world.xz - flat_run(toward) * o.depth_m;
+    o.set = caustic_set_of(o.depth_m);
     // The sun's disc, half a degree across, spreads its focus over 0.0035 m a meter of water under the surface.
     float footprint = water_footprint(bed, sky_world_from_view(-normalize(bed)));
     o.blur_m = max(footprint, 0.0035 * o.depth_m);
