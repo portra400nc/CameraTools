@@ -62,7 +62,9 @@ MAX_GROUP_SHARED = 64 * 24 * 4 + 32 * 4
 # the next wave's Fresnel where it dips (reflect.hlsli), took the reflection kernel to 2,430.
 # Bending the trace's rays under water through a wave slope drawn from the waves' spread (trace_common.hlsli's
 # water_entry_of), so shadows on deep beds blur as under real waves, took the trace kernel to 51 and 1,878.
-KERNELS = (("trace_cs", 51, 1880), ("gather_cs", 61, 2620), ("reflect_cs", 53, 2430))
+# The light through the physical water in a traced shot, a ray a sample bent by a facet of the waves to the bed it meets
+# (refract_cs.hlsl), is its own kernel of one traversal and no lighting: 34 temporaries and 1,191 instructions.
+KERNELS = (("trace_cs", 51, 1880), ("gather_cs", 61, 2620), ("reflect_cs", 53, 2430), ("refract_cs", 34, 1200))
 
 
 def measure(asm):

@@ -17,6 +17,15 @@ namespace enhancements
         // The last slot of the counters' copy holds an anchored move's count of unseen pixels.
         constexpr UINT kHoleCountSlot = kCounterSlots - 1;
         static_assert(kAllCounters <= kHoleCountSlot);
+        // The refraction kernel's sums take the reflection kernel's UAV slot, u5, while it runs.
+        constexpr UINT kRefractSlot = 5;
+        // The cbuffer Reflect as the kernels read it: the reflections' constants, then the camera's scene to clip, the
+        // inverse of the trace's clip_rows, with which refract_cs.hlsl finds the frame's pixel of a bed its ray met.
+        struct ReflectUpload
+        {
+            ReflectConstants reflect;
+            float scene_to_clip[4][4] = {};
+        };
 
         HRESULT raw_buffer(ID3D11Device *device, UINT bytes, const void *data, ComPtr<ID3D11Buffer> &buffer, ComPtr<ID3D11ShaderResourceView> &srv)
         {
@@ -178,6 +187,9 @@ namespace enhancements
         reflect_sum_.Reset();
         reflect_sum_uav_.Reset();
         reflect_sum_srv_.Reset();
+        refract_sum_.Reset();
+        refract_sum_uav_.Reset();
+        refract_sum_srv_.Reset();
         gather_hit_.Reset();
         gather_sky_.Reset();
         gather_hit_uav_.Reset();
@@ -400,7 +412,7 @@ namespace enhancements
 
     bool TraceGpu::make_shader()
     {
-        if (cs_ && gather_cs_ && reflect_cs_ && reproject_cs_ && constants_ && gather_constants_ && lights_constants_ && reflect_constants_ && reproject_constants_)
+        if (cs_ && gather_cs_ && reflect_cs_ && refract_cs_ && reproject_cs_ && constants_ && gather_constants_ && lights_constants_ && reflect_constants_ && reproject_constants_)
             return true;
         HRESULT hr = device_->CreateComputeShader(kTraceCs, sizeof kTraceCs, nullptr, cs_.ReleaseAndGetAddressOf());
         if (SUCCEEDED(hr))
@@ -409,6 +421,8 @@ namespace enhancements
             hr = device_->CreateComputeShader(kGatherCs, sizeof kGatherCs, nullptr, gather_cs_.ReleaseAndGetAddressOf());
         if (SUCCEEDED(hr))
             hr = device_->CreateComputeShader(kReflectCs, sizeof kReflectCs, nullptr, reflect_cs_.ReleaseAndGetAddressOf());
+        if (SUCCEEDED(hr))
+            hr = device_->CreateComputeShader(kRefractCs, sizeof kRefractCs, nullptr, refract_cs_.ReleaseAndGetAddressOf());
         if (FAILED(hr))
         {
             fail("the trace kernels could not be made (" + hresult_text("CreateComputeShader", hr) + ")");
@@ -423,7 +437,7 @@ namespace enhancements
         desc.ByteWidth = sizeof(GatherConstants);
         if (SUCCEEDED(hr))
             hr = device_->CreateBuffer(&desc, nullptr, gather_constants_.ReleaseAndGetAddressOf());
-        desc.ByteWidth = sizeof(ReflectConstants);
+        desc.ByteWidth = sizeof(ReflectUpload);
         if (SUCCEEDED(hr))
             hr = device_->CreateBuffer(&desc, nullptr, reflect_constants_.ReleaseAndGetAddressOf());
         desc.ByteWidth = sizeof(GatherLights);
@@ -678,12 +692,13 @@ namespace enhancements
         return f;
     }
 
-    bool TraceGpu::sync(Size render, bool gathering, bool lit, bool reflecting)
+    bool TraceGpu::sync(Size render, bool gathering, bool lit, bool reflecting, bool refracting)
     {
         if (!history_ || render != size_)
         {
             free_moves();
             reflect_sum_.Reset();
+            refract_sum_.Reset();
             gather_hit_.Reset();
             gather_sky_.Reset();
             light_history_.Reset();
@@ -731,6 +746,17 @@ namespace enhancements
                 return false;
             }
         }
+        if (refracting && !refract_sum_)
+        {
+            const HRESULT hr = structured_buffer(device_.Get(), 16, render.width * render.height, refract_sum_, refract_sum_uav_, &refract_sum_srv_);
+            if (FAILED(hr))
+            {
+                refract_sum_.Reset();
+                fail("the water's refraction buffer of " + std::to_string(render.width) + "x" + std::to_string(render.height) + " could not be made ("
+                    + hresult_text("CreateBuffer", hr) + ")");
+                return false;
+            }
+        }
         // The lights' sums, the first time a frame traces lights: lights that change start the samples again, which clears them.
         if (lit && !light_history_)
         {
@@ -752,7 +778,10 @@ namespace enhancements
     {
         if (!water_marks)
             water_stamp = 0;
-        if (state_ != TraceState::ready || !sync(render, frame.gathering, frame.lights.info[0] != 0, frame.reflecting))
+        // The light through the water, where the reflections trace the water's: the refraction kernel reads the bed's light
+        // beside the mirrored rays.
+        const bool refracting = frame.reflecting && frame.reflect.params[2] > 0 && water_stamp != 0 && water_mirror != nullptr;
+        if (state_ != TraceState::ready || !sync(render, frame.gathering, frame.lights.info[0] != 0, frame.reflecting, refracting))
             return false;
         ID3D11DeviceContext1 *c = context_.Get();
         if (frame.reset)
@@ -761,6 +790,8 @@ namespace enhancements
             c->ClearUnorderedAccessViewUint(history_uav_.Get(), zero);
             if (reflect_sum_)
                 c->ClearUnorderedAccessViewUint(reflect_sum_uav_.Get(), zero);
+            if (refract_sum_)
+                c->ClearUnorderedAccessViewUint(refract_sum_uav_.Get(), zero);
             if (gather_hit_)
             {
                 c->ClearUnorderedAccessViewUint(gather_hit_uav_.Get(), zero);
@@ -893,7 +924,11 @@ namespace enhancements
                 fail("the reflections' constants could not be written (" + hresult_text("Map", hr) + ")");
                 return false;
             }
-            std::memcpy(mapped.pData, &frame.reflect, sizeof frame.reflect);
+            ReflectUpload sent;
+            sent.reflect = frame.reflect;
+            if (const std::optional<ReprojectConstants> camera = reproject_constants(frame.constants, frame.constants))
+                std::memcpy(sent.scene_to_clip, camera->from_clip, sizeof sent.scene_to_clip);
+            std::memcpy(mapped.pData, &sent, sizeof sent);
             c->Unmap(reflect_constants_.Get(), 0);
             uploaded_reflect_ = frame.reflect;
         }
@@ -942,6 +977,14 @@ namespace enhancements
                 for (uint32_t ray = 0; ray < static_cast<uint32_t>(frame.reflect.params[3]); ray++)
                     c->DispatchIndirect(hole_args_.Get(), 0);
             }
+            if (refracting)
+            {
+                c->CSSetShader(refract_cs_.Get(), nullptr, 0);
+                c->CSSetUnorderedAccessViews(kRefractSlot, 1, refract_sum_uav_.GetAddressOf(), nullptr);
+                for (uint32_t ray = 0; ray < static_cast<uint32_t>(frame.reflect.params[3]); ray++)
+                    c->DispatchIndirect(hole_args_.Get(), 0);
+                c->CSSetUnorderedAccessViews(kRefractSlot, 1, &uavs[kRefractSlot], nullptr);
+            }
             c->End(flight.end.Get());
             c->Flush();
         }
@@ -970,6 +1013,14 @@ namespace enhancements
                 c->CSSetShader(reflect_cs_.Get(), nullptr, 0);
                 for (uint32_t ray = 0; ray < static_cast<uint32_t>(frame.reflect.params[3]); ray++)
                     c->Dispatch(kGroupsPerTile, parts[i].count, 1);
+            }
+            if (refracting)
+            {
+                c->CSSetShader(refract_cs_.Get(), nullptr, 0);
+                c->CSSetUnorderedAccessViews(kRefractSlot, 1, refract_sum_uav_.GetAddressOf(), nullptr);
+                for (uint32_t ray = 0; ray < static_cast<uint32_t>(frame.reflect.params[3]); ray++)
+                    c->Dispatch(kGroupsPerTile, parts[i].count, 1);
+                c->CSSetUnorderedAccessViews(kRefractSlot, 1, &uavs[kRefractSlot], nullptr);
             }
             if (i == 0)
                 c->End(flight.end.Get());

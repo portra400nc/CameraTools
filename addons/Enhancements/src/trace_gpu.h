@@ -127,6 +127,8 @@ namespace enhancements
             ID3D11ShaderResourceView *stencil, ID3D11ShaderResourceView *smoothness = nullptr, ID3D11ShaderResourceView *material = nullptr,
             ID3D11ShaderResourceView *water_marks = nullptr, uint32_t water_stamp = 0, ID3D11ShaderResourceView *water_mirror = nullptr);
         ID3D11ShaderResourceView *reflect_sum_srv() const { return reflect_sum_srv_.Get(); }
+        // The light through the physical water, refract_cs.hlsl's sums, while the reflections trace the water's.
+        ID3D11ShaderResourceView *refract_sum_srv() const { return refract_sum_srv_.Get(); }
         ID3D11Buffer *reflect_constants() const { return reflect_constants_.Get(); }
 
         ID3D11ShaderResourceView *history_srv() const { return history_srv_.Get(); }
@@ -185,7 +187,7 @@ namespace enhancements
         bool copy_depth(ID3D11ShaderResourceView *depth, ComPtr<ID3D11Texture2D> &to, ComPtr<ID3D11ShaderResourceView> &to_srv);
         // Frees a move's copies and the kept depth, which follow the history's size.
         void free_moves();
-        bool sync(Size render, bool gathering, bool lit, bool reflecting);
+        bool sync(Size render, bool gathering, bool lit, bool reflecting, bool refracting);
 
         // One dispatch's measurements in flight.
         struct Flight
@@ -210,10 +212,10 @@ namespace enhancements
 
         ComPtr<ID3D11Device> device_;
         ComPtr<ID3D11DeviceContext1> context_;
-        ComPtr<ID3D11ComputeShader> cs_, gather_cs_, reflect_cs_;
-        ComPtr<ID3D11Buffer> reflect_sum_, reflect_constants_;
-        ComPtr<ID3D11UnorderedAccessView> reflect_sum_uav_;
-        ComPtr<ID3D11ShaderResourceView> reflect_sum_srv_;
+        ComPtr<ID3D11ComputeShader> cs_, gather_cs_, reflect_cs_, refract_cs_;
+        ComPtr<ID3D11Buffer> reflect_sum_, reflect_constants_, refract_sum_;
+        ComPtr<ID3D11UnorderedAccessView> reflect_sum_uav_, refract_sum_uav_;
+        ComPtr<ID3D11ShaderResourceView> reflect_sum_srv_, refract_sum_srv_;
         ReflectConstants uploaded_reflect_;
         ComPtr<ID3D11Buffer> constants_, gather_constants_, lights_constants_;
         ComPtr<ID3D11Buffer> node_buffer_, triangle_buffer_, alpha_buffer_;

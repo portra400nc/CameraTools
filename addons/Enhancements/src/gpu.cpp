@@ -1215,6 +1215,7 @@ namespace enhancements
             return std::nullopt;
         // The water's traced mirrored rays, for the water drawn later in the frame.
         mirror_sums_ = frame.reflecting && frame.reflect.params[2] > 0 ? trace.reflect_sum_srv() : nullptr;
+        refract_sums_ = mirror_sums_ ? trace.refract_sum_srv() : nullptr;
         mirror_frame_ = mirror_sums_ ? frame_ : UINT64_MAX;
 
         // The sun's visibility only where there is a sun to be visible; without one the game's mask stays. While it gathers
@@ -3578,7 +3579,7 @@ namespace enhancements
                 k.cloud_toward_sun[i] = cloud_shadow_toward_[i];
         }
         if (!water_marks_.sync(device_.Get(), map.render, DXGI_FORMAT_R32_UINT, false, true)
-            || !water_mirror_.sync(device_.Get(), map.render, DXGI_FORMAT_R32_UINT, false, true))
+            || !water_mirror_.sync(device_.Get(), map.render, DXGI_FORMAT_R32G32_UINT, false, true))
             return false;
         // run_sky draws a traced shot's caustics after the frame's last water draw with these constants, for later frames' water.
         if (!caustic_constants_)
@@ -3615,6 +3616,7 @@ namespace enhancements
         ours[26] = water_bed_copied_ ? water_albedo_.srv() : nullptr;
         ours[27] = water_bed_copied_ ? water_irradiance_.srv() : nullptr;
         ours[28] = mirror_frame_ == frame_ ? mirror_sums_.Get() : nullptr;
+        ours[34] = mirror_frame_ == frame_ ? refract_sums_.Get() : nullptr;
         ours[29] = water_depth_copied_ ? water_depth_.stencil_srv() : nullptr;
         ours[5] = shaded ? sun_atlas_.srv() : nullptr;
         for (UINT i = 0; i < kWaveTiles; i++)

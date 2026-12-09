@@ -17,7 +17,7 @@
 #include "sky_camera.hlsli"
 #include "water_surface.hlsli"
 #include "caustics.hlsli"
-#include "reflect_common.hlsli"
+#include "refract_common.hlsli"
 #include "water_fresnel.hlsli"
 
 Texture2D<float> game_depth : register(t0);         // the game's own copy of the opaque scene's depth, which its water reads
@@ -34,6 +34,7 @@ Texture2D<float2> caustics_seen : register(t25);    // caustic_resolve_ps.hlsl's
 Texture2D<float4> bed_albedo : register(t26);       // the game's albedo as the first water draw found it, as stored
 Texture2D<float3> bed_irradiance : register(t27);   // the game's diffuse irradiance as the first water draw found it
 StructuredBuffer<float4> mirror_sums : register(t28); // the reflection kernel's reflect_sum, water_mirror_traced set
+StructuredBuffer<float4> refract_sums : register(t34); // the refraction kernel's refract_sum (refract_cs.hlsl), with them
 Texture2D<uint2> scene_stencil : register(t29);     // the game's stencil as the first water draw found it, in .g
 SamplerState linear_wrap : register(s3);
 Texture2D<float2> cloud_shadow : register(t33);  // cloud_shadows_ps.hlsl's map, where water_cloud_map.z is not 0
@@ -428,7 +429,8 @@ bool hidden_bed(int2 pixel, float level, out float3 color, out float3 unlit, out
     return true;
 }
 
-RWTexture2D<uint> water_mirror : register(u6); // the ray each pixel's water mirrors, as mirror_bits_of packs it, for the trace
+RWTexture2D<uint2> water_mirror : register(u6); // for the trace: the ray each pixel's water mirrors, as mirror_bits_of packs
+                                                // it, and in a traced shot its bed's light under the water, as bed_bits_of does
 RWTexture2D<uint> water_marks : register(u7);  // the frame (top 8 bits) and depth (low 24) of the water each pixel took
 
 // The main light at the surface itself, from the game's sun atlas, where the surface at the device depth z over uv lies
@@ -465,6 +467,73 @@ float surface_sun(float2 uv, float z)
     if (-view.z > game_b0[10].x)
         return -1;
     return atlas_sun(game_world(view));
+}
+
+// The frame lights the bed with no water over it, as a path tracer does when water lets its shadow rays through:
+// its light is taken apart into the light's share and the rest, and each put back as the water passes it on. The
+// rest is what the game's combine pass lit the bed with apart from the light: its albedo times the diffuse
+// irradiance times the occlusion (the shadow mask's .y), the sky's and the bounce's light, which a traced shot
+// writes there too. The light's share is all the bed shows besides, so a bed the frame shaded keeps the game's
+// shade. The waves and ripples focus the light into caustics (caustics.hlsli), it loses what Fresnel reflects as
+// it enters, and the water absorbs it on the way down as on the way up; the rest comes from every side through the
+// surface, about 1.15 depths of water on average, and loses some 7% to Fresnel. A traced shot's shadows already
+// follow the light bent through the surface. Without the game's albedo and irradiance, the light's share is the
+// sun's and the sky's model.
+float3 relit_bed(int2 bed_pixel, float3 bed, bool filled, float3 filled_unlit, float depth_m, float level, float3 absorb, float3 toward_light,
+    float3 flat, float3 light, float sky_seen)
+{
+    uint2 mask_size;
+    shadow_mask.GetDimensions(mask_size.x, mask_size.y);
+    float2 bed_mask = mask_size.x > 0 ? shadow_mask.Load(int3(bed_pixel, 0)) : 1;
+    float3 rest_factor = exp(-absorb * depth_m * 1.15) * 0.934;
+    float light_factor = 0;
+    if (toward_light.y > 0.05)
+    {
+        // The caustics at the bed pixel (caustics.hlsli): a traced shot's, which hold the sum of their weights in .y;
+        // without them, as through flat water.
+        float bed_at = game_depth.Load(int3(bed_pixel, 0));
+        float3 bed_view = view_position((float2(bed_pixel) + 0.5) * render_size.zw, bed_at);
+        float3 bed_rel = sky_world_from_view(bed_view);
+        float2 seen = caustics_seen.Load(int3(bed_pixel, 0));
+        float focus = seen.y > 0.5 ? seen.x / seen.y : 1;
+        float enter = 1 - water_fresnel_of(toward_light.y);
+        // What floats overhead holds the light back, tested at four points over the pixel's patch of bed, so a shadow's
+        // edge takes the share of the patch it covers instead of a staircase of whole pixels.
+        float held = 0;
+        if (bed_at > 0)
+        {
+            float quarter = 0.25 * length(bed_rel) / max(projection_scale, 1);
+            [unroll] for (uint h = 0; h < 4; h++)
+            {
+                float2 o = float2(h & 1 ? quarter : -quarter, h & 2 ? quarter : -quarter);
+                held += floater_over(bed_rel + float3(o.x, 0, o.y), level, flat) ? 0.25 : 0;
+            }
+        }
+        light_factor = (1 - held) * focus * enter;
+    }
+    float3 light_through = light_factor * exp(-absorb * depth_m / max(-flat.y, 0.05));
+    uint2 albedo_size;
+    bed_albedo.GetDimensions(albedo_size.x, albedo_size.y);
+    if (albedo_size.x > 0)
+    {
+        // The game's shade keeps a share of the light's: on the shrine pond's sand in the morning the bed in
+        // shade showed some 0.45 times its rest besides the rest, the sunlit bed some 4 times, and at dusk, with
+        // the sun low, neither showed any. That share is all a bed under a floater keeps, as under a cliff: cut
+        // too, a petal's shadow came out darker than the cliff's shade and darkened that shade again. It reaches
+        // the bed like the rest, from every side.
+        float3 rest = min(filled ? filled_unlit : unlit_scene(bed_pixel), bed);
+        float3 shade = (bed - rest) * kGameShade / lerp(kGameShade, 1, bed_mask.x);
+        // A traced shot's gather carried the rest through the water already, path by path (gather.hlsli).
+        float3 rest_through = water_bed_traced > 0.5 ? 1 : rest_factor;
+        bed = rest * rest_through + shade * rest_factor + (bed - rest - shade) * light_through;
+    }
+    else
+    {
+        float3 sky_light = air_light(float3(0, 1, 0)) * kSkyPi * sky_seen;
+        float3 direct = light * max(toward_light.y, 0) * bed_mask.x;
+        bed *= (direct * light_through + sky_light * rest_factor) / max(direct + sky_light, 1e-9);
+    }
+    return bed;
 }
 
 // The water a view ray crosses to the bed past which the bed is not drawn: even clear water passes under a tenth of its
@@ -521,7 +590,7 @@ float4 main(float4 position : SV_Position) : SV_Target0
     float dips = 1 / (1 + exp(-1.702 * (rise - r_world.y) / (sqrt(2 * hidden) + 1e-3)));
     float mirror_kept = 1 - dips * (1 - water_fresnel_of(abs(r_world.y)));
     // The trace takes the ray as the waves mirror it, dips and all: each of its samples does its own.
-    water_mirror[pixel] = mirror_bits_of(r_world, hidden);
+    uint mirror_bits = mirror_bits_of(r_world, hidden);
     r_world.y = max(r_world.y, rise);
     r_world = normalize(r_world);
     float3 r = sky_view_from_world(r_world);
@@ -744,68 +813,22 @@ float4 main(float4 position : SV_Position) : SV_Target0
     }
     float3 here = scene.Load(int3(pixel, 0));
     float3 bed = filled ? filled_color : scene.Load(int3(bed_pixel, 0));
-    // The frame lights the bed with no water over it, as a path tracer does when water lets its shadow rays through:
-    // its light is taken apart into the light's share and the rest, and each put back as the water passes it on. The
-    // rest is what the game's combine pass lit the bed with apart from the light: its albedo times the diffuse
-    // irradiance times the occlusion (the shadow mask's .y), the sky's and the bounce's light, which a traced shot
-    // writes there too. The light's share is all the bed shows besides, so a bed the frame shaded keeps the game's
-    // shade. The waves and ripples focus the light into caustics (caustics.hlsli), it loses what Fresnel reflects as
-    // it enters, and the water absorbs it on the way down as on the way up; the rest comes from every side through the
-    // surface, about 1.15 depths of water on average, and loses some 7% to Fresnel. A traced shot's shadows already
-    // follow the light bent through the surface. Without the game's albedo and irradiance, the light's share is the
-    // sun's and the sky's model.
     if (shallow && !character_body)
+        bed = relit_bed(bed_pixel, bed, filled, filled_unlit, depth_m, level, absorb, toward_light, flat, light, sky_seen);
+    // A traced shot's refraction kernel reads the light of the bed straight under each pixel, relit as deep as it lies,
+    // where its rays bent by the waves meet that bed. A character's body keeps the game's light.
+    uint bed_bits = 0;
+    if (water_bed_traced > 0.5 && bed_depth > 0)
     {
-        float2 bed_mask = mask_size.x > 0 ? shadow_mask.Load(int3(bed_pixel, 0)) : 1;
-        float3 rest_factor = exp(-absorb * depth_m * 1.15) * 0.934;
-        float light_factor = 0;
-        if (toward_light.y > 0.05)
+        float3 own = scene.Load(int3(pixel, 0));
+        if (!character_body)
         {
-            // The caustics at the bed pixel (caustics.hlsli): a traced shot's, which hold the sum of their weights in .y;
-            // without them, as through flat water.
-            float bed_at = game_depth.Load(int3(bed_pixel, 0));
-            float3 bed_view = view_position((float2(bed_pixel) + 0.5) * render_size.zw, bed_at);
-            float3 bed_rel = sky_world_from_view(bed_view);
-            float2 seen = caustics_seen.Load(int3(bed_pixel, 0));
-            float focus = seen.y > 0.5 ? seen.x / seen.y : 1;
-            float enter = 1 - water_fresnel_of(toward_light.y);
-            // What floats overhead holds the light back, tested at four points over the pixel's patch of bed, so a shadow's
-            // edge takes the share of the patch it covers instead of a staircase of whole pixels.
-            float held = 0;
-            if (bed_at > 0)
-            {
-                float quarter = 0.25 * length(bed_rel) / max(projection_scale, 1);
-                [unroll] for (uint h = 0; h < 4; h++)
-                {
-                    float2 o = float2(h & 1 ? quarter : -quarter, h & 2 ? quarter : -quarter);
-                    held += floater_over(bed_rel + float3(o.x, 0, o.y), level, flat) ? 0.25 : 0;
-                }
-            }
-            light_factor = (1 - held) * focus * enter;
+            float own_depth = max(level - sky_world_from_view(view_position(uv, bed_depth)).y, 0);
+            own = relit_bed(pixel, own, false, 0, own_depth, level, absorb, toward_light, flat, light, sky_seen);
         }
-        float3 light_through = light_factor * exp(-absorb * depth_m / max(-flat.y, 0.05));
-        uint2 albedo_size;
-        bed_albedo.GetDimensions(albedo_size.x, albedo_size.y);
-        if (albedo_size.x > 0)
-        {
-            // The game's shade keeps a share of the light's: on the shrine pond's sand in the morning the bed in
-            // shade showed some 0.45 times its rest besides the rest, the sunlit bed some 4 times, and at dusk, with
-            // the sun low, neither showed any. That share is all a bed under a floater keeps, as under a cliff: cut
-            // too, a petal's shadow came out darker than the cliff's shade and darkened that shade again. It reaches
-            // the bed like the rest, from every side.
-            float3 rest = min(filled ? filled_unlit : unlit_scene(bed_pixel), bed);
-            float3 shade = (bed - rest) * kGameShade / lerp(kGameShade, 1, bed_mask.x);
-            // A traced shot's gather carried the rest through the water already, path by path (gather.hlsli).
-            float3 rest_through = water_bed_traced > 0.5 ? 1 : rest_factor;
-            bed = rest * rest_through + shade * rest_factor + (bed - rest - shade) * light_through;
-        }
-        else
-        {
-            float3 sky_light = air_light(float3(0, 1, 0)) * kSkyPi * sky_seen;
-            float3 direct = light * max(toward_light.y, 0) * bed_mask.x;
-            bed *= (direct * light_through + sky_light * rest_factor) / max(direct + sky_light, 1e-9);
-        }
+        bed_bits = bed_bits_of(own);
     }
+    water_mirror[pixel] = uint2(mirror_bits, bed_bits);
     // The water's own color: the sky's and the light's scattered back by the water it lies in. The light's is scattered
     // back by the whole column the view crosses, each point of it lit along the light's bent way up to the surface: taken
     // at the view's own point on the surface, a deck's shadow cut the glow at the shadow's sharp edge on the surface,
@@ -842,6 +865,29 @@ float4 main(float4 position : SV_Position) : SV_Target0
         + glint(n_world, v_world, sky_toward_moon, moon, hidden, curved, world.xz, pixel_m, stretch, level_view, 0x297A2D39u));
     // The blend adds the change the water makes to the opaque scene, so what the game drew over that scene first, such as
     // ice it sorts before the water in some frames and after it in others, stays as it was.
-    float3 water = min(mirrored + glints + (1 - fresnel) * (body + bed * through), 60000);
+    // The bed's light leaves the water into the wider cone above it, its radiance 1 / n^2 of what it was under the
+    // water. Left out, the bed showed 0.8 stops brighter than Cycles'.
+    float3 transmitted = (1 - fresnel) * bed * through / (kWaterIor * kWaterIor);
+    // A traced shot's refracted rays, pooled over the water pixels 1 around as the mirrored rays are. The share of
+    // their samples that met a bed the frame hides keeps the bent ray's light.
+    if (water_mirror_traced > 0.5)
+    {
+        float3 pooled = 0;
+        float count = 0, seen = 0;
+        [unroll] for (int y = -1; y <= 1; y++)
+        {
+            [unroll] for (int x = -1; x <= 1; x++)
+            {
+                int2 q = clamp(int2(pixel) + int2(x, y), 0, int2(render_size.xy) - 1);
+                float4 t = refract_sums[uint(q.y) * uint(render_size.x) + uint(q.x)];
+                pooled += t.rgb;
+                count += refract_count_of(t.w);
+                seen += refract_seen_of(t.w);
+            }
+        }
+        if (count > 0)
+            transmitted = pooled / count + (1 - seen / count) * transmitted;
+    }
+    float3 water = min(mirrored + glints + (1 - fresnel) * body + transmitted, 60000);
     return float4(water - here, 0);
 }

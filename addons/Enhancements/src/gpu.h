@@ -683,7 +683,7 @@ namespace enhancements
 
     private:
         // The pixel shader resource slots a draw of the game's binds, which draw_in_place saves and puts back.
-        static constexpr UINT kGameSlots = 34;
+        static constexpr UINT kGameSlots = 35;
         // The stops the last tone map added, or null when it metered none.
         ID3D11ShaderResourceView *last_auto_exposure() const { return exposure_kept_ ? exposure_[exposure_at_ ^ 1].srv() : nullptr; }
         // Draws the game's draw with ps and srvs (kGameSlots of them) and our samplers and constants, at blend, or at the
@@ -790,8 +790,10 @@ namespace enhancements
         bool water_depth_copied_ = false;
         bool water_bed_copied_ = false;         // water_albedo_ and water_irradiance_ hold water_frame_'s albedo and diffuse irradiance
         Scratch water_marks_;
-        Scratch water_mirror_;                  // R32_UINT: the ray each water pixel mirrors (reflect_common.hlsli), beside its mark
+        Scratch water_mirror_;                  // R32G32_UINT: the ray each water pixel mirrors (reflect_common.hlsli) and, in a
+                                                // traced shot, its bed's light (refract_common.hlsli), beside its mark
         ComPtr<ID3D11ShaderResourceView> mirror_sums_;  // the trace's reflect_sum while it traces the water's mirrored rays
+        ComPtr<ID3D11ShaderResourceView> refract_sums_; // and its refract_sum, the light through the water
         uint64_t mirror_frame_ = UINT64_MAX;    // the frame whose trace set mirror_sums_
         // A traced shot's caustics (caustics.hlsli), drawn in run_sky after the frame's last water draw, over some frames:
         // the need map of the tiles the frame's pixels need, read back, then a few tiles a frame, each caustic_runs_ps.hlsl's
