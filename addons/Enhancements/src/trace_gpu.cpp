@@ -1217,7 +1217,7 @@ namespace enhancements
             return false;
         if (light_history_ && uploaded_lights_.info[0] != 0 && FAILED(staging_buffer(device_.Get(), 16, size_.width * size_.height, p->light_history)))
             return false;
-        const bool reflected = reflect_sum_ && uploaded_reflect_.params[1] > 0;
+        const bool reflected = reflect_sum_ && (uploaded_reflect_.params[1] > 0 || uploaded_reflect_.params[2] > 0);
         if (reflected && FAILED(staging_buffer(device_.Get(), 16, size_.width * size_.height, p->reflect)))
             return false;
         if (p->save.gathering && (FAILED(staging_buffer(device_.Get(), 16, size_.width * size_.height, p->gather_hit))

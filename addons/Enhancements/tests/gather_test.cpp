@@ -841,19 +841,41 @@ int main()
             }
             return world ? sum : std::array<float, 4> { -1, -1, -1, -1 };
         };
+        // A still water sample's share: the Fresnel at the normal between the view of pixel (4, 4), half a pixel off the
+        // camera's axis, and the mirrored ray; one that dips under the 0.5 rise of a view from nearly straight above takes
+        // the next wave's Fresnel too and climbs to it.
+        const Vec3 forward = unit({ 0.05f, -1, 0.02f }), up = unit({ 0, 0.02f, 1 }), right = cross(up, forward);
+        const Vec3 seen = unit({ -(right[0] * 0.125f - up[0] * 0.125f + forward[0]), -(right[1] * 0.125f - up[1] * 0.125f + forward[1]),
+            -(right[2] * 0.125f - up[2] * 0.125f + forward[2]) });
+        const auto mirror_weight = [&seen](const Vec3 &toward) {
+            const auto fresnel = [](double air_cos) {
+                const double c = std::min(std::max(air_cos, 1e-4), 1.0), n = 1.333, t = std::sqrt(std::max(1 - (1 - c * c) / (n * n), 0.0));
+                const double rs = (c - n * t) / (c + n * t), rp = (n * c - t) / (n * c + t);
+                return 0.5 * (rs * rs + rp * rp);
+            };
+            const Vec3 v = seen, d = unit(toward), n = unit({ v[0] + d[0], v[1] + d[1], v[2] + d[2] });
+            double w = fresnel(dot(v, n));
+            if (d[1] < 0.5f * v[1])
+                w *= fresnel(std::abs(d[1]));
+            return static_cast<float>(w);
+        };
+        const float card_weight = mirror_weight({ 1, 0.3f, 0 }), open_weight = mirror_weight({ -0.2f, 1, 0.1f });
         const std::array<float, 4> card = run({ 1, 0.3f, 0 }, water), open = run({ -0.2f, 1, 0.1f }, water);
-        check("over the water a mirrored ray toward a card meets it every sample and brings its ambient light, its 16 hits of 16 in w",
-            card[3] == -(1 + 16 + 4096 * 16) && near(card[0] / 16, 0.25f, 1e-3f));
-        std::printf("INFO a mirrored ray toward the sky brings %.4f a sample\n", open[0] / 16);
-        check("one toward the sky brings the sky map's 0.7 each of its 16 samples, all counted as met",
-            open[3] == -(1 + 16 + 4096 * 16) && near(open[0] / 16, 0.7f, 1e-3f));
+        std::printf("INFO a mirrored ray toward a card brings %.5f a sample (want %.5f), toward the sky %.5f (want %.5f)\n", card[0] / 16,
+            0.25f * card_weight, open[0] / 16, 0.7f * open_weight);
+        check("over the water a mirrored ray toward a card meets it every sample and brings its ambient light times its Fresnel, its 16 hits of 16 in w",
+            card[3] == -(1 + 16 + 4096 * 16) && near(card[0] / 16, 0.25f * card_weight, 0.02f * 0.25f * card_weight));
+        check("one toward the sky brings the sky map's 0.7 times its Fresnel each of its 16 samples, all counted as met",
+            open[3] == -(1 + 16 + 4096 * 16) && near(open[0] / 16, 0.7f * open_weight, 0.02f * 0.7f * open_weight));
         // The half card at x = -3 covers z >= 0 up to 10 m; the ray meets its plane at z = -0.06.
         const Vec3 past_edge = { -1, 1, -0.02f };
         const std::array<float, 4> still = run(past_edge, water, 0, 64), rough = run(past_edge, water, 0.01f, 64);
-        // Each sample brings the card's 0.25 or the sky's 0.7, so the light tells how many met the card.
-        const float rough_hits = (0.7f - rough[0] / 64) / (0.7f - 0.25f) * 64;
+        // Each sample brings the card's 0.25 or the sky's 0.7 times about the same Fresnel, so the light tells how many met
+        // the card.
+        const float edge_weight = mirror_weight(past_edge), rough_hits = (0.7f - rough[0] / 64 / edge_weight) / (0.7f - 0.25f) * 64;
         std::printf("INFO rough water past a card's edge: %.1f of 64 samples meet it\n", rough_hits);
-        check("still water mirrors a ray 6 cm past a card's edge past it every sample, to the sky", near(still[0] / 64, 0.7f, 1e-3f));
+        check("still water mirrors a ray 6 cm past a card's edge past it every sample, to the sky",
+            near(still[0] / 64, 0.7f * edge_weight, 0.02f * 0.7f * edge_weight));
         check("rough water of slope variance 0.01 meets the card with some samples, not all", rough_hits >= 12 && rough_hits <= 44
             && rough[3] == -(1 + 64 + 4096 * 64));
         check("without the water's flag a pixel under it takes no sample", run({ 1, 0.3f, 0 }, ReflectConstants {})[0] == -1);
@@ -883,10 +905,12 @@ int main()
                 by_hybrid = reflect_pixel(facing, f.image, c, hybrid, water, black, 4, 4, by_hybrid).sum;
                 by_physical = reflect_pixel(facing, f.image, c, physical, water, black, 4, 4, by_physical).sum;
             }
-            std::printf("INFO a mirrored ray's wall between walls: hybrid %.4f, physical at strength 3 %.4f\n", by_hybrid[0] / 64, by_physical[0] / 64);
-            check("a mirrored ray's hit takes the hybrid's light at the hit, 0.25, and the physical method's bounce from the other wall times "
-                  "the strength, 0.75 less the rays that pass its edges",
-                near(by_hybrid[0] / 64, 0.25f, 1e-3f) && by_physical[0] / 64 > 0.72f && by_physical[0] / 64 <= 0.75f + 1e-4f);
+            std::printf("INFO a mirrored ray's wall between walls, over its Fresnel: hybrid %.4f, physical at strength 3 %.4f\n",
+                by_hybrid[0] / 64 / card_weight, by_physical[0] / 64 / card_weight);
+            check("a mirrored ray's hit takes, times its Fresnel, the hybrid's light at the hit, 0.25, and the physical method's bounce from "
+                  "the other wall times the strength, 0.75 less the rays that pass its edges",
+                near(by_hybrid[0] / 64, 0.25f * card_weight, 0.02f * 0.25f * card_weight) && by_physical[0] / 64 > 0.72f * card_weight * 0.98f
+                && by_physical[0] / 64 <= 0.75f * card_weight * 1.02f);
             ReflectConstants none;
             GatherSettings stronger = method;
             stronger.strength = 4;

@@ -77,20 +77,44 @@ GatherData reflect_pixel_of(int2 pixel, uint index, uint lane)
         o = p + ng * (0.02f + 1.0e-4f * dist);
         d = n * (2.0f * dot(view, n)) - view;
     }
+    // A water sample's share of the pixel's light: the Fresnel of its facet, as much of it as the view sees, and the
+    // next wave's Fresnel where it dips under. water_ps took one Fresnel at the pixel's mean normal for every facet, and
+    // the samples' sky clamped up to the low horizon where they dipped, both from the GGX lobe's long tail: the low open
+    // water mirrored 0.7 stops less than real waves (2026-12-09, tests/water_optics_reference.py).
+    float weight = 1.0f;
+    float nv = max(dot(view, n), 1.0e-4f);
+    if (r.world == 2u)
+        weight = water_fresnel_of(nv);
     if (a2 > 0.0f)
     {
         float2 u = sequence_point_of(seed, salt, index);
-        float c = sqrt((1.0f - u.x) / (1.0f + (a2 - 1.0f) * u.x));
+        // The waves' slopes under a pixel are Gaussian, Beckmann's facets of mean square slope a2; the world's GGX.
+        float c = r.world == 2u ? rsqrt(1.0f - a2 * log(max(1.0f - u.x, 1.0e-7f))) : sqrt((1.0f - u.x) / (1.0f + (a2 - 1.0f) * u.x));
         float sine = sqrt(max(0.0f, 1.0f - c * c));
         float phi = 6.28318531f * u.y;
         Basis b = basis_of(n);
         float3 m = b.t * (sine * cos(phi)) + b.b * (sine * sin(phi)) + n * c;
         float vm = dot(view, m);
+        if (r.world == 2u)
+        {
+            // Facets drawn by their area, D cos; the view sees each by its v.m over the pixel's v.n, less what the
+            // facets before it mask (Smith's G1 for Beckmann).
+            float a = nv / (sqrt(a2 * max(1.0f - nv * nv, 1.0e-8f)));
+            float g1 = a < 1.6f ? (3.535f * a + 2.181f * a * a) / (1.0f + 2.276f * a + 2.577f * a * a) : 1.0f;
+            weight = vm > 0.0f ? water_fresnel_of(vm) * g1 * vm / (nv * c) : 0.0f;
+        }
         if (vm > 0.0f || r.world == 1u)
             d = m * (2.0f * vm) - view;
     }
     if (r.world == 2u)
-        d.y = max(d.y, 0.5f * max(view.y, 0.0f));
+    {
+        float rise = 0.5f * max(view.y, 0.0f);
+        if (d.y < rise)
+        {
+            weight *= water_fresnel_of(abs(d.y) / max(length(d), 1.0e-6f));
+            d.y = max(-d.y, rise);
+        }
+    }
     else
     {
         float below = dot(d, ng);
@@ -103,8 +127,10 @@ GatherData reflect_pixel_of(int2 pixel, uint index, uint lane)
     // the trace shaded stood in the water as the game lit it, its posts' reflections as bright as the open water's
     // (2026-12-07).
     bool pictures = gather_counts.z == kGatherHybrid;
-    return gather_ray_of(r, o, d, eye, seed, index, float2(reflect_params.y, gather_sun.w), pictures ? 1u : max(gather_counts.y, 1u) + 1u, 1.0f,
+    GatherData g = gather_ray_of(r, o, d, eye, seed, index, float2(reflect_params.y, gather_sun.w), pictures ? 1u : max(gather_counts.y, 1u) + 1u, 1.0f,
         pictures ? 1.0f : gather_ambient[2].w, trace_counts.z, lane, pictures, false, 0.0f);
+    g.light = float4(g.light.x * weight, g.light.y * weight, g.light.z * weight, g.light.w);
+    return g;
 }
 
 // A pixel's sum with sample r added, as reflect_common.hlsli keeps it.

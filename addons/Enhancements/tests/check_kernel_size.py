@@ -58,7 +58,9 @@ MAX_GROUP_SHARED = 64 * 24 * 4 + 32 * 4
 # bounces after them with the bounce strength (reflect.hlsli), took the reflection kernel to 53 temporaries and 2,316
 # instructions, and the gather kernel to 2,572. At a bridge over the water the 4K shot took 158 s against 136 to 138 s.
 # The water's exact Fresnel in place of Schlick's (shaders/water_fresnel.hlsli), at the gather's four uses, took it to 2,620.
-KERNELS = (("trace_cs", 50, 1830), ("gather_cs", 61, 2620), ("reflect_cs", 53, 2316))
+# The water's samples from Beckmann's Gaussian slopes, each weighted by its facet's Fresnel, what the view sees of it and
+# the next wave's Fresnel where it dips (reflect.hlsli), took the reflection kernel to 2,430.
+KERNELS = (("trace_cs", 50, 1830), ("gather_cs", 61, 2620), ("reflect_cs", 53, 2430))
 
 
 def measure(asm):

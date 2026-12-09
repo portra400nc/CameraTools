@@ -509,10 +509,11 @@ float4 main(float4 position : SV_Position) : SV_Target0
     float rise = 0.5 * max(v_world.y, 0);
     float dips = 1 / (1 + exp(-1.702 * (rise - r_world.y) / (sqrt(2 * hidden) + 1e-3)));
     float mirror_kept = 1 - dips * (1 - water_fresnel_of(abs(r_world.y)));
+    // The trace takes the ray as the waves mirror it, dips and all: each of its samples does its own.
+    water_mirror[pixel] = mirror_bits_of(r_world, hidden);
     r_world.y = max(r_world.y, rise);
     r_world = normalize(r_world);
     float3 r = sky_view_from_world(r_world);
-    water_mirror[pixel] = mirror_bits_of(r_world, hidden);
     float3 toward_sky = normalize(float3(r_world.x, max(r_world.y, 0.01), r_world.z));
     float4 clouds = cloud_sky.SampleLevel(linear_wrap, octahedron_uv(toward_sky), 0);
     // The share of the sky the bed under the pixel sees; 1 outside a traced shot.
@@ -526,7 +527,7 @@ float4 main(float4 position : SV_Position) : SV_Target0
     // Their sums are pooled over the water pixels 2 around: a wide lobe that takes in the sky and the trees left a grain
     // on 128 rays a pixel, and the pool blurs the reflection by under 3 pixels at 4K, far less than the lobe does.
     float3 traced_light = 0;
-    float samples = 0, hits = 0;
+    float samples = 0;
     if (water_mirror_traced > 0.5)
     {
         [loop] for (int y = -2; y <= 2; y++)
@@ -539,22 +540,21 @@ float4 main(float4 position : SV_Position) : SV_Target0
                 {
                     traced_light += t.rgb;
                     samples += reflect_count_of(t.w);
-                    hits += reflect_hits_of(t.w);
                 }
             }
         }
     }
     bool has_traced = samples > 0;
     float level = sky_world_from_view(at).y;
+    // The traced samples hold their own Fresnel (reflect.hlsli); the frame's ray takes the mean normal's.
     float3 mirrored;
     if (has_traced)
-        mirrored = (traced_light + open_sky * (samples - hits)) / samples;
+        mirrored = traced_light / samples;
     else
     {
         float4 met = reflected_scene(at, r, level);
-        mirrored = lerp(open_sky * sky_seen, met.rgb, met.a);
+        mirrored = fresnel * mirror_kept * lerp(open_sky * sky_seen, met.rgb, met.a);
     }
-    mirrored *= mirror_kept;
 
     // The bed through the water: the opaque scene behind, dimmed by the water between.
     float bed_depth = game_depth.Load(int3(pixel, 0));
@@ -789,6 +789,6 @@ float4 main(float4 position : SV_Position) : SV_Target0
         + glint(n_world, v_world, sky_toward_moon, moon, hidden, curved, world.xz, pixel_m, stretch, level_view, 0x297A2D39u));
     // The blend adds the change the water makes to the opaque scene, so what the game drew over that scene first, such as
     // ice it sorts before the water in some frames and after it in others, stays as it was.
-    float3 water = min(fresnel * mirrored + glints + (1 - fresnel) * (body + bed * through), 60000);
+    float3 water = min(mirrored + glints + (1 - fresnel) * (body + bed * through), 60000);
     return float4(water - here, 0);
 }
