@@ -18,6 +18,7 @@
 #include "water_surface.hlsli"
 #include "caustics.hlsli"
 #include "reflect_common.hlsli"
+#include "water_fresnel.hlsli"
 
 Texture2D<float> game_depth : register(t0);         // the game's own copy of the opaque scene's depth, which its water reads
 Texture2D<float3> scene : register(t16);            // the HDR scene as the first water draw found it
@@ -39,7 +40,6 @@ Texture2D<float> atlas : register(t5);              // mirror of the game's sun 
 SamplerComparisonState lit_compare : register(s2);  // bilinear, GREATER_EQUAL: lit where the receiver is at least as
                                                     // near the sun as what the atlas holds
 
-static const float kWaterF0 = 0.02;                 // Fresnel at normal incidence, water against air
 static const uint kReflectSteps = 48;
 
 float3 air_light(float3 view)
@@ -138,7 +138,7 @@ float3 glint(float3 n, float3 v, float3 l, float3 light, float hidden, float cur
     float3 h = normalize(l + v);
     float a2 = 1e-4 + hidden, nh = saturate(dot(n, h));
     float d = a2 / (kSkyPi * pow(nh * nh * (a2 - 1) + 1, 2));
-    float f = kWaterF0 + (1 - kWaterF0) * pow(1 - saturate(dot(v, h)), 5);
+    float f = water_fresnel_of(dot(v, h));
     float3 mean_glint = light * d * f * nl / (4 * nv);
     float density = d * nh * nh * nh * nh * curved;
     float area = pixel_m * pixel_m * stretch;
@@ -496,13 +496,19 @@ float4 main(float4 position : SV_Position) : SV_Target0
     float3 n_world = normalize(float3(-slope.x, 1, -slope.y));
     float3 n = normalize(sky_view_from_world(n_world));
     float nv = saturate(dot(n, v));
-    float fresnel = kWaterF0 + (1 - kWaterF0) * pow(1 - nv, 5);
+    float fresnel = water_fresnel_of(nv);
 
     // What the surface mirrors: the frame, else the sky. At a low view a long wave tilts the mirrored ray down into the
     // water, where it met the bed through the frame and flickered as the wave passed; a slope that steep hides behind
-    // the next wave, so the ray rises at least half as steeply as off still water.
+    // the next wave, so the ray rises at least half as steeply as off still water. The next wave mirrors it again, at
+    // the Fresnel of its grazing angle, and lets the rest into the water: the share of the pixel's lobe that dips under
+    // keeps only that much of its light. Sent to the open sky in full, it drew the low water 0.2 to 0.8 stops brighter
+    // than real waves do (2026-12-09, tests/water_optics_reference.py).
     float3 r_world = sky_world_from_view(reflect(-v, n));
-    r_world.y = max(r_world.y, 0.5 * max(v_world.y, 0));
+    float rise = 0.5 * max(v_world.y, 0);
+    float dips = 1 / (1 + exp(-1.702 * (rise - r_world.y) / (sqrt(2 * hidden) + 1e-3)));
+    float mirror_kept = 1 - dips * (1 - water_fresnel_of(abs(r_world.y)));
+    r_world.y = max(r_world.y, rise);
     r_world = normalize(r_world);
     float3 r = sky_view_from_world(r_world);
     water_mirror[pixel] = mirror_bits_of(r_world, hidden);
@@ -547,6 +553,7 @@ float4 main(float4 position : SV_Position) : SV_Target0
         float4 met = reflected_scene(at, r, level);
         mirrored = lerp(open_sky * sky_seen, met.rgb, met.a);
     }
+    mirrored *= mirror_kept;
 
     // The bed through the water: the opaque scene behind, dimmed by the water between.
     float bed_depth = game_depth.Load(int3(pixel, 0));
@@ -732,7 +739,7 @@ float4 main(float4 position : SV_Position) : SV_Target0
             float3 bed_rel = sky_world_from_view(bed_view);
             float2 seen = caustics_seen.Load(int3(bed_pixel, 0));
             float focus = seen.y > 0.5 ? seen.x / seen.y : 1;
-            float enter = 1 - (kWaterF0 + (1 - kWaterF0) * pow(1 - toward_light.y, 5));
+            float enter = 1 - water_fresnel_of(toward_light.y);
             // What floats overhead holds the light back, tested at four points over the pixel's patch of bed, so a shadow's
             // edge takes the share of the patch it covers instead of a staircase of whole pixels.
             float held = 0;

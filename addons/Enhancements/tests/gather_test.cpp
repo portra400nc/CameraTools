@@ -737,7 +737,12 @@ int main()
         c.trace_counts[3] |= stamp << 8;
         const float clarity = 3, n = 1.333f;
         const float absorb[3] = { 0.45f * 6 / clarity + 0.01f, 0.07f * 6 / clarity + 0.01f, 0.035f * 6 / clarity + 0.01f };
-        const auto fresnel = [](double air_cos) { const double m = 1 - air_cos; return 0.02 + 0.98 * m * m * m * m * m; };
+        const auto fresnel = [](double air_cos) {
+            // The exact law of shaders/water_fresnel.hlsli, unpolarized, water of IOR 1.333.
+            const double c = std::min(std::max(air_cos, 1e-4), 1.0), n = 1.333, t = std::sqrt(std::max(1 - (1 - c * c) / (n * n), 0.0));
+            const double rs = (c - n * t) / (c + n * t), rp = (n * c - t) / (n * c + t);
+            return 0.5 * (rs * rs + rp * rp);
+        };
         double window[3] = {}, reflected[3] = {};
         const int steps = 20000;
         for (int i = 0; i < steps; i++)
@@ -908,7 +913,12 @@ int main()
         // through the surface: Fresnel's transmission times 1/n^2 times the water's absorption both ways.
         const float clarity = 3, n = 1.333f, a2 = 0.05f;
         const float absorb[3] = { 0.45f * 6 / clarity + 0.01f, 0.07f * 6 / clarity + 0.01f, 0.035f * 6 / clarity + 0.01f };
-        const auto fresnel = [](double air_cos) { const double m = 1 - std::min(std::max(air_cos, 0.0), 1.0); return 0.02 + 0.98 * m * m * m * m * m; };
+        const auto fresnel = [](double air_cos) {
+            // The exact law of shaders/water_fresnel.hlsli, unpolarized, water of IOR 1.333.
+            const double c = std::min(std::max(air_cos, 1e-4), 1.0), n = 1.333, t = std::sqrt(std::max(1 - (1 - c * c) / (n * n), 0.0));
+            const double rs = (c - n * t) / (c + n * t), rp = (n * c - t) / (n * c + t);
+            return 0.5 * (rs * rs + rp * rp);
+        };
         const Vec3 sunward = unit({ 1, 1, 0.2f });
         std::vector<TraceTriangle> base;
         quad(base, { -1000, 0, -1000 }, { -1000, 0, 1000 }, { 1000, 0, 1000 }, { 1000, 0, -1000 }, white, TraceClass::water);
