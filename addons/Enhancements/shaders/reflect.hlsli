@@ -112,9 +112,10 @@ float4 reflect_add_of(float4 sum, GatherData r)
 {
     if (r.world != 2u)
         return sum + float4(r.light.x, r.light.y, r.light.z, 1.0f);
+    // The water's samples keep the sky they met too, the trace's sky map along their own way. Lit by water_ps's sky
+    // along the pixel's one mirrored ray, the rays that passed beside a post or under a hull brought the bright sky
+    // low behind it, and the water there mirrored 1.1 stops more than Cycles (2026-12-09).
     float count = reflect_count_of(sum.w) + 1.0f, hits = reflect_hits_of(sum.w);
-    if (r.light.w > 1.5f)
-        return float4(sum.x, sum.y, sum.z, -(1.0f + count + kWaterHitStride * hits));
     return float4(sum.x + r.light.x, sum.y + r.light.y, sum.z + r.light.z, -(1.0f + count + kWaterHitStride * (hits + 1.0f)));
 }
 

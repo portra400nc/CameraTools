@@ -9,8 +9,8 @@ float reflect_roughness_of(float smoothness, float keep)
 }
 
 // A water pixel's sum in reflect_sum (reflect.hlsli): the light its mirrored rays met summed in rgb, and in w, below zero,
-// -(1 + its samples + kWaterHitStride times those that met something), so water_ps.hlsl lights the rest with its own
-// sky. Its samples stop at kWaterSampleCap, which keeps w an exact integer. Other pixels hold their light and their
+// -(1 + its samples + kWaterHitStride times those whose light rgb holds), water_ps.hlsl lighting the rest with its own
+// sky. reflect.hlsli now keeps every sample's light, the sky's too. Its samples stop at kWaterSampleCap, which keeps w an exact integer. Other pixels hold their light and their
 // samples, never below zero.
 static const float kWaterHitStride = 4096.0f;
 static const float kWaterSampleCap = 4095.0f;

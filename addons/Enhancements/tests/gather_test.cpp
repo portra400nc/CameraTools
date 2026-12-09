@@ -805,10 +805,9 @@ int main()
     }
     {
         // The water's own reflection: the ray water_ps mirrored over a pixel, traced from the surface 1 m above the bed. One
-        // toward a card 3 m off meets it every sample and brings its ambient light; one toward the sky meets nothing, and
-        // counts no hit, for water_ps to show its own sky. A ray 6 cm past a card's edge misses it off still water, and
-        // off rough water meets it with some of its samples. Without the water's flag, or the G-buffer's reflections, the
-        // pixel takes nothing.
+        // toward a card 3 m off meets it every sample and brings its ambient light; one toward the sky brings the sky map's
+        // light along its own way. A ray 6 cm past a card's edge misses it off still water, and off rough water meets it
+        // with some of its samples. Without the water's flag, or the G-buffer's reflections, the pixel takes nothing.
         std::vector<TraceTriangle> scene;
         quad(scene, { -1000, 0, -1000 }, { -1000, 0, 1000 }, { 1000, 0, 1000 }, { 1000, 0, -1000 }, half);
         quad(scene, { 3, -100, -100 }, { 3, 100, -100 }, { 3, 100, 100 }, { 3, -100, 100 }, white);
@@ -845,15 +844,18 @@ int main()
         const std::array<float, 4> card = run({ 1, 0.3f, 0 }, water), open = run({ -0.2f, 1, 0.1f }, water);
         check("over the water a mirrored ray toward a card meets it every sample and brings its ambient light, its 16 hits of 16 in w",
             card[3] == -(1 + 16 + 4096 * 16) && near(card[0] / 16, 0.25f, 1e-3f));
-        check("one toward the sky brings nothing and counts 16 samples without a hit, for the water to show its own sky", open[3] == -(1 + 16) && open[0] == 0);
+        std::printf("INFO a mirrored ray toward the sky brings %.4f a sample\n", open[0] / 16);
+        check("one toward the sky brings the sky map's 0.7 each of its 16 samples, all counted as met",
+            open[3] == -(1 + 16 + 4096 * 16) && near(open[0] / 16, 0.7f, 1e-3f));
         // The half card at x = -3 covers z >= 0 up to 10 m; the ray meets its plane at z = -0.06.
         const Vec3 past_edge = { -1, 1, -0.02f };
         const std::array<float, 4> still = run(past_edge, water, 0, 64), rough = run(past_edge, water, 0.01f, 64);
-        const float rough_hits = std::floor((-rough[3] - 1) / 4096);
-        std::printf("INFO rough water past a card's edge: %.0f of 64 samples meet it\n", rough_hits);
-        check("still water mirrors a ray 6 cm past a card's edge past it every sample", still[3] == -(1 + 64));
+        // Each sample brings the card's 0.25 or the sky's 0.7, so the light tells how many met the card.
+        const float rough_hits = (0.7f - rough[0] / 64) / (0.7f - 0.25f) * 64;
+        std::printf("INFO rough water past a card's edge: %.1f of 64 samples meet it\n", rough_hits);
+        check("still water mirrors a ray 6 cm past a card's edge past it every sample, to the sky", near(still[0] / 64, 0.7f, 1e-3f));
         check("rough water of slope variance 0.01 meets the card with some samples, not all", rough_hits >= 12 && rough_hits <= 44
-            && -rough[3] - 1 - 4096 * rough_hits == 64);
+            && rough[3] == -(1 + 64 + 4096 * 64));
         check("without the water's flag a pixel under it takes no sample", run({ 1, 0.3f, 0 }, ReflectConstants {})[0] == -1);
         // Two white walls facing each other at x = 3 and x = -3 under a black sky, ambient light 0.25. The hybrid's mirrored ray
         // takes the wall's light at its hit. The physical method's lights the hit as its screen's surfaces are: one bounce,
