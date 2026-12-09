@@ -184,6 +184,10 @@ namespace enhancements
         uint32_t step);
 
     constexpr uint32_t kTileSize = 64;      // pixels a side; 64 groups of 8x8 threads
+    // The rows of the band under the frame's bottom edge (shaders/band_cs.hlsl) at a frame height: the bent view meets the
+    // bed nearer the camera than the straight one, and at the bottom of a frame looking down into the water that bed lies
+    // past the frame's edge: in the boat view, for the frame's bottom fifth.
+    constexpr uint32_t band_rows(uint32_t height) { return (height + 2) / 3; }
     constexpr uint32_t kGridStride = 16;    // every 16th pixel each way shoots a ray from the camera to check the scene
     constexpr uint32_t kStartBatch = 1;     // tiles of the first frame, whose measured time sets the next ones'
     // A GPU submission of the trace aims at this much time, so even a slow scene never holds the GPU long at once. A tile's

@@ -125,10 +125,16 @@ namespace enhancements
         // surface; 0 for none.
         bool dispatch(const TraceFrame &frame, Size render, ID3D11ShaderResourceView *normals, ID3D11ShaderResourceView *depth,
             ID3D11ShaderResourceView *stencil, ID3D11ShaderResourceView *smoothness = nullptr, ID3D11ShaderResourceView *material = nullptr,
-            ID3D11ShaderResourceView *water_marks = nullptr, uint32_t water_stamp = 0, ID3D11ShaderResourceView *water_mirror = nullptr);
+            ID3D11ShaderResourceView *water_marks = nullptr, uint32_t water_stamp = 0, ID3D11ShaderResourceView *water_mirror = nullptr,
+            ID3D11ShaderResourceView *band_caustics = nullptr);
         ID3D11ShaderResourceView *reflect_sum_srv() const { return reflect_sum_srv_.Get(); }
         // The light through the physical water, refract_cs.hlsl's sums, while the reflections trace the water's.
         ID3D11ShaderResourceView *refract_sum_srv() const { return refract_sum_srv_.Get(); }
+        // The band of rows under the frame (band_cs.hlsl) for the caustics, which the shot's start makes again with a new
+        // generation; null until the refraction kernel first runs.
+        ID3D11ShaderResourceView *band_depth_srv() const { return band_made_ ? band_depth_.srv() : nullptr; }
+        ID3D11ShaderResourceView *band_marks_srv() const { return band_made_ ? band_marks_.srv() : nullptr; }
+        uint64_t band_generation() const { return band_generation_; }
         ID3D11Buffer *reflect_constants() const { return reflect_constants_.Get(); }
 
         ID3D11ShaderResourceView *history_srv() const { return history_srv_.Get(); }
@@ -212,7 +218,10 @@ namespace enhancements
 
         ComPtr<ID3D11Device> device_;
         ComPtr<ID3D11DeviceContext1> context_;
-        ComPtr<ID3D11ComputeShader> cs_, gather_cs_, reflect_cs_, refract_cs_;
+        ComPtr<ID3D11ComputeShader> cs_, gather_cs_, reflect_cs_, refract_cs_, band_cs_;
+        Scratch band_depth_, band_marks_;
+        bool band_made_ = false;
+        uint64_t band_generation_ = 0;
         ComPtr<ID3D11Buffer> reflect_sum_, reflect_constants_, refract_sum_;
         ComPtr<ID3D11UnorderedAccessView> reflect_sum_uav_, refract_sum_uav_;
         ComPtr<ID3D11ShaderResourceView> reflect_sum_srv_, refract_sum_srv_;

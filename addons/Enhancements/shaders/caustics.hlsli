@@ -60,15 +60,22 @@ struct CausticPixel
     float upper;        // level + 1's weight; level's is 1 - upper
 };
 
+//
+// With water_caustic_set.y at 1, depth and marks are band_cs.hlsl's band under the frame's bottom edge instead, its
+// pixel's row counted down from that edge, its marks stamped 255.
 bool caustic_pixel(Texture2D<float> depth, Texture2D<uint> marks, int2 pixel, out CausticPixel o)
 {
     o = (CausticPixel)0;
     uint mark = marks.Load(int3(pixel, 0));
     float bed_at = depth.Load(int3(pixel, 0));
     float3 toward = caustic_light_direction();
-    if (water_stamp == 0 || (mark >> 24) != water_stamp || !(bed_at > 0) || toward.y <= 0.05)
+    bool band = water_caustic_set.y > 0.5;
+    uint stamp = band ? 255u : water_stamp;
+    if (stamp == 0 || (mark >> 24) != stamp || !(bed_at > 0) || toward.y <= 0.05)
         return false;
     float2 uv = (float2(pixel) + 0.5) * render_size.zw;
+    if (band)
+        uv.y = flip > 0.5 ? -uv.y : 1 + uv.y;
     float3 bed = view_position(uv, bed_at);
     float level = water_world_of(view_position(uv, float(mark & 0xFFFFFF) / 16777215.0)).y;
     float3 bed_world = water_world_of(bed);

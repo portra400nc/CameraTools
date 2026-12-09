@@ -64,7 +64,10 @@ MAX_GROUP_SHARED = 64 * 24 * 4 + 32 * 4
 # water_entry_of), so shadows on deep beds blur as under real waves, took the trace kernel to 51 and 1,878.
 # The light through the physical water in a traced shot, a ray a sample bent by a facet of the waves to the bed it meets
 # (refract_cs.hlsl), is its own kernel of one traversal and no lighting: 34 temporaries and 1,191 instructions.
-KERNELS = (("trace_cs", 51, 1880), ("gather_cs", 61, 2620), ("reflect_cs", 53, 2430), ("refract_cs", 34, 1200))
+# Lighting the beds it meets below the frame's bottom edge itself, by the sky, the sun through the waves and its shadow
+# (one traversal in a loop of three), took it to 61 and 1,673. The band's depth (band_cs.hlsl) is 27 and 674.
+KERNELS = (("trace_cs", 51, 1880), ("gather_cs", 61, 2620), ("reflect_cs", 53, 2430), ("refract_cs", 61, 1680),
+           ("band_cs", 27, 680))
 
 
 def measure(asm):

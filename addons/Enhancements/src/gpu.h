@@ -794,6 +794,11 @@ namespace enhancements
                                                 // traced shot, its bed's light (refract_common.hlsli), beside its mark
         ComPtr<ID3D11ShaderResourceView> mirror_sums_;  // the trace's reflect_sum while it traces the water's mirrored rays
         ComPtr<ID3D11ShaderResourceView> refract_sums_; // and its refract_sum, the light through the water
+        // The trace's band under the frame (shaders/band_cs.hlsl) and its generation, which the caustics light too, into
+        // caustic_band_seen_, for the refraction kernel; caustic_band_generation_ is the band the caustics' tiles were listed for.
+        ComPtr<ID3D11ShaderResourceView> band_depth_srv_, band_marks_srv_;
+        uint64_t band_generation_ = 0, caustic_band_generation_ = UINT64_MAX;
+        Scratch caustic_band_seen_;
         uint64_t mirror_frame_ = UINT64_MAX;    // the frame whose trace set mirror_sums_
         // A traced shot's caustics (caustics.hlsli), drawn in run_sky after the frame's last water draw, over some frames:
         // the need map of the tiles the frame's pixels need, read back, then a few tiles a frame, each caustic_runs_ps.hlsl's

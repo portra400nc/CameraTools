@@ -412,7 +412,7 @@ namespace enhancements
 
     bool TraceGpu::make_shader()
     {
-        if (cs_ && gather_cs_ && reflect_cs_ && refract_cs_ && reproject_cs_ && constants_ && gather_constants_ && lights_constants_ && reflect_constants_ && reproject_constants_)
+        if (cs_ && gather_cs_ && reflect_cs_ && refract_cs_ && band_cs_ && reproject_cs_ && constants_ && gather_constants_ && lights_constants_ && reflect_constants_ && reproject_constants_)
             return true;
         HRESULT hr = device_->CreateComputeShader(kTraceCs, sizeof kTraceCs, nullptr, cs_.ReleaseAndGetAddressOf());
         if (SUCCEEDED(hr))
@@ -423,6 +423,8 @@ namespace enhancements
             hr = device_->CreateComputeShader(kReflectCs, sizeof kReflectCs, nullptr, reflect_cs_.ReleaseAndGetAddressOf());
         if (SUCCEEDED(hr))
             hr = device_->CreateComputeShader(kRefractCs, sizeof kRefractCs, nullptr, refract_cs_.ReleaseAndGetAddressOf());
+        if (SUCCEEDED(hr))
+            hr = device_->CreateComputeShader(kBandCs, sizeof kBandCs, nullptr, band_cs_.ReleaseAndGetAddressOf());
         if (FAILED(hr))
         {
             fail("the trace kernels could not be made (" + hresult_text("CreateComputeShader", hr) + ")");
@@ -746,6 +748,12 @@ namespace enhancements
                 return false;
             }
         }
+        if (refracting && (!band_depth_.sync(device_.Get(), Size { render.width, band_rows(render.height) }, DXGI_FORMAT_R32_FLOAT, false, true)
+            || !band_marks_.sync(device_.Get(), Size { render.width, band_rows(render.height) }, DXGI_FORMAT_R32_UINT, false, true)))
+        {
+            fail("the band under the frame could not be made");
+            return false;
+        }
         if (refracting && !refract_sum_)
         {
             const HRESULT hr = structured_buffer(device_.Get(), 16, render.width * render.height, refract_sum_, refract_sum_uav_, &refract_sum_srv_);
@@ -774,7 +782,7 @@ namespace enhancements
 
     bool TraceGpu::dispatch(const TraceFrame &frame, Size render, ID3D11ShaderResourceView *normals, ID3D11ShaderResourceView *depth,
         ID3D11ShaderResourceView *stencil, ID3D11ShaderResourceView *smoothness, ID3D11ShaderResourceView *material,
-        ID3D11ShaderResourceView *water_marks, uint32_t water_stamp, ID3D11ShaderResourceView *water_mirror)
+        ID3D11ShaderResourceView *water_marks, uint32_t water_stamp, ID3D11ShaderResourceView *water_mirror, ID3D11ShaderResourceView *band_caustics)
     {
         if (!water_marks)
             water_stamp = 0;
@@ -792,6 +800,7 @@ namespace enhancements
                 c->ClearUnorderedAccessViewUint(reflect_sum_uav_.Get(), zero);
             if (refract_sum_)
                 c->ClearUnorderedAccessViewUint(refract_sum_uav_.Get(), zero);
+            band_made_ = false;
             if (gather_hit_)
             {
                 c->ClearUnorderedAccessViewUint(gather_hit_uav_.Get(), zero);
@@ -953,6 +962,28 @@ namespace enhancements
         // own submission: around a flush they would also count the GPU waiting for the rest of the game's frame, which made
         // every frame look over budget and held build 205 at 1 tile a frame. While it gathers, each part is the trace
         // kernel's dispatch, while it runs, then the gather kernel's over the same tiles, and the timestamps bracket both.
+        // The refraction kernel's runs, after its first makes the band under the frame (band_cs.hlsl) once a start. Each takes
+        // the slots the reflections' kernels hold the G-buffer's smoothness, material and sums in, and gives them back.
+        const auto refract = [&](const auto &run) {
+            if (!band_made_)
+            {
+                ID3D11UnorderedAccessView *const band[] = { band_depth_.uav(), band_marks_.uav() };
+                c->CSSetShader(band_cs_.Get(), nullptr, 0);
+                c->CSSetUnorderedAccessViews(4, 2, band, nullptr);
+                c->Dispatch((render.width + 7) / 8, (band_rows(render.height) + 7) / 8, 1);
+                c->CSSetUnorderedAccessViews(4, 2, &uavs[4], nullptr);
+                band_made_ = true;
+                band_generation_++;
+            }
+            ID3D11ShaderResourceView *const band[] = { band_caustics, band_depth_.srv() };
+            c->CSSetShader(refract_cs_.Get(), nullptr, 0);
+            c->CSSetShaderResources(9, 2, band);
+            c->CSSetUnorderedAccessViews(kRefractSlot, 1, refract_sum_uav_.GetAddressOf(), nullptr);
+            for (uint32_t ray = 0; ray < static_cast<uint32_t>(frame.reflect.params[3]); ray++)
+                run();
+            c->CSSetShaderResources(9, 2, &srvs[9]);
+            c->CSSetUnorderedAccessViews(kRefractSlot, 1, &uavs[kRefractSlot], nullptr);
+        };
         c->Flush();
         c->Begin(flight.disjoint.Get());
         bool uploaded = true;
@@ -978,13 +1009,7 @@ namespace enhancements
                     c->DispatchIndirect(hole_args_.Get(), 0);
             }
             if (refracting)
-            {
-                c->CSSetShader(refract_cs_.Get(), nullptr, 0);
-                c->CSSetUnorderedAccessViews(kRefractSlot, 1, refract_sum_uav_.GetAddressOf(), nullptr);
-                for (uint32_t ray = 0; ray < static_cast<uint32_t>(frame.reflect.params[3]); ray++)
-                    c->DispatchIndirect(hole_args_.Get(), 0);
-                c->CSSetUnorderedAccessViews(kRefractSlot, 1, &uavs[kRefractSlot], nullptr);
-            }
+                refract([&] { c->DispatchIndirect(hole_args_.Get(), 0); });
             c->End(flight.end.Get());
             c->Flush();
         }
@@ -1015,13 +1040,7 @@ namespace enhancements
                     c->Dispatch(kGroupsPerTile, parts[i].count, 1);
             }
             if (refracting)
-            {
-                c->CSSetShader(refract_cs_.Get(), nullptr, 0);
-                c->CSSetUnorderedAccessViews(kRefractSlot, 1, refract_sum_uav_.GetAddressOf(), nullptr);
-                for (uint32_t ray = 0; ray < static_cast<uint32_t>(frame.reflect.params[3]); ray++)
-                    c->Dispatch(kGroupsPerTile, parts[i].count, 1);
-                c->CSSetUnorderedAccessViews(kRefractSlot, 1, &uavs[kRefractSlot], nullptr);
-            }
+                refract([&] { c->Dispatch(kGroupsPerTile, parts[i].count, 1); });
             if (i == 0)
                 c->End(flight.end.Get());
             c->Flush();

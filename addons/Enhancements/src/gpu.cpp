@@ -1211,8 +1211,12 @@ namespace enhancements
         const bool water_marked = marks_frame_ != ~0ull && (marks_frame_ == frame_ || marks_frame_ + 1 == frame_);
         if (!trace.dispatch(frame, map.render, normals_.srv(), depth_.srv(), depth_.stencil_srv(), reflecting ? smoothness_in_.srv() : nullptr,
                 reflecting ? material_id_.srv() : nullptr, water_marked ? water_marks_.srv() : nullptr,
-                water_marked ? static_cast<uint32_t>(marks_frame_ % 255) + 1 : 0, water_marked ? water_mirror_.srv() : nullptr))
+                water_marked ? static_cast<uint32_t>(marks_frame_ % 255) + 1 : 0, water_marked ? water_mirror_.srv() : nullptr,
+                caustic_step_ == CausticStep::done && caustic_band_generation_ == trace.band_generation() ? caustic_band_seen_.srv() : nullptr))
             return std::nullopt;
+        band_depth_srv_ = trace.band_depth_srv();
+        band_marks_srv_ = trace.band_marks_srv();
+        band_generation_ = trace.band_generation();
         // The water's traced mirrored rays, for the water drawn later in the frame.
         mirror_sums_ = frame.reflecting && frame.reflect.params[2] > 0 ? trace.reflect_sum_srv() : nullptr;
         refract_sums_ = mirror_sums_ ? trace.refract_sum_srv() : nullptr;
@@ -3769,7 +3773,9 @@ namespace enhancements
         view.width = static_cast<uint32_t>(water.render_size[0]);
         view.height = static_cast<uint32_t>(water.render_size[1]);
         view.lens_sampled = caustic_lens_;
-        if (caustic_step_ == CausticStep::idle || !caustics_hold(caustic_view_, view))
+        // A band made since the tiles were listed needs its own: the shot's first frames list them before the trace makes it.
+        const bool banded = band_depth_srv_ && band_marks_srv_;
+        if (caustic_step_ == CausticStep::idle || !caustics_hold(caustic_view_, view) || (banded && caustic_band_generation_ != band_generation_))
         {
             caustic_view_ = view;
             caustic_anchor_ = { static_cast<float>(eye[0]), static_cast<float>(eye[2]) };
@@ -3818,6 +3824,17 @@ namespace enhancements
                 c->OMSetBlendState(opaque_.Get(), nullptr, 0xFFFFFFFF);
                 c->OMSetDepthStencilState(no_depth_.Get(), 0);
                 c->DrawInstanced(view.width * view.height, 8, 0, 0);
+                // The band under the frame's bottom edge, its rows counted down from it (caustics.hlsli's caustic_pixel).
+                caustic_band_generation_ = banded ? band_generation_ : UINT64_MAX;
+                if (banded)
+                {
+                    Constants band = k;
+                    band.water_caustic_set[1] = 1;
+                    upload(band);
+                    ID3D11ShaderResourceView *const below[] = { band_depth_srv_.Get(), band_marks_srv_.Get() };
+                    c->VSSetShaderResources(0, 2, below);
+                    c->DrawInstanced(view.width * band_rows(view.height), 8, 0, 0);
+                }
                 ID3D11ShaderResourceView *const none[2] = {};
                 c->VSSetShaderResources(0, 2, none);
                 c->VSSetConstantBuffers(7, 1, &game_vs_b7);
@@ -3847,6 +3864,12 @@ namespace enhancements
                 return;
             const float zero[4] = {};
             context_->ClearRenderTargetView(caustic_seen_.rtv(), zero);
+            if (caustic_band_generation_ != UINT64_MAX)
+            {
+                if (!caustic_band_seen_.sync(d, Size { view.width, band_rows(view.height) }, DXGI_FORMAT_R16G16_FLOAT))
+                    return;
+                context_->ClearRenderTargetView(caustic_band_seen_.rtv(), zero);
+            }
             caustic_step_ = CausticStep::tiles;
         }
         if (caustic_step_ == CausticStep::tiles)
@@ -3922,6 +3945,15 @@ namespace enhancements
         ID3D11ShaderResourceView *const resolve[] = { depth_.srv(), water_marks_.srv(), caustic_map_.srv() };
         draw_fullscreen(caustic_resolve_ps_.Get(), resolve, 3, caustic_seen_.rtv(), Size { static_cast<UINT>(k.render_size[0]), static_cast<UINT>(k.render_size[1]) },
             additive_.Get());
+        // And at the band's, while the band the tiles were listed for is the trace's.
+        if (caustic_band_generation_ != UINT64_MAX && caustic_band_generation_ == band_generation_ && band_depth_srv_ && caustic_band_seen_.rtv())
+        {
+            k.water_caustic_set[1] = 1;
+            upload(k);
+            ID3D11ShaderResourceView *const below[] = { band_depth_srv_.Get(), band_marks_srv_.Get(), caustic_map_.srv() };
+            const Size band { static_cast<UINT>(k.render_size[0]), band_rows(static_cast<UINT>(k.render_size[1])) };
+            draw_fullscreen(caustic_resolve_ps_.Get(), below, 3, caustic_band_seen_.rtv(), band, additive_.Get());
+        }
         ID3D11ShaderResourceView *const unread[3] = {};
         c->PSSetShaderResources(0, 3, unread);
     }
