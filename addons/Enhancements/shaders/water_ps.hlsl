@@ -118,11 +118,13 @@ float glint_cell(float2 inside, int2 c, int2 o, float cell, uint level, float me
     return lit;
 }
 
-// A light's glint off the waves: GGX with the roughness of the ripples too small to draw, whose slope variance is hidden,
-// Fresnel at the half vector, as the many ripples under a pixel give it on average. Where few of them mirror the light
+// A light's glint off the waves: Beckmann's Gaussian slopes of the variance hidden, the ripples too small to draw, and
+// Fresnel at the half vector, as the many ripples under a pixel give it on average: E D F / (4 n.v) for a light of
+// irradiance E across its way. GGX's long tail lit points on water whose slopes never reach the light, and an n.l too
+// many dimmed the glitter 0.6 stops under a sun 41 degrees up (2026-12-09, against the real waves' slopes). Where few of them mirror the light
 // it sparkles, as real water glitters where the mean drew a dull sheen. Each sparkle is a specular point, where a
 // ripple's slope is the one that mirrors the light's disc into the eye: by Longuet-Higgins their number on a square
-// meter is the density of that slope, GGX's D (n.h)^4, times the ripples' curvature, curved its variance. A made-up
+// meter is the density of that slope, D (n.h)^4, times the ripples' curvature, curved its variance. A made-up
 // facet of a centimeter and a half left some 26 sparkles a square meter where real water shows tens of thousands. They
 // are scattered as points over cells in a Poisson count, and the pixel shows those whose place its footprint covers, at
 // the mean's radiance over the sparkles a pixel holds on average, so their mean is the glint's. The footprint is an ellipse of the pixel's area, pixel_m across the view and
@@ -136,10 +138,10 @@ float3 glint(float3 n, float3 v, float3 l, float3 light, float hidden, float cur
     if (nl <= 0)
         return 0;
     float3 h = normalize(l + v);
-    float a2 = 1e-4 + hidden, nh = saturate(dot(n, h));
-    float d = a2 / (kSkyPi * pow(nh * nh * (a2 - 1) + 1, 2));
+    float a2 = 1e-4 + hidden, nh = max(dot(n, h), 1e-3), nh2 = nh * nh;
+    float d = exp(-(1 - nh2) / (nh2 * a2)) / (kSkyPi * a2 * nh2 * nh2);
     float f = water_fresnel_of(dot(v, h));
-    float3 mean_glint = light * d * f * nl / (4 * nv);
+    float3 mean_glint = light * d * f / (4 * nv);
     float density = d * nh * nh * nh * nh * curved;
     float area = pixel_m * pixel_m * stretch;
     float2 radii = float2(1, stretch) * (pixel_m * 0.5641896);

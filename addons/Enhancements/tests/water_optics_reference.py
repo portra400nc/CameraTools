@@ -283,4 +283,5 @@ def main():
               f"{np.log2(max(b, 1e-9) / c):+.2f}      {down[sel].mean():.2f}  {multi[sel].mean():.2f}")
 
 
-main()
+if __name__ == "__main__":
+    main()
