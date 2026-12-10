@@ -60,13 +60,16 @@ MAX_GROUP_SHARED = 64 * 24 * 4 + 32 * 4
 # The water's exact Fresnel in place of Schlick's (shaders/water_fresnel.hlsli), at the gather's four uses, took it to 2,620.
 # The water's samples from Beckmann's Gaussian slopes, each weighted by its facet's Fresnel, what the view sees of it and
 # the next wave's Fresnel where it dips (reflect.hlsli), took the reflection kernel to 2,430.
+# The reflections' rays meeting the physical water as the gather's do (its code compiled in, the water's triangles in their
+# scene) took the reflection kernel to 61 temporaries and 2,867 instructions. At the boat on the water the 4K shot took
+# 256 s against 258 s.
 # Bending the trace's rays under water through a wave slope drawn from the waves' spread (trace_common.hlsli's
 # water_entry_of), so shadows on deep beds blur as under real waves, took the trace kernel to 51 and 1,878.
 # The light through the physical water in a traced shot, a ray a sample bent by a facet of the waves to the bed it meets
 # (refract_cs.hlsl), is its own kernel of one traversal and no lighting: 34 temporaries and 1,191 instructions.
 # Lighting the beds it meets below the frame's bottom edge itself, by the sky, the sun through the waves and its shadow
 # (one traversal in a loop of three), took it to 61 and 1,673. The band's depth (band_cs.hlsl) is 27 and 674.
-KERNELS = (("trace_cs", 51, 1880), ("gather_cs", 61, 2620), ("reflect_cs", 53, 2430), ("refract_cs", 61, 1680),
+KERNELS = (("trace_cs", 51, 1880), ("gather_cs", 61, 2620), ("reflect_cs", 61, 2870), ("refract_cs", 61, 1680),
            ("band_cs", 27, 680))
 
 

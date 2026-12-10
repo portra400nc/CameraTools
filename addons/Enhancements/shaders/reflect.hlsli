@@ -125,10 +125,12 @@ GatherData reflect_pixel_of(int2 pixel, uint index, uint lane)
     // The hybrid's hits show the faces' pictures, as its screen does. The physical method's are lit as its screen's surfaces
     // are, by the sun, the lamps and the gather's bounces after them: the pictures hold the game's light, and a bridge
     // the trace shaded stood in the water as the game lit it, its posts' reflections as bright as the open water's
-    // (2026-12-07).
+    // (2026-12-07). Their rays meet the physical water as the gather's do: without it, a boat's hull, which the
+    // water's reflection shows from below, took its bounce from the sand bed under the water, sunlit and unabsorbed, and
+    // stood in the water orange where the screen showed it gray-teal (2026-12-10).
     bool pictures = gather_counts.z == kGatherHybrid;
     GatherData g = gather_ray_of(r, o, d, eye, seed, index, float2(reflect_params.y, gather_sun.w), pictures ? 1u : max(gather_counts.y, 1u) + 1u, 1.0f,
-        pictures ? 1.0f : gather_ambient[2].w, trace_counts.z, lane, pictures, false, 0.0f);
+        pictures ? 1.0f : gather_ambient[2].w, trace_counts.z | (asfloat(gather_counts.w) > 0.0f ? kWaterClass : 0u), lane, pictures, false, 0.0f);
     g.light = float4(g.light.x * weight, g.light.y * weight, g.light.z * weight, g.light.w);
     return g;
 }

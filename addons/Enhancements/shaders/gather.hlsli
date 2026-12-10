@@ -196,8 +196,7 @@ float source_gain_of(float seen, float2 source)
 // water the sun's light off the ripples comes in by their slopes, GGX with gather_shade.w's mean square slope, behind a
 // sun ray: what a bridge's underside or a bank takes from the sunlit water beside it. Sun rays, and rays in the water,
 // pass the water's triangles.
-// reflect.hlsli's rays start in the air: its kernel leaves the water's code out, which vkd3d keeps for a wet that is
-// false at every pass, and which cost reflect_cs 222 instructions.
+// refract_cs and band_cs leave the water's code out, which vkd3d keeps for a wet that is false at every pass.
 #ifndef ENHANCEMENTS_GATHER_WATER
 #define ENHANCEMENTS_GATHER_WATER 1
 #endif

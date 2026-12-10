@@ -2,7 +2,6 @@
 // it, over the gather's tiles, added to reflect_sum as reflect_common.hlsli keeps it: its light summed, and the samples, up
 // to reflect_params.w times the gather's, as it runs that many times a pass. Each group adds its rays, guard stops and stack overflows to the gather's
 // counters. Registers stay inside gpu.h's ranges: t0-t12, u0-u5, b0-b4.
-#define ENHANCEMENTS_GATHER_WATER 0
 #include "gather_bindings.hlsli"
 #include "work_pixel.hlsli"
 
