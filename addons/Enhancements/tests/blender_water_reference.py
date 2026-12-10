@@ -192,7 +192,11 @@ def shot_waves(waves, noise):
         k = np.hypot(kx, kz)
         k1 = np.where(k > 0, k, 1)
         cosine = (kx * wx + kz * wz) / k1
-        phillips = np.exp(-1 / (k1 * waves["peak"]) ** 2) / k1 ** 4 * cosine ** 2 * np.exp(-(k1 * waves["damping"]) ** 2)
+        # The lean to the wind core/waves.cpp gives the game's waves; exports before "spread" had cos^2. Left at cos^2, the
+        # waves leaned three times as steeply along the wind as across it where the game's leaned neither way, and a view
+        # across the wind saw a fifth of the game's far glitter.
+        lean = (1 + waves.get("spread", 1.0) * (2 * cosine ** 2 - 1)) / 2
+        phillips = np.exp(-1 / (k1 * waves["peak"]) ** 2) / k1 ** 4 * lean * np.exp(-(k1 * waves["damping"]) ** 2)
         amplitude = np.sqrt(waves["amplitude"] * phillips * 0.5) * cell
         amplitude[(k < band[t]) | (k >= band[t + 1]) | (k <= 0) | (mx == -n // 2) | (my == -n // 2)] = 0
         h0 = (noise[t, ..., 0] + 1j * noise[t, ..., 1]) * amplitude
@@ -400,10 +404,7 @@ def water_material(name, heights, tile, hidden=0.0, offset=(0.0, 0.0), slope_nor
     An image's red is the height; the shot's waves carry the x and z slopes in green and blue, and slope_normals takes the
     normal from them at the point itself, every slope kept."""
     mat, nodes, links, out = node_material(name)
-    glass = nodes.new("ShaderNodeBsdfGlass")
-    glass.distribution = "GGX"
-    glass.inputs["IOR"].default_value = 1.333
-    glass.inputs["Roughness"].default_value = hidden ** 0.25
+    glass = dielectric(nodes, links, hidden ** 0.25)
     height = None
     if heights is not None:
         geometry = nodes.new("ShaderNodeNewGeometry")
@@ -414,7 +415,9 @@ def water_material(name, heights, tile, hidden=0.0, offset=(0.0, 0.0), slope_nor
             links.new(geometry.outputs["Position"], mapping.inputs["Vector"])
             texture = nodes.new("ShaderNodeTexImage")
             texture.image = image
-            texture.interpolation = "Cubic"
+            # Slopes read bilinear, as the game reads its tiles; Blender's cubic is a smoothing B-spline that took 11% of the
+            # slope variance and dimmed the glitter far from the sun's mirror point. A bump needs the smooth heights.
+            texture.interpolation = "Linear" if slope_normals else "Cubic"
             texture.extension = "REPEAT"
             links.new(mapping.outputs["Vector"], texture.inputs["Vector"])
             split = nodes.new("ShaderNodeSeparateColor")
@@ -447,16 +450,59 @@ def water_material(name, heights, tile, hidden=0.0, offset=(0.0, 0.0), slope_nor
             unit.operation = "NORMALIZE"
             unit.name = "Slope normal"
             links.new(join.outputs[0], unit.inputs[0])
-            links.new(unit.outputs[0], glass.inputs["Normal"])
+            glass.link(unit.outputs[0])
             height = None
     if height is not None:
         bump = nodes.new("ShaderNodeBump")
         bump.inputs["Strength"].default_value = 1
         bump.inputs["Distance"].default_value = 1
         links.new(height[0], bump.inputs["Height"])
-        links.new(bump.outputs["Normal"], glass.inputs["Normal"])
+        glass.link(bump.outputs["Normal"])
     links.new(glass.outputs[0], out.inputs["Surface"])
     return mat
+
+
+class Dielectric:
+    """dielectric's nodes as one: its shader output, and a Normal input that feeds all three normals."""
+
+    def __init__(self, nodes, links, normals, shader):
+        self.links, self.normals, self.outputs = links, normals, shader.outputs
+
+    def link(self, socket):
+        for n in self.normals:
+            self.links.new(socket, n)
+
+
+def dielectric(nodes, links, roughness, ior=1.333):
+    """Water's surface as Glass would draw it, but with radiance's n^2 law: Cycles' Glass passes radiance through unchanged,
+    where light leaving the water for the air keeps 1/n^2 of it and light coming in gains n^2 (its solid angle narrows
+    by as much). A Fresnel mix of a GGX glossy and a GGX refraction whose color is 1/n^2 on the air's side and n^2 from
+    under the water. Glass drew a bed and the water's glow 1.78 times (0.83 stops) as bright as they are, and a bed lit
+    through the water by the sky 1/n^2 as bright, which the first undid (2026-12-10, tests of a lamp under water)."""
+    fresnel = nodes.new("ShaderNodeFresnel")
+    fresnel.inputs["IOR"].default_value = ior
+    glossy = nodes.new("ShaderNodeBsdfGlossy")
+    glossy.distribution = "GGX"
+    glossy.inputs["Roughness"].default_value = roughness
+    refraction = nodes.new("ShaderNodeBsdfRefraction")
+    refraction.distribution = "GGX"
+    refraction.inputs["IOR"].default_value = ior
+    refraction.inputs["Roughness"].default_value = roughness
+    geometry = nodes.new("ShaderNodeNewGeometry")
+    law = nodes.new("ShaderNodeMath")
+    law.operation = "MULTIPLY_ADD"
+    links.new(geometry.outputs["Backfacing"], law.inputs[0])
+    law.inputs[1].default_value = ior * ior - 1 / (ior * ior)
+    law.inputs[2].default_value = 1 / (ior * ior)
+    color = nodes.new("ShaderNodeCombineColor")
+    for c in ("Red", "Green", "Blue"):
+        links.new(law.outputs[0], color.inputs[c])
+    links.new(color.outputs[0], refraction.inputs["Color"])
+    mix = nodes.new("ShaderNodeMixShader")
+    links.new(fresnel.outputs[0], mix.inputs[0])
+    links.new(refraction.outputs[0], mix.inputs[1])
+    links.new(glossy.outputs[0], mix.inputs[2])
+    return Dielectric(nodes, links, [fresnel.inputs["Normal"], glossy.inputs["Normal"], refraction.inputs["Normal"]], mix)
 
 
 def water_box(name, low, high, level, depth, surface, wall, inset=0.0):
