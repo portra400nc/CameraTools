@@ -13,8 +13,14 @@ and the sun a sun lamp. Cycles cannot carry that sun through the water's surface
 a path finds the half-degree sun through it by chance almost never), so with tests/water_sun_photons.py's map in the
 export folder the sun lamp leaves out what lies under the water, and those triangles emit the light the map holds for
 them instead: the sun through the waves, caustics and shadows included. Each level of the game's water triangles becomes a box of water over their extent, `--depth`
-meters deep. The box is glass of IOR 1.333 holding a homogeneous medium, so Cycles
-traces refraction, Fresnel, total internal reflection, absorption, scattering and the caustics that come of them. Waves
+meters deep. The box is glass of IOR 1.333 around a homogeneous medium 1 mm inside it, so Cycles
+traces refraction, Fresnel, total internal reflection, absorption, scattering and the caustics that come of them. The
+medium scatters by its particles (Henyey-Greenstein) and by water's own molecules (Rayleigh's phase, Morel's
+0.00288 (wavelength / 500 nm)^-4.32 per meter at 610, 550 and 465 nm), as shaders/water_ps.hlsl's glow does. The sun
+reaches the medium through the glass only by chance, so a second sun lamp under the surface shines along the sun's way
+bent into the water, its irradiance what Fresnel lets through, narrowed with the beam: it lights the medium alone, and
+the glass does not stop its shadow rays, which the medium, the boats and the bed still do. The sun outside then lights
+only paths that have not passed the glass. Waves
 are a height map on the top: the shot's own (core/waves.h), or a wind-driven spectrum scaled to Cox and Munk's mean
 square slope for the wind.
 
@@ -26,7 +32,7 @@ Options:
   --wind-dir DEG     the wind's heading from +x toward +z in Unity's axes (30)
   --clarity C        the add-on's WaterClarity (the shot's, else 4): absorption (0.45, 0.07, 0.035) * 6 / C + 0.01 per meter
   --absorb R,G,B     absorption per meter instead of the clarity's
-  --scatter B        scattering per meter (0.03, clear water), Henyey-Greenstein
+  --scatter B        the particles' scattering per meter (0.12 / clarity, clear water's 0.03 at 4), Henyey-Greenstein
   --g G              its anisotropy (0.9)
   --depth M          how far below its surface a water body ends (60)
   --own-waves        a spectrum of the script's own for --wind instead of the shot's waves (an export with a trace
@@ -34,6 +40,10 @@ Options:
   --resolve M        leave waves shorter than M meters out of the height map and give their slope variance to the glass
                      as GGX roughness, as a renderer that cannot draw them does
   --keep-cards       keep the alpha-tested cards (vegetation, foliage), drawn as full quads
+  --no-bed          what lies under the water black, so the transmission pass holds the water's own glow alone
+  --volume-bounces N scattering events a path may take in the water (8); 0 is single scattering
+  --no-bent-sun      leave out the sun under the water, so the medium takes only the light paths find through the glass
+  --no-sky           the sky lights nothing, though the camera still sees it
   --no-denoise       the raw samples
   --cpu              render on the CPU (with --guide, path guiding)
   --guide            path guiding, CPU only
@@ -339,8 +349,50 @@ def surface_material(name, emit, under=None):
     return mat
 
 
-def water_material(name, absorb, scatter, g, heights, tile, hidden=0.0, offset=(0.0, 0.0), slope_normals=False):
-    """Glass of IOR 1.333 holding absorb and scatter per meter; with heights, the waves bump its normal. heights is one
+# Water's molecules' scattering per meter in red, green and blue (water_ps.hlsl's kWaterMolecules).
+MOLECULES = (0.0012, 0.0019, 0.0039)
+
+
+def fresnel(c, ior=1.333):
+    """Unpolarized Fresnel reflection of light meeting water at the cosine c in the air."""
+    s = math.sqrt(max(1 - (1 - c * c) / ior ** 2, 0))
+    rs, rp = (c - ior * s) / (c + ior * s), (ior * c - s) / (ior * c + s)
+    return 0.5 * (rs * rs + rp * rp)
+
+
+def water_medium(absorb, scatter, g):
+    """The water's medium alone, absorb per meter, its particles' scatter per meter at anisotropy g and its molecules'.
+    Its surface is left empty, so rays pass into it unbent."""
+    mat, nodes, links, out = node_material("Water medium")
+    density = max(max(absorb), 1e-6)
+    absorption = nodes.new("ShaderNodeVolumeAbsorption")
+    absorption.inputs["Density"].default_value = density
+    absorption.inputs["Color"].default_value = (*[1 - a / density for a in absorb], 1)
+    volume = absorption.outputs[0]
+    molecules = nodes.new("ShaderNodeVolumeScatter")
+    molecules.phase = "RAYLEIGH"
+    molecules.inputs["Density"].default_value = max(MOLECULES)
+    molecules.inputs["Color"].default_value = (*[m / max(MOLECULES) for m in MOLECULES], 1)
+    parts = [molecules]
+    if scatter > 0:
+        particles = nodes.new("ShaderNodeVolumeScatter")
+        particles.inputs["Density"].default_value = scatter
+        particles.inputs["Color"].default_value = (1, 1, 1, 1)
+        particles.inputs["Anisotropy"].default_value = g
+        parts.append(particles)
+    for part in parts:
+        add = nodes.new("ShaderNodeAddShader")
+        links.new(volume, add.inputs[0])
+        links.new(part.outputs[0], add.inputs[1])
+        volume = add.outputs[0]
+    links.new(volume, out.inputs["Volume"])
+    mat.cycles.homogeneous_volume = True
+    mat.cycles.volume_sampling = "MULTIPLE_IMPORTANCE"
+    return mat
+
+
+def water_material(name, heights, tile, hidden=0.0, offset=(0.0, 0.0), slope_normals=False):
+    """Glass of IOR 1.333, the water's medium a box of its own inside it; with heights, the waves bump its normal. heights is one
     image tile meters a side, or a list of (image, tile) summed, each placed so Blender's (x, y) reads it at (x, y) plus
     offset. hidden is the slope variance of waves the heights leave out, GGX's alpha squared, whose roughness is its
     fourth root. A bump has no waves to hide each other: a ray it mirrors down goes into the water, and its height
@@ -404,28 +456,13 @@ def water_material(name, absorb, scatter, g, heights, tile, hidden=0.0, offset=(
         links.new(height[0], bump.inputs["Height"])
         links.new(bump.outputs["Normal"], glass.inputs["Normal"])
     links.new(glass.outputs[0], out.inputs["Surface"])
-    density = max(max(absorb), 1e-6)
-    absorption = nodes.new("ShaderNodeVolumeAbsorption")
-    absorption.inputs["Density"].default_value = density
-    absorption.inputs["Color"].default_value = (*[1 - a / density for a in absorb], 1)
-    volume = absorption.outputs[0]
-    if scatter > 0:
-        scattering = nodes.new("ShaderNodeVolumeScatter")
-        scattering.inputs["Density"].default_value = scatter
-        scattering.inputs["Color"].default_value = (1, 1, 1, 1)
-        scattering.inputs["Anisotropy"].default_value = g
-        add = nodes.new("ShaderNodeAddShader")
-        links.new(volume, add.inputs[0])
-        links.new(scattering.outputs[0], add.inputs[1])
-        volume = add.outputs[0]
-    links.new(volume, out.inputs["Volume"])
-    mat.cycles.homogeneous_volume = True
-    mat.cycles.volume_sampling = "MULTIPLE_IMPORTANCE"
     return mat
 
 
-def water_box(name, low, high, level, depth, surface, wall):
-    """A closed box of water (Blender axes): x and y from low to high, its top at level facing up, its bottom depth lower."""
+def water_box(name, low, high, level, depth, surface, wall, inset=0.0):
+    """A closed box of water (Blender axes): x and y from low to high, its top at level facing up, its bottom depth lower,
+    each face inset meters inward."""
+    low, high, level, depth = np.asarray(low) + inset, np.asarray(high) - inset, level - inset, depth - 2 * inset
     bm = bmesh.new()
     corners = [(low[0], low[1]), (high[0], low[1]), (high[0], high[1]), (low[0], high[1])]
     top = [bm.verts.new((x, y, level)) for x, y in corners]
@@ -455,7 +492,7 @@ def main():
     parser.add_argument("--wind-dir", type=float, default=30)
     parser.add_argument("--clarity", type=float)
     parser.add_argument("--absorb")
-    parser.add_argument("--scatter", type=float, default=0.03)
+    parser.add_argument("--scatter", type=float)
     parser.add_argument("--g", type=float, default=0.9)
     parser.add_argument("--depth", type=float, default=60)
     parser.add_argument("--resolve", type=float, default=0)
@@ -466,6 +503,10 @@ def main():
     parser.add_argument("--slope-normals", action="store_true")
     parser.add_argument("--keep-cards", action="store_true")
     parser.add_argument("--no-denoise", action="store_true")
+    parser.add_argument("--no-bed", action="store_true")
+    parser.add_argument("--volume-bounces", type=int, default=8)
+    parser.add_argument("--no-bent-sun", action="store_true")
+    parser.add_argument("--no-sky", action="store_true")
     parser.add_argument("--cpu", action="store_true")
     parser.add_argument("--guide", action="store_true")
     parser.add_argument("--no-render", action="store_true")
@@ -479,6 +520,8 @@ def main():
         args.wind = max((mss - 0.003) / 0.00512, 0.5) if mss > 0 else 2
     if args.clarity is None:
         args.clarity = info.get("water_clarity", 0) or 4
+    if args.scatter is None:
+        args.scatter = 0.12 / args.clarity
     load = lambda name, dtype=np.float32: np.fromfile(os.path.join(args.folder, name), dtype)
     corners = blender(load("triangles.f32").reshape(-1, 3, 3))
     albedo, lamps = load("albedo.f32").reshape(-1, 3), load("lamps.f32").reshape(-1, 3)
@@ -517,7 +560,14 @@ def main():
             if emit:
                 attributes["emit"] = lamps[inside]
             me = make_mesh(part, corners[inside], attributes)
-            me.materials.append(material)
+            if sunk and args.no_bed:
+                black, nodes_, links_, out_ = node_material("Black")
+                diffuse = nodes_.new("ShaderNodeBsdfDiffuse")
+                diffuse.inputs["Color"].default_value = (0, 0, 0, 1)
+                links_.new(diffuse.outputs[0], out_.inputs["Surface"])
+                me.materials.append(black)
+            else:
+                me.materials.append(material)
             obj = bpy.data.objects.new(part, me)
             collection.objects.link(obj)
             if sunk:
@@ -541,9 +591,11 @@ def main():
         # Unity's heading from +x toward +z is Blender's from +x toward +y.
         h, stats = wave_heights(args.wind, math.radians(args.wind_dir), tile, n, shortest=args.resolve)
         heights = float_image(os.path.join(args.out, "waves.exr"), np.repeat(h[..., None], 3, -1))
-    surface = water_material("Water surface", absorb, args.scatter, args.g, heights, tile, stats[2] if stats else 0.0, offset,
+    surface = water_material("Water surface", heights, tile, stats[2] if stats else 0.0, offset,
                              slope_normals=args.slope_normals and "waves" in info and not args.own_waves)
-    wall = water_material("Water wall", absorb, args.scatter, args.g, None, tile)
+    wall = water_material("Water wall", None, tile)
+    medium = water_medium(absorb, args.scatter, args.g)
+    glasses, media = [], []
     # The game draws each level's water as overlapping tiles of several sizes with gaps between, so a body made of its
     # triangles would stack glass on glass. Each level becomes one box over its triangles' extent instead, the levels
     # with the most area first; a box that would overlap one already built is left out.
@@ -558,7 +610,10 @@ def main():
             print(f"INFO the water at {level:+.2f} m overlaps a larger body and is left out")
             continue
         boxes.append((np.array([*low, level - args.depth]), np.array([*high, level])))
-        collection.objects.link(water_box(f"Water at {level:+.2f} m", low, high, level, args.depth, surface, wall))
+        glasses.append(water_box(f"Water at {level:+.2f} m", low, high, level, args.depth, surface, wall))
+        media.append(water_box(f"Water medium at {level:+.2f} m", low, high, level, args.depth, medium, medium, 0.001))
+        collection.objects.link(glasses[-1])
+        collection.objects.link(media[-1])
     print(f"INFO {len(boxes)} water bodies, absorption {', '.join(f'{a:.3f}' for a in absorb)} per meter, scattering "
           f"{args.scatter} (g {args.g})" + (f", waves for {args.wind:.2f} m/s: mean square slope {stats[0]:.4f}, significant height {100 * stats[1]:.1f} cm"
                                              + (f", {stats[2]:.4f} of it under {args.resolve} m as roughness" if stats[2] else "")
@@ -577,6 +632,16 @@ def main():
     output = nodes.new("ShaderNodeOutputWorld")
     links.new(sky.outputs["Color"], background.inputs["Color"])
     links.new(background.outputs[0], output.inputs["Surface"])
+    if args.no_sky:
+        # Camera rays see the sky; every other ray finds black.
+        path = nodes.new("ShaderNodeLightPath")
+        black = nodes.new("ShaderNodeBackground")
+        black.inputs["Strength"].default_value = 0
+        mix = nodes.new("ShaderNodeMixShader")
+        links.new(path.outputs["Is Camera Ray"], mix.inputs[0])
+        links.new(black.outputs[0], mix.inputs[1])
+        links.new(background.outputs[0], mix.inputs[2])
+        links.new(mix.outputs[0], output.inputs["Surface"])
     toward = Vector(blender(info["sun_toward"]).tolist())
     color = np.array(info["sun_color"], np.float64)
     if toward.length > 0 and color.max() > 0:
@@ -596,6 +661,42 @@ def main():
             lamp.light_linking.receiver_collection = receivers
             for link in receivers.collection_objects:
                 link.light_linking.link_state = "EXCLUDE"
+        # The sun bent into the water, for the medium alone: what Fresnel lets through, its beam narrowed by cos(air) /
+        # cos(water). The glass would stop its shadow rays as it stops the sun's.
+        if media and toward.z > 0 and not args.no_bent_sun:
+            cos_air = toward.z
+            cos_water = math.sqrt(1 - (1 - cos_air ** 2) / 1.333 ** 2)
+            bent = -toward / 1.333 + Vector((0, 0, cos_air / 1.333 - cos_water))
+            bent_sun = bpy.data.lights.new("Sun in the water", "SUN")
+            bent_sun.energy = sun.energy * (1 - fresnel(cos_air)) * cos_air / cos_water
+            bent_sun.color = sun.color
+            bent_sun.angle = math.radians(0.53 / 1.333)
+            lamp = bpy.data.objects.new("Sun in the water", bent_sun)
+            lamp.rotation_euler = bent.to_track_quat("-Z", "Y").to_euler()
+            collection.objects.link(lamp)
+            receivers = bpy.data.collections.new("The water's medium")
+            for obj in media:
+                receivers.objects.link(obj)
+            lamp.light_linking.receiver_collection = receivers
+            blockers = bpy.data.collections.new("All but the water's glass")
+            for obj in glasses:
+                blockers.objects.link(obj)
+            lamp.light_linking.blocker_collection = blockers
+            for link in blockers.collection_objects:
+                link.light_linking.link_state = "EXCLUDE"
+            print(f"INFO the sun in the water: {bent_sun.energy:.2f} W/m2 along {tuple(round(v, 3) for v in bent)}")
+            # A path that passed the glass finds the sun through it by chance, rarely and noisily, and that light is the
+            # lamp's under the water again: counted twice, the water's glow came out twice as bright. The sun outside
+            # lights only paths that have not passed the glass.
+            sun.use_nodes = True
+            nodes_, links_ = sun.node_tree.nodes, sun.node_tree.links
+            emission = next(n for n in nodes_ if n.type == "EMISSION")
+            path = nodes_.new("ShaderNodeLightPath")
+            dry = nodes_.new("ShaderNodeMath")
+            dry.operation = "LESS_THAN"
+            dry.inputs[1].default_value = 0.5
+            links_.new(path.outputs["Transmission Depth"], dry.inputs[0])
+            links_.new(dry.outputs[0], emission.inputs["Strength"])
 
     # The view face's camera, the reference at the scene's origin.
     width, height = (int(v) for v in args.size.split("x"))
@@ -636,7 +737,7 @@ def main():
     cycles.diffuse_bounces = 6
     cycles.glossy_bounces = 16
     cycles.transmission_bounces = 32
-    cycles.volume_bounces = 8
+    cycles.volume_bounces = args.volume_bounces
     cycles.transparent_max_bounces = 8
     cycles.caustics_reflective = cycles.caustics_refractive = True
     cycles.blur_glossy = 0

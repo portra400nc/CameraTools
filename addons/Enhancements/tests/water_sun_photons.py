@@ -84,7 +84,7 @@ def main():
     parser.add_argument("--cell", type=float, default=0.03, help="the map's cell in meters (0.03)")
     parser.add_argument("--spacing", type=float, default=0.006, help="meters between photons on the level (0.006)")
     parser.add_argument("--clarity", type=float, help="the add-on's WaterClarity (the shot's, else 4)")
-    parser.add_argument("--scatter", type=float, default=0.03, help="scattering per meter, which the direct light loses")
+    parser.add_argument("--scatter", type=float, help="the particles' scattering per meter, which the direct light loses (0.12 / clarity)")
     parser.add_argument("--margin", type=float, default=2.0, help="meters of map around what the camera sees (2)")
     args = parser.parse_args()
     start = time.time()
@@ -92,6 +92,8 @@ def main():
     info = json.load(open(os.path.join(args.export, "scene.json")))
     clarity = args.clarity or info.get("water_clarity", 0) or 4
     absorb = water_absorption(clarity)
+    if args.scatter is None:
+        args.scatter = 0.12 / clarity
     extinction = absorb + args.scatter
     sun = sun_irradiance(info)
     l = np.array(info["sun_toward"], np.float64)
