@@ -17,6 +17,15 @@ namespace enhancements
         // The last slot of the counters' copy holds an anchored move's count of unseen pixels.
         constexpr UINT kHoleCountSlot = kCounterSlots - 1;
         static_assert(kAllCounters <= kHoleCountSlot);
+        // The refraction kernel's sums take the reflection kernel's UAV slot, u5, while it runs.
+        constexpr UINT kRefractSlot = 5;
+        // The cbuffer Reflect as the kernels read it: the reflections' constants, then the camera's scene to clip, the
+        // inverse of the trace's clip_rows, with which refract_cs.hlsl finds the frame's pixel of a bed its ray met.
+        struct ReflectUpload
+        {
+            ReflectConstants reflect;
+            float scene_to_clip[4][4] = {};
+        };
 
         HRESULT raw_buffer(ID3D11Device *device, UINT bytes, const void *data, ComPtr<ID3D11Buffer> &buffer, ComPtr<ID3D11ShaderResourceView> &srv)
         {
@@ -178,6 +187,9 @@ namespace enhancements
         reflect_sum_.Reset();
         reflect_sum_uav_.Reset();
         reflect_sum_srv_.Reset();
+        refract_sum_.Reset();
+        refract_sum_uav_.Reset();
+        refract_sum_srv_.Reset();
         gather_hit_.Reset();
         gather_sky_.Reset();
         gather_hit_uav_.Reset();
@@ -400,7 +412,7 @@ namespace enhancements
 
     bool TraceGpu::make_shader()
     {
-        if (cs_ && gather_cs_ && reflect_cs_ && reproject_cs_ && constants_ && gather_constants_ && lights_constants_ && reflect_constants_ && reproject_constants_)
+        if (cs_ && gather_cs_ && reflect_cs_ && refract_cs_ && band_cs_ && reproject_cs_ && constants_ && gather_constants_ && lights_constants_ && reflect_constants_ && reproject_constants_)
             return true;
         HRESULT hr = device_->CreateComputeShader(kTraceCs, sizeof kTraceCs, nullptr, cs_.ReleaseAndGetAddressOf());
         if (SUCCEEDED(hr))
@@ -409,6 +421,10 @@ namespace enhancements
             hr = device_->CreateComputeShader(kGatherCs, sizeof kGatherCs, nullptr, gather_cs_.ReleaseAndGetAddressOf());
         if (SUCCEEDED(hr))
             hr = device_->CreateComputeShader(kReflectCs, sizeof kReflectCs, nullptr, reflect_cs_.ReleaseAndGetAddressOf());
+        if (SUCCEEDED(hr))
+            hr = device_->CreateComputeShader(kRefractCs, sizeof kRefractCs, nullptr, refract_cs_.ReleaseAndGetAddressOf());
+        if (SUCCEEDED(hr))
+            hr = device_->CreateComputeShader(kBandCs, sizeof kBandCs, nullptr, band_cs_.ReleaseAndGetAddressOf());
         if (FAILED(hr))
         {
             fail("the trace kernels could not be made (" + hresult_text("CreateComputeShader", hr) + ")");
@@ -423,7 +439,7 @@ namespace enhancements
         desc.ByteWidth = sizeof(GatherConstants);
         if (SUCCEEDED(hr))
             hr = device_->CreateBuffer(&desc, nullptr, gather_constants_.ReleaseAndGetAddressOf());
-        desc.ByteWidth = sizeof(ReflectConstants);
+        desc.ByteWidth = sizeof(ReflectUpload);
         if (SUCCEEDED(hr))
             hr = device_->CreateBuffer(&desc, nullptr, reflect_constants_.ReleaseAndGetAddressOf());
         desc.ByteWidth = sizeof(GatherLights);
@@ -678,12 +694,13 @@ namespace enhancements
         return f;
     }
 
-    bool TraceGpu::sync(Size render, bool gathering, bool lit, bool reflecting)
+    bool TraceGpu::sync(Size render, bool gathering, bool lit, bool reflecting, bool refracting)
     {
         if (!history_ || render != size_)
         {
             free_moves();
             reflect_sum_.Reset();
+            refract_sum_.Reset();
             gather_hit_.Reset();
             gather_sky_.Reset();
             light_history_.Reset();
@@ -731,6 +748,23 @@ namespace enhancements
                 return false;
             }
         }
+        if (refracting && (!band_depth_.sync(device_.Get(), Size { render.width, band_rows(render.height) }, DXGI_FORMAT_R32_FLOAT, false, true)
+            || !band_marks_.sync(device_.Get(), Size { render.width, band_rows(render.height) }, DXGI_FORMAT_R32_UINT, false, true)))
+        {
+            fail("the band under the frame could not be made");
+            return false;
+        }
+        if (refracting && !refract_sum_)
+        {
+            const HRESULT hr = structured_buffer(device_.Get(), 16, render.width * render.height, refract_sum_, refract_sum_uav_, &refract_sum_srv_);
+            if (FAILED(hr))
+            {
+                refract_sum_.Reset();
+                fail("the water's refraction buffer of " + std::to_string(render.width) + "x" + std::to_string(render.height) + " could not be made ("
+                    + hresult_text("CreateBuffer", hr) + ")");
+                return false;
+            }
+        }
         // The lights' sums, the first time a frame traces lights: lights that change start the samples again, which clears them.
         if (lit && !light_history_)
         {
@@ -748,11 +782,14 @@ namespace enhancements
 
     bool TraceGpu::dispatch(const TraceFrame &frame, Size render, ID3D11ShaderResourceView *normals, ID3D11ShaderResourceView *depth,
         ID3D11ShaderResourceView *stencil, ID3D11ShaderResourceView *smoothness, ID3D11ShaderResourceView *material,
-        ID3D11ShaderResourceView *water_marks, uint32_t water_stamp, ID3D11ShaderResourceView *water_mirror)
+        ID3D11ShaderResourceView *water_marks, uint32_t water_stamp, ID3D11ShaderResourceView *water_mirror, ID3D11ShaderResourceView *band_caustics)
     {
         if (!water_marks)
             water_stamp = 0;
-        if (state_ != TraceState::ready || !sync(render, frame.gathering, frame.lights.info[0] != 0, frame.reflecting))
+        // The light through the water, where the reflections trace the water's: the refraction kernel reads the bed's light
+        // beside the mirrored rays.
+        const bool refracting = frame.reflecting && frame.reflect.params[2] > 0 && water_stamp != 0 && water_mirror != nullptr;
+        if (state_ != TraceState::ready || !sync(render, frame.gathering, frame.lights.info[0] != 0, frame.reflecting, refracting))
             return false;
         ID3D11DeviceContext1 *c = context_.Get();
         if (frame.reset)
@@ -761,6 +798,9 @@ namespace enhancements
             c->ClearUnorderedAccessViewUint(history_uav_.Get(), zero);
             if (reflect_sum_)
                 c->ClearUnorderedAccessViewUint(reflect_sum_uav_.Get(), zero);
+            if (refract_sum_)
+                c->ClearUnorderedAccessViewUint(refract_sum_uav_.Get(), zero);
+            band_made_ = false;
             if (gather_hit_)
             {
                 c->ClearUnorderedAccessViewUint(gather_hit_uav_.Get(), zero);
@@ -893,7 +933,11 @@ namespace enhancements
                 fail("the reflections' constants could not be written (" + hresult_text("Map", hr) + ")");
                 return false;
             }
-            std::memcpy(mapped.pData, &frame.reflect, sizeof frame.reflect);
+            ReflectUpload sent;
+            sent.reflect = frame.reflect;
+            if (const std::optional<ReprojectConstants> camera = reproject_constants(frame.constants, frame.constants))
+                std::memcpy(sent.scene_to_clip, camera->from_clip, sizeof sent.scene_to_clip);
+            std::memcpy(mapped.pData, &sent, sizeof sent);
             c->Unmap(reflect_constants_.Get(), 0);
             uploaded_reflect_ = frame.reflect;
         }
@@ -918,6 +962,28 @@ namespace enhancements
         // own submission: around a flush they would also count the GPU waiting for the rest of the game's frame, which made
         // every frame look over budget and held build 205 at 1 tile a frame. While it gathers, each part is the trace
         // kernel's dispatch, while it runs, then the gather kernel's over the same tiles, and the timestamps bracket both.
+        // The refraction kernel's runs, after its first makes the band under the frame (band_cs.hlsl) once a start. Each takes
+        // the slots the reflections' kernels hold the G-buffer's smoothness, material and sums in, and gives them back.
+        const auto refract = [&](const auto &run) {
+            if (!band_made_)
+            {
+                ID3D11UnorderedAccessView *const band[] = { band_depth_.uav(), band_marks_.uav() };
+                c->CSSetShader(band_cs_.Get(), nullptr, 0);
+                c->CSSetUnorderedAccessViews(4, 2, band, nullptr);
+                c->Dispatch((render.width + 7) / 8, (band_rows(render.height) + 7) / 8, 1);
+                c->CSSetUnorderedAccessViews(4, 2, &uavs[4], nullptr);
+                band_made_ = true;
+                band_generation_++;
+            }
+            ID3D11ShaderResourceView *const band[] = { band_caustics, band_depth_.srv() };
+            c->CSSetShader(refract_cs_.Get(), nullptr, 0);
+            c->CSSetShaderResources(9, 2, band);
+            c->CSSetUnorderedAccessViews(kRefractSlot, 1, refract_sum_uav_.GetAddressOf(), nullptr);
+            for (uint32_t ray = 0; ray < static_cast<uint32_t>(frame.reflect.params[3]); ray++)
+                run();
+            c->CSSetShaderResources(9, 2, &srvs[9]);
+            c->CSSetUnorderedAccessViews(kRefractSlot, 1, &uavs[kRefractSlot], nullptr);
+        };
         c->Flush();
         c->Begin(flight.disjoint.Get());
         bool uploaded = true;
@@ -942,6 +1008,8 @@ namespace enhancements
                 for (uint32_t ray = 0; ray < static_cast<uint32_t>(frame.reflect.params[3]); ray++)
                     c->DispatchIndirect(hole_args_.Get(), 0);
             }
+            if (refracting)
+                refract([&] { c->DispatchIndirect(hole_args_.Get(), 0); });
             c->End(flight.end.Get());
             c->Flush();
         }
@@ -971,6 +1039,8 @@ namespace enhancements
                 for (uint32_t ray = 0; ray < static_cast<uint32_t>(frame.reflect.params[3]); ray++)
                     c->Dispatch(kGroupsPerTile, parts[i].count, 1);
             }
+            if (refracting)
+                refract([&] { c->Dispatch(kGroupsPerTile, parts[i].count, 1); });
             if (i == 0)
                 c->End(flight.end.Get());
             c->Flush();
@@ -1217,7 +1287,7 @@ namespace enhancements
             return false;
         if (light_history_ && uploaded_lights_.info[0] != 0 && FAILED(staging_buffer(device_.Get(), 16, size_.width * size_.height, p->light_history)))
             return false;
-        const bool reflected = reflect_sum_ && uploaded_reflect_.params[1] > 0;
+        const bool reflected = reflect_sum_ && (uploaded_reflect_.params[1] > 0 || uploaded_reflect_.params[2] > 0);
         if (reflected && FAILED(staging_buffer(device_.Get(), 16, size_.width * size_.height, p->reflect)))
             return false;
         if (p->save.gathering && (FAILED(staging_buffer(device_.Get(), 16, size_.width * size_.height, p->gather_hit))
@@ -1236,6 +1306,12 @@ namespace enhancements
         {
             c->CopyResource(p->gather_hit.Get(), gather_hit_.Get());
             c->CopyResource(p->gather_sky.Get(), gather_sky_.Get());
+            // The sky the rays met, a raw buffer, which the structured staging twin takes by region; left out when it fails.
+            ComPtr<ID3D11Resource> sky;
+            if (sky_srv())
+                sky_srv()->GetResource(&sky);
+            if (sky && SUCCEEDED(staging_buffer(device_.Get(), 16, kSkyMapSide * kSkyMapSide, p->sky_map)))
+                c->CopySubresourceRegion(p->sky_map.Get(), 0, 0, 0, 0, sky.Get(), 0, nullptr);
             p->save.gather_constants = uploaded_gather_;
             p->save.lights = uploaded_lights_;
         }
@@ -1338,6 +1414,23 @@ namespace enhancements
             into->resize(pixels * 4);
             std::memcpy(into->data(), mapped.pData, pixels * 16);
             c->Unmap(buffer, 0);
+        }
+        if (p.sky_map)
+        {
+            D3D11_MAPPED_SUBRESOURCE mapped;
+            const HRESULT hr = c->Map(p.sky_map.Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped);
+            if (hr == DXGI_ERROR_WAS_STILL_DRAWING)
+            {
+                p.save = std::move(save);
+                save_ = std::move(pending);
+                return std::nullopt;
+            }
+            if (SUCCEEDED(hr))
+            {
+                save.sky_map.resize(size_t(kSkyMapSide) * kSkyMapSide * 4);
+                std::memcpy(save.sky_map.data(), mapped.pData, save.sky_map.size() * 4);
+                c->Unmap(p.sky_map.Get(), 0);
+            }
         }
         save.albedo = std::move(albedo);
         save.irradiance_out = std::move(irradiance_out);

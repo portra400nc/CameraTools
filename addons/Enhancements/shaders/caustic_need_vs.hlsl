@@ -1,5 +1,6 @@
 // The tiles the frame's pixels need of the caustics (caustics.hlsli): a point a pixel and an instance, drawn into the
-// need map, a row of kCausticWindow texels for each row of tiles of each level's window, levels one under the other. An
+// need map, a row of kCausticWindow texels for each row of tiles of each level's window, levels one under the other, and
+// each depth set's levels under the last's. An
 // instance is one of the pixel's two levels and one corner of a square around its entry point, as wide as the tiles'
 // overlap, so a tile whose overlap holds the entry point is listed too.
 #include "common.hlsli"
@@ -27,6 +28,7 @@ float4 main(uint vertex : SV_VertexID, uint instance : SV_InstanceID) : SV_Posit
     int2 tile = caustic_tile_of(p.entry + corner, level);
     if (any(tile < 0) || any(tile >= int(kCausticWindow)))
         return nowhere;
-    float2 at = (float2(tile.x, tile.y + int(level * kCausticWindow)) + 0.5) / float2(kCausticWindow, kCausticWindow * kCausticLevels);
+    float2 at = (float2(tile.x, tile.y + int((p.set * kCausticLevels + level) * kCausticWindow)) + 0.5)
+        / float2(kCausticWindow, kCausticWindow * kCausticLevels * kCausticSets);
     return float4(at.x * 2 - 1, 1 - at.y * 2, 0, 1);
 }

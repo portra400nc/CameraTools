@@ -21,6 +21,7 @@
 //   XYZ(v)                             a float4's first three components: v.xyz in HLSL, which vkd3d compiles to 8 fewer
 //                                      temporaries and 42 fewer instructions here than three components put together
 #include "trace_common.hlsli"
+#include "water_fresnel.hlsli"
 #include "local_light.hlsli"
 
 // The sun ray from a hit takes its own sequence, by the sample's index; its choice between the sun and the traced lights
@@ -105,12 +106,6 @@ float3 water_through_of(float3 absorb, float meters)
     return float3(exp(-absorb.x * meters), exp(-absorb.y * meters), exp(-absorb.z * meters));
 }
 
-// Fresnel's reflection at water and air, by the cosine of the angle in the air (Schlick, water's 2% head on).
-float water_fresnel_of(float air_cosine)
-{
-    float m = 1.0f - saturate(air_cosine);
-    return 0.02f + 0.98f * m * m * m * m * m;
-}
 
 // One R11G11B10_FLOAT channel moved into a half float's bits, as core/light.h's hdr_rgb reads it: infinity as the
 // channel's largest value, one step of its mantissa (step, in the half's bits) below, and NaN as nothing.
@@ -201,8 +196,7 @@ float source_gain_of(float seen, float2 source)
 // water the sun's light off the ripples comes in by their slopes, GGX with gather_shade.w's mean square slope, behind a
 // sun ray: what a bridge's underside or a bank takes from the sunlit water beside it. Sun rays, and rays in the water,
 // pass the water's triangles.
-// reflect.hlsli's rays start in the air: its kernel leaves the water's code out, which vkd3d keeps for a wet that is
-// false at every pass, and which cost reflect_cs 222 instructions.
+// refract_cs and band_cs leave the water's code out, which vkd3d keeps for a wet that is false at every pass.
 #ifndef ENHANCEMENTS_GATHER_WATER
 #define ENHANCEMENTS_GATHER_WATER 1
 #endif

@@ -184,20 +184,21 @@ namespace enhancements
         float accum_partial;
         float cloud_shadow_map[4];  // cloud_shadows_ps.hlsl's map: center x and z, span, mode
         float water_caustic_area[4];
-        float water_caustic_depths[4];
+        float water_caustic_set[4]; // x: the depth set of the tile drawn (shaders/caustics.hlsli's kCausticDepths)
         float water_bed_traced;     // 1: the trace's gather carried the bed's light other than the sun's through the water
         float water_mirror_traced;  // 1: the reflection kernel traced the water's mirrored rays into reflect_sum (reflect.hlsli)
         float water_sparkles;       // 1: the glints' brightest facets drawn as points; 0: their mean
-        float water_pad;
+        float water_wave_hidden;    // the slope variance of the waves too short for the finest tile (core/waves.h)
         float water_caustic_tile[4];
+        float water_wave_shape[4];  // x: the meters above the level the waves' crests rarely pass (core/waves.h's crest)
+        float water_cloud_map[4];   // cloud_shadow_map_'s center x and z, span and lowest base for the water; span 0 none
+        float water_sun_gain;       // Camera::sun_gain: the game's sunlight over the physical sky's sun
+        float water_pad[3];
     };
-    // The caustics' tiles' four depths, in meters below the water (caustics.hlsli): a pond's shallows to its deep middle.
-    // A bed between two takes their light by its depth; past the last, the last's.
-    constexpr float kCausticDepths[4] = { 0.15f, 0.4f, 0.9f, 2.0f };
     // The caustics' tiles a frame draws: some 30 ms each on the Deck.
     constexpr size_t kCausticTilesAFrame = 6;
 
-    static_assert(sizeof(Constants) == 1152 && offsetof(Constants, water_caustic_tile) == 1136 && offsetof(Constants, water_bed_traced) == 1120 && offsetof(Constants, water_mirror_traced) == 1124 && offsetof(Constants, water_sparkles) == 1128 && offsetof(Constants, water_caustic_area) == 1088 && offsetof(Constants, cloud_shadow_map) == 1072 && offsetof(Constants, accum_lift) == 1020 && offsetof(Constants, accum_lift_depth) == 1040 && offsetof(Constants, accum_chromatic) == 1008 && offsetof(Constants, cloud_mid_coverage) == 960 && offsetof(Constants, water_clarity) == 864 && offsetof(Constants, sky_aerial) == 848 && offsetof(Constants, sky_vegetation) == 852 && offsetof(Constants, sky_toward_sun) == 736 && offsetof(Constants, sky_cloud_illuminance) == 844 && offsetof(Constants, cloud_prev_world_to_view) == 576 && offsetof(Constants, cloud_phase) == 704
+    static_assert(sizeof(Constants) == 1200 && offsetof(Constants, water_sun_gain) == 1184 && offsetof(Constants, water_cloud_map) == 1168 && offsetof(Constants, water_wave_shape) == 1152 && offsetof(Constants, water_caustic_tile) == 1136 && offsetof(Constants, water_bed_traced) == 1120 && offsetof(Constants, water_mirror_traced) == 1124 && offsetof(Constants, water_sparkles) == 1128 && offsetof(Constants, water_caustic_area) == 1088 && offsetof(Constants, water_caustic_set) == 1104 && offsetof(Constants, cloud_shadow_map) == 1072 && offsetof(Constants, accum_lift) == 1020 && offsetof(Constants, accum_lift_depth) == 1040 && offsetof(Constants, accum_chromatic) == 1008 && offsetof(Constants, cloud_mid_coverage) == 960 && offsetof(Constants, water_clarity) == 864 && offsetof(Constants, sky_aerial) == 848 && offsetof(Constants, sky_vegetation) == 852 && offsetof(Constants, sky_toward_sun) == 736 && offsetof(Constants, sky_cloud_illuminance) == 844 && offsetof(Constants, cloud_prev_world_to_view) == 576 && offsetof(Constants, cloud_phase) == 704
         && sizeof(Constants) % 16 == 0 && offsetof(Constants, cloud_coverage) == 496 && offsetof(Constants, cloud_map_center) == 528
         && offsetof(Constants, cloud_toward_sun) == 560 && offsetof(Constants, tone_shadows) == 480 && offsetof(Constants, accum_gain) == 488 && offsetof(Constants, flare_sun_uv) == 456 && offsetof(Constants, wetness) == 408 && offsetof(Constants, shafts_anisotropy) == 432 && offsetof(Constants, label) == 272 && offsetof(Constants, sun_color) == 304
         && offsetof(Constants, sky_color) == 320 && offsetof(Constants, bloom_strength) == 352 && offsetof(Constants, sun_cascades) == 368
@@ -930,6 +931,8 @@ namespace enhancements
             && SUCCEEDED(device->CreatePixelShader(kCloudsResolvePs, sizeof kCloudsResolvePs, nullptr, &made.clouds_resolve_ps_))
             && SUCCEEDED(device->CreatePixelShader(kCloudsPaintedPs, sizeof kCloudsPaintedPs, nullptr, &made.clouds_painted_ps_))
             && SUCCEEDED(device->CreateComputeShader(kCloudShapeCs, sizeof kCloudShapeCs, nullptr, &made.cloud_shape_cs_))
+            && SUCCEEDED(device->CreateComputeShader(kWavesRowsCs, sizeof kWavesRowsCs, nullptr, &made.waves_rows_cs_))
+            && SUCCEEDED(device->CreateComputeShader(kWavesColumnsCs, sizeof kWavesColumnsCs, nullptr, &made.waves_columns_cs_))
 
             && SUCCEEDED(device->CreatePixelShader(kTonemapPs, sizeof kTonemapPs, nullptr, &made.tonemap_ps_))
             && SUCCEEDED(device->CreatePixelShader(kExposureMeterPs, sizeof kExposureMeterPs, nullptr, &made.exposure_meter_ps_))
@@ -1210,10 +1213,15 @@ namespace enhancements
         const bool water_marked = marks_frame_ != ~0ull && (marks_frame_ == frame_ || marks_frame_ + 1 == frame_);
         if (!trace.dispatch(frame, map.render, normals_.srv(), depth_.srv(), depth_.stencil_srv(), reflecting ? smoothness_in_.srv() : nullptr,
                 reflecting ? material_id_.srv() : nullptr, water_marked ? water_marks_.srv() : nullptr,
-                water_marked ? static_cast<uint32_t>(marks_frame_ % 255) + 1 : 0, water_marked ? water_mirror_.srv() : nullptr))
+                water_marked ? static_cast<uint32_t>(marks_frame_ % 255) + 1 : 0, water_marked ? water_mirror_.srv() : nullptr,
+                caustic_step_ == CausticStep::done && caustic_band_generation_ == trace.band_generation() ? caustic_band_seen_.srv() : nullptr))
             return std::nullopt;
+        band_depth_srv_ = trace.band_depth_srv();
+        band_marks_srv_ = trace.band_marks_srv();
+        band_generation_ = trace.band_generation();
         // The water's traced mirrored rays, for the water drawn later in the frame.
         mirror_sums_ = frame.reflecting && frame.reflect.params[2] > 0 ? trace.reflect_sum_srv() : nullptr;
+        refract_sums_ = mirror_sums_ ? trace.refract_sum_srv() : nullptr;
         mirror_frame_ = mirror_sums_ ? frame_ : UINT64_MAX;
 
         // The sun's visibility only where there is a sun to be visible; without one the game's mask stays. While it gathers
@@ -2451,6 +2459,13 @@ namespace enhancements
                 cloud_shape_srv_.Get() };
             draw_fullscreen(cloud_shadows_ps_.Get(), fill, 8, cloud_shadow_map_.rtv(), { kCloudShadowMapSide, kCloudShadowMapSide });
             constants.cloud_shadow_map[3] = 1;
+            cloud_shadow_place_[0] = constants.cloud_shadow_map[0];
+            cloud_shadow_place_[1] = constants.cloud_shadow_map[1];
+            cloud_shadow_place_[2] = kCloudShadowMapSpan;
+            cloud_shadow_place_[3] = base;
+            for (int k = 0; k < 3; k++)
+                cloud_shadow_toward_[k] = l[k];
+            cloud_shadow_frame_ = frame_;
         }
         upload(constants);
         shadow_mask_in_.copy_from(c, native(mask));
@@ -3545,9 +3560,12 @@ namespace enhancements
         k.water_waves = water.waves;
         k.water_size = water.size;
         k.water_sparkles = water.sparkles ? 1.0f : 0.0f;
+        k.water_sun_gain = camera.sun_gain;
         k.water_time = seconds;
         k.water_wind = wind_radians;
         k.water_stamp = static_cast<uint32_t>(frame % 255) + 1;
+        if (!sync_waves(k))
+            return false;
         k.water_bed_traced = gathered_frame_ == frame_ ? 1.0f : 0.0f;
         k.water_mirror_traced = mirror_frame_ == frame_ ? 1.0f : 0.0f;
         // No cascades tells the water there is no atlas to read, and it takes the light at its surface from the shadow mask.
@@ -3558,8 +3576,17 @@ namespace enhancements
             k.sun_columns = sun->columns;
             k.sun_rows = sun->rows;
         }
+        // The clouds' shadow, which the atlas lacks, for the light at the surface where the water reads the atlas.
+        const bool clouded = shaded && cloud_shadow_frame_ == frame_;
+        if (clouded)
+        {
+            for (int i = 0; i < 4; i++)
+                k.water_cloud_map[i] = cloud_shadow_place_[i];
+            for (int i = 0; i < 3; i++)
+                k.cloud_toward_sun[i] = cloud_shadow_toward_[i];
+        }
         if (!water_marks_.sync(device_.Get(), map.render, DXGI_FORMAT_R32_UINT, false, true)
-            || !water_mirror_.sync(device_.Get(), map.render, DXGI_FORMAT_R32_UINT, false, true))
+            || !water_mirror_.sync(device_.Get(), map.render, DXGI_FORMAT_R32G32_UINT, false, true))
             return false;
         // run_sky draws a traced shot's caustics after the frame's last water draw with these constants, for later frames' water.
         if (!caustic_constants_)
@@ -3596,8 +3623,12 @@ namespace enhancements
         ours[26] = water_bed_copied_ ? water_albedo_.srv() : nullptr;
         ours[27] = water_bed_copied_ ? water_irradiance_.srv() : nullptr;
         ours[28] = mirror_frame_ == frame_ ? mirror_sums_.Get() : nullptr;
+        ours[34] = mirror_frame_ == frame_ ? refract_sums_.Get() : nullptr;
         ours[29] = water_depth_copied_ ? water_depth_.stencil_srv() : nullptr;
         ours[5] = shaded ? sun_atlas_.srv() : nullptr;
+        for (UINT i = 0; i < kWaveTiles; i++)
+            ours[30 + i] = wave_slopes_srv_[i].Get();
+        ours[33] = clouded ? cloud_shadow_map_.srv() : nullptr;
         // The game draws some water in overlapping meshes, and the change added twice drew a straight, deeper blue strip
         // where two met (2026-11-24, Inazuma's harbor): the marks let each surface's water into a pixel once a frame. The
         // UAV takes the last slot, after any render target the game's water draw binds, and the mirrored rays the one
@@ -3628,6 +3659,100 @@ namespace enhancements
         return true;
     }
 
+    bool Gpu::sync_waves(Constants &k)
+    {
+        const std::array<float, 4> wanted = { k.water_waves, k.water_size, k.water_wind, k.water_time };
+        if (waves_ready_ && wanted == waves_made_)
+        {
+            k.water_wave_hidden = wave_hidden_;
+            k.water_wave_shape[0] = wave_crest_;
+            return true;
+        }
+        ID3D11Device *d = device_.Get();
+        if (!wave_noise_)
+        {
+            const std::vector<float> noise = wave_noise();
+            D3D11_BUFFER_DESC desc = {};
+            desc.ByteWidth = static_cast<UINT>(noise.size() * sizeof(float));
+            desc.Usage = D3D11_USAGE_IMMUTABLE;
+            desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+            desc.StructureByteStride = 2 * sizeof(float);
+            const D3D11_SUBRESOURCE_DATA data = { noise.data(), 0, 0 };
+            D3D11_BUFFER_DESC constants = {};
+            constants.ByteWidth = sizeof(WaveConstants);
+            constants.Usage = D3D11_USAGE_DYNAMIC;
+            constants.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+            constants.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+            D3D11_TEXTURE2D_DESC rows = {};
+            rows.Width = kWaveTexels;
+            rows.Height = kWaveTexels * kWaveTiles;
+            rows.MipLevels = rows.ArraySize = 1;
+            rows.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+            rows.SampleDesc.Count = 1;
+            rows.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+            D3D11_TEXTURE2D_DESC slopes = rows;
+            slopes.Height = kWaveTexels;
+            slopes.MipLevels = 0;
+            slopes.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+            slopes.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_RENDER_TARGET;
+            slopes.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+            D3D11_UNORDERED_ACCESS_VIEW_DESC top = {};
+            top.Format = slopes.Format;
+            top.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
+            bool ok = SUCCEEDED(d->CreateBuffer(&desc, &data, &wave_noise_)) && SUCCEEDED(d->CreateShaderResourceView(wave_noise_.Get(), nullptr, &wave_noise_srv_))
+                && SUCCEEDED(d->CreateBuffer(&constants, nullptr, &wave_constants_))
+                && SUCCEEDED(d->CreateTexture2D(&rows, nullptr, &wave_rows_)) && SUCCEEDED(d->CreateShaderResourceView(wave_rows_.Get(), nullptr, &wave_rows_srv_))
+                && SUCCEEDED(d->CreateUnorderedAccessView(wave_rows_.Get(), nullptr, &wave_rows_uav_));
+            for (UINT i = 0; ok && i < kWaveTiles; i++)
+                ok = SUCCEEDED(d->CreateTexture2D(&slopes, nullptr, &wave_slopes_[i])) && SUCCEEDED(d->CreateShaderResourceView(wave_slopes_[i].Get(), nullptr, &wave_slopes_srv_[i]))
+                    && SUCCEEDED(d->CreateUnorderedAccessView(wave_slopes_[i].Get(), &top, &wave_slopes_uav_[i]));
+            if (!ok)
+            {
+                wave_noise_.Reset();
+                return false;
+            }
+        }
+        const WaveSpectrum spectrum = wave_spectrum(k.water_waves, k.water_size, k.water_wind, k.water_time);
+        D3D11_MAPPED_SUBRESOURCE mapped;
+        if (FAILED(context_->Map(wave_constants_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
+            return false;
+        std::memcpy(mapped.pData, &spectrum.constants, sizeof spectrum.constants);
+        context_->Unmap(wave_constants_.Get(), 0);
+        {
+            const char *moved = nullptr;
+            StateGuard guard(context_.Get(), moved);
+            ID3D11DeviceContext1 *c = context_.Get();
+            ID3D11Buffer *const buffers[] = { wave_constants_.Get() };
+            ID3D11ShaderResourceView *const noise[] = { wave_noise_srv_.Get(), nullptr };
+            ID3D11UnorderedAccessView *const rows[] = { wave_rows_uav_.Get() };
+            c->CSSetConstantBuffers(0, 1, buffers);
+            c->CSSetShaderResources(0, 2, noise);
+            c->CSSetUnorderedAccessViews(0, 1, rows, nullptr);
+            c->CSSetShader(waves_rows_cs_.Get(), nullptr, 0);
+            c->Dispatch(kWaveTexels, kWaveTiles, 1);
+            ID3D11UnorderedAccessView *const slopes[kWaveTiles] = { wave_slopes_uav_[0].Get(), wave_slopes_uav_[1].Get(), wave_slopes_uav_[2].Get() };
+            ID3D11ShaderResourceView *const ran[] = { wave_noise_srv_.Get(), wave_rows_srv_.Get() };
+            c->CSSetUnorderedAccessViews(0, kWaveTiles, slopes, nullptr);
+            c->CSSetShaderResources(0, 2, ran);
+            c->CSSetShader(waves_columns_cs_.Get(), nullptr, 0);
+            c->Dispatch(kWaveTexels, kWaveTiles, 1);
+            ID3D11UnorderedAccessView *const no_uavs[kWaveTiles] = {};
+            ID3D11ShaderResourceView *const no_srvs[2] = {};
+            c->CSSetUnorderedAccessViews(0, kWaveTiles, no_uavs, nullptr);
+            c->CSSetShaderResources(0, 2, no_srvs);
+        }
+        for (UINT i = 0; i < kWaveTiles; i++)
+            context_->GenerateMips(wave_slopes_srv_[i].Get());
+        waves_made_ = wanted;
+        waves_ready_ = true;
+        wave_hidden_ = spectrum.hidden;
+        wave_crest_ = spectrum.crest;
+        k.water_wave_hidden = wave_hidden_;
+        k.water_wave_shape[0] = wave_crest_;
+        return true;
+    }
+
     void Gpu::draw_caustics(const Constants &water, bool fine)
     {
         const float *light = water.sky_toward_sun[1] > 0 ? water.sky_toward_sun : water.sky_toward_moon;
@@ -3651,7 +3776,9 @@ namespace enhancements
         view.width = static_cast<uint32_t>(water.render_size[0]);
         view.height = static_cast<uint32_t>(water.render_size[1]);
         view.lens_sampled = caustic_lens_;
-        if (caustic_step_ == CausticStep::idle || !caustics_hold(caustic_view_, view))
+        // A band made since the tiles were listed needs its own: the shot's first frames list them before the trace makes it.
+        const bool banded = band_depth_srv_ && band_marks_srv_;
+        if (caustic_step_ == CausticStep::idle || !caustics_hold(caustic_view_, view) || (banded && caustic_band_generation_ != band_generation_))
         {
             caustic_view_ = view;
             caustic_anchor_ = { static_cast<float>(eye[0]), static_cast<float>(eye[2]) };
@@ -3666,12 +3793,13 @@ namespace enhancements
         k.water_caustic_tile[1] = caustic_anchor_[1];
         k.water_caustic_tile[2] = kCausticCell;
         k.water_caustic_tile[3] = 0;
-        std::memcpy(k.water_caustic_depths, kCausticDepths, sizeof k.water_caustic_depths);
         const char *moved = nullptr;
         if (caustic_step_ == CausticStep::need)
         {
             // A point a pixel and an instance (caustic_need_vs.hlsl), into the need map, which is read back frames later.
-            if (!caustic_need_.sync(d, Size { kCausticWindow, kCausticWindow * kCausticLevels }, DXGI_FORMAT_R8_UNORM))
+            // caustic_need_vs.hlsl spreads its rows over all of them: a viewport of one set's rows put every tile at half its row.
+            const UINT need_rows = kCausticWindow * kCausticLevels * kCausticSets;
+            if (!caustic_need_.sync(d, Size { kCausticWindow, need_rows }, DXGI_FORMAT_R8_UNORM))
                 return;
             {
                 StateGuard guard(context_.Get(), moved);
@@ -3685,7 +3813,7 @@ namespace enhancements
                 ID3D11Buffer *const sky[] = { sky_camera() };
                 ID3D11ShaderResourceView *const seen[] = { depth_.srv(), water_marks_.srv() };
                 ID3D11RenderTargetView *const target[] = { caustic_need_.rtv() };
-                const D3D11_VIEWPORT viewport = { 0, 0, static_cast<float>(kCausticWindow), static_cast<float>(kCausticWindow * kCausticLevels), 0, 1 };
+                const D3D11_VIEWPORT viewport = { 0, 0, static_cast<float>(kCausticWindow), static_cast<float>(need_rows), 0, 1 };
                 c->IASetInputLayout(nullptr);
                 c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
                 c->VSSetShader(caustic_need_vs_.Get(), nullptr, 0);
@@ -3699,6 +3827,17 @@ namespace enhancements
                 c->OMSetBlendState(opaque_.Get(), nullptr, 0xFFFFFFFF);
                 c->OMSetDepthStencilState(no_depth_.Get(), 0);
                 c->DrawInstanced(view.width * view.height, 8, 0, 0);
+                // The band under the frame's bottom edge, its rows counted down from it (caustics.hlsli's caustic_pixel).
+                caustic_band_generation_ = banded ? band_generation_ : UINT64_MAX;
+                if (banded)
+                {
+                    Constants band = k;
+                    band.water_caustic_set[1] = 1;
+                    upload(band);
+                    ID3D11ShaderResourceView *const below[] = { band_depth_srv_.Get(), band_marks_srv_.Get() };
+                    c->VSSetShaderResources(0, 2, below);
+                    c->DrawInstanced(view.width * band_rows(view.height), 8, 0, 0);
+                }
                 ID3D11ShaderResourceView *const none[2] = {};
                 c->VSSetShaderResources(0, 2, none);
                 c->VSSetConstantBuffers(7, 1, &game_vs_b7);
@@ -3728,6 +3867,12 @@ namespace enhancements
                 return;
             const float zero[4] = {};
             context_->ClearRenderTargetView(caustic_seen_.rtv(), zero);
+            if (caustic_band_generation_ != UINT64_MAX)
+            {
+                if (!caustic_band_seen_.sync(d, Size { view.width, band_rows(view.height) }, DXGI_FORMAT_R16G16_FLOAT))
+                    return;
+                context_->ClearRenderTargetView(caustic_band_seen_.rtv(), zero);
+            }
             caustic_step_ = CausticStep::tiles;
         }
         if (caustic_step_ == CausticStep::tiles)
@@ -3752,14 +3897,21 @@ namespace enhancements
         const std::array<float, 4> area = caustic_area(tile, caustic_anchor_);
         std::memcpy(k.water_caustic_area, area.data(), sizeof k.water_caustic_area);
         k.water_caustic_tile[3] = static_cast<float>(tile.level);
+        k.water_caustic_set[0] = static_cast<float>(tile.set);
         const char *moved = nullptr;
         StateGuard guard(context_.Get(), moved);
         ID3D11DeviceContext1 *c = context_.Get();
+        if (!sync_waves(k))
+            return;
         // b7, the dome's camera turn, is past StateGuard's slots: the game's own buffer there is put back after.
         ID3D11Buffer *game_vs_b7 = nullptr;
         c->VSGetConstantBuffers(7, 1, &game_vs_b7);
         upload(k);
+        ID3D11ShaderResourceView *const slopes[] = { wave_slopes_srv_[0].Get(), wave_slopes_srv_[1].Get(), wave_slopes_srv_[2].Get() };
+        c->PSSetShaderResources(30, kWaveTiles, slopes);
         draw_fullscreen(caustic_runs_ps_.Get(), nullptr, 0, caustic_runs_.rtv(), Size { kCausticPoints, kCausticPoints });
+        ID3D11ShaderResourceView *const no_slopes[kWaveTiles] = {};
+        c->PSSetShaderResources(30, kWaveTiles, no_slopes);
         // Each grid cell's two triangles, landed at each of the four depths (caustics_vs.hlsl): the viewport clips what
         // lands past the tile.
         const float zero[4] = {};
@@ -3796,6 +3948,15 @@ namespace enhancements
         ID3D11ShaderResourceView *const resolve[] = { depth_.srv(), water_marks_.srv(), caustic_map_.srv() };
         draw_fullscreen(caustic_resolve_ps_.Get(), resolve, 3, caustic_seen_.rtv(), Size { static_cast<UINT>(k.render_size[0]), static_cast<UINT>(k.render_size[1]) },
             additive_.Get());
+        // And at the band's, while the band the tiles were listed for is the trace's.
+        if (caustic_band_generation_ != UINT64_MAX && caustic_band_generation_ == band_generation_ && band_depth_srv_ && caustic_band_seen_.rtv())
+        {
+            k.water_caustic_set[1] = 1;
+            upload(k);
+            ID3D11ShaderResourceView *const below[] = { band_depth_srv_.Get(), band_marks_srv_.Get(), caustic_map_.srv() };
+            const Size band { static_cast<UINT>(k.render_size[0]), band_rows(static_cast<UINT>(k.render_size[1])) };
+            draw_fullscreen(caustic_resolve_ps_.Get(), below, 3, caustic_band_seen_.rtv(), band, additive_.Get());
+        }
         ID3D11ShaderResourceView *const unread[3] = {};
         c->PSSetShaderResources(0, 3, unread);
     }
@@ -3974,7 +4135,7 @@ namespace enhancements
     {
         ID3D11DeviceContext1 *c = context_.Get();
         // The game's bindings, which its next draws still expect.
-        constexpr UINT kSamplers = 4;
+        constexpr UINT kSamplers = 5;
         ID3D11ShaderResourceView *game_srvs[kGameSlots] = {};
         ID3D11SamplerState *game_samplers[kSamplers] = {};
         ID3D11Buffer *game_cb = nullptr;
@@ -3991,7 +4152,7 @@ namespace enhancements
         UINT game_mask = 0;
         c->OMGetBlendState(&game_blend, game_factor, &game_mask);
 
-        ID3D11SamplerState *const samplers[kSamplers] = { point_.Get(), linear_.Get(), lit_compare_.Get(), wrap_.Get() };
+        ID3D11SamplerState *const samplers[kSamplers] = { point_.Get(), linear_.Get(), lit_compare_.Get(), wrap_.Get(), anisotropic_wrap_.Get() };
         ID3D11Buffer *const buffers[] = { constants_.Get() };
         c->PSSetShaderResources(0, kGameSlots, srvs);
         c->PSSetSamplers(0, kSamplers, samplers);

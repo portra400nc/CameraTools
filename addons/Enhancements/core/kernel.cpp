@@ -39,6 +39,7 @@ namespace enhancements::shader
         thread_local float4 clip_rows[4];
         thread_local float4 eye_position, sun_cone, trace_params;
         thread_local uint4 trace_counts, trace_tiles, trace_render;
+        thread_local float4 trace_water;
         thread_local float4 gather_sun, gather_shade, gather_ambient[4];
         thread_local uint4 gather_counts;
         thread_local const std::vector<float> *sky_texels = nullptr;
@@ -229,6 +230,7 @@ namespace enhancements
             shader::trace_counts.z &= ~enhancements::kAlphaTests;
         shader::trace_tiles = row(constants.trace_tiles);
         shader::trace_render = row(constants.trace_render);
+        shader::trace_water = row(constants.trace_water);
         shader::image = &frame;
         shader::scene = &bvh;
         shader::alpha = alpha;
@@ -272,6 +274,7 @@ namespace enhancements
             shader::trace_counts.z &= ~enhancements::kAlphaTests;
         shader::trace_tiles = row(constants.trace_tiles);
         shader::trace_render = row(constants.trace_render);
+        shader::trace_water = row(constants.trace_water);
         shader::gather_sun = row(gather.sun);
         shader::gather_shade = row(gather.shade);
         shader::gather_counts = row(gather.counts);
@@ -331,6 +334,7 @@ namespace enhancements
             shader::trace_counts.z &= ~enhancements::kAlphaTests;
         shader::trace_tiles = row(constants.trace_tiles);
         shader::trace_render = row(constants.trace_render);
+        shader::trace_water = row(constants.trace_water);
         shader::gather_sun = row(gather.sun);
         shader::gather_shade = row(gather.shade);
         shader::gather_counts = row(gather.counts);
@@ -399,6 +403,7 @@ namespace enhancements
         shader::trace_counts = shader::row(constants.trace_counts);
         shader::trace_tiles = shader::row(constants.trace_tiles);
         shader::trace_render = shader::row(constants.trace_render);
+        shader::trace_water = shader::row(constants.trace_water);
         shader::image = &frame;
         const shader::GatherStart g = shader::gather_start_of(shader::int2(int(x), int(y)));
         if (g.world == 0)

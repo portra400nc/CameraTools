@@ -1,5 +1,5 @@
-// The caustics' second step (caustics.hlsli): each grid cell's two triangles, landed on a level bed at one of the map's
-// four depths (the instance) and drawn into that depth's channel as bright as the patch shrank: the ratio of the
+// The caustics' second step (caustics.hlsli): each grid cell's two triangles, landed on a level bed at one of the tile's
+// depth set's four depths (the instance) and drawn into that depth's channel as bright as the patch shrank: the ratio of the
 // patch's area where the light entered to its area where it lands, so light the waves gather into a line is brighter
 // in that line, and where the light's paths cross past the focus each patch adds its own. Each triangle is placed by
 // where flat water would have landed the same light, so through flat water every patch lands on itself at 1. Each
@@ -40,7 +40,7 @@ Corner main(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
     uint2 c1 = corner < 3 ? at + uint2(1, 0) : at + uint2(1, 1);
     uint2 c2 = at + uint2(0, 1);
     float4 r0 = runs.Load(int3(c0, 0)), r1 = runs.Load(int3(c1, 0)), r2 = runs.Load(int3(c2, 0));
-    float depth = water_caustic_depths[instance];
+    float depth = kCausticDepths[uint(water_caustic_set.x)][instance];
     float2 flat = flat_run(caustic_light_direction());
     // Each point lands its run's lead over flat water's, times the depth, away from where flat water lands it.
     float2 l0 = r0.zw + (r0.xy - flat) * depth, l1 = r1.zw + (r1.xy - flat) * depth, l2 = r2.zw + (r2.xy - flat) * depth;

@@ -737,7 +737,12 @@ int main()
         c.trace_counts[3] |= stamp << 8;
         const float clarity = 3, n = 1.333f;
         const float absorb[3] = { 0.45f * 6 / clarity + 0.01f, 0.07f * 6 / clarity + 0.01f, 0.035f * 6 / clarity + 0.01f };
-        const auto fresnel = [](double air_cos) { const double m = 1 - air_cos; return 0.02 + 0.98 * m * m * m * m * m; };
+        const auto fresnel = [](double air_cos) {
+            // The exact law of shaders/water_fresnel.hlsli, unpolarized, water of IOR 1.333.
+            const double c = std::min(std::max(air_cos, 1e-4), 1.0), n = 1.333, t = std::sqrt(std::max(1 - (1 - c * c) / (n * n), 0.0));
+            const double rs = (c - n * t) / (c + n * t), rp = (n * c - t) / (n * c + t);
+            return 0.5 * (rs * rs + rp * rp);
+        };
         double window[3] = {}, reflected[3] = {};
         const int steps = 20000;
         for (int i = 0; i < steps; i++)
@@ -799,11 +804,56 @@ int main()
         check("with no sky, the surface returns the bed's own light: past the critical angle all of it, inside Fresnel's share, 2 climbs absorbed", returned);
     }
     {
+        // A bed 8 m under the water, seen from 0.5 m above it, and a roof 4 m over the water whose edge casts a shadow across
+        // the bed point of pixel (4, 4) with the sun 37 degrees off vertical, the roof's edge moved by offset past where flat
+        // water puts that point's light. Through flat water the shadow's edge is sharp; through waves of mean square slope
+        // 0.0132 (Waves 100%) each sun ray leaves through its own wave's slope and the edge blurs: the light there reaches
+        // the roof's plane 0.27 m apart (standard deviation, the same refraction in Monte Carlo), so a point that far into
+        // the shadow keeps some 16% of its sun, and one that far out of it loses some 16%.
+        const float level = 8, roof = 12;
+        const Vec3 eye = { 0, level + 0.5f, 0 }, toward = unit({ 0.6f, 0.8f, 0 });
+        const float vx = 4.5f / 8 * 2 - 1, vy = 1 - 4.5f / 8 * 2, bed_x = eye[1] * vx;
+        // The pixel's ray starts 0.02 m + 1e-4 of its distance off the bed; it climbs the flat water's refracted light to the
+        // level, then goes on toward the sun.
+        const float start = 0.02f + 1e-4f * eye[1] * std::sqrt(1 + vx * vx + vy * vy), run = toward[0] / 1.333f;
+        const float flat_edge = bed_x + (level - start) * run / std::sqrt(1 - run * run) + (roof - level) * toward[0] / toward[1];
+        const auto sun_share = [&](float offset, float slopes) {
+            std::vector<TraceTriangle> scene;
+            quad(scene, { -1000, 0, -1000 }, { -1000, 0, 1000 }, { 1000, 0, 1000 }, { 1000, 0, -1000 }, 0);
+            const float edge = flat_edge + offset;
+            quad(scene, { -1000, roof, -1000 }, { -1000, roof, 1000 }, { edge, roof, 1000 }, { edge, roof, -1000 }, 0);
+            const Bvh bvh = build_bvh(scene);
+            Frame f = cast(bvh, eye, { 0, -1, 0 }, { 0, 0, 1 }, { 8, 8 });
+            const uint32_t stamp = 9;
+            f.image.water.assign(f.image.depth.size(), 0);
+            for (size_t i = 0; i < f.image.depth.size(); i++)
+                if (f.image.depth[i] > 0)
+                    f.image.water[i] = stamp << 24 | uint32_t(std::lround(f.image.depth[i] * eye[1] / (eye[1] - level) * 16777215.0));
+            TraceSettings settings;
+            settings.sun_size = 0;
+            TraceConstants c = *trace_constants(settings, 1, f.camera, false, f.image.size, { 0, 0, 0 }, toward, 3);
+            c.trace_counts[3] |= stamp << 8;
+            c.trace_water[0] = slopes;
+            std::array<float, 4> h = {};
+            for (int i = 0; i < 256; i++)
+                h = trace_pixel(bvh, f.image, c, 4, 4, h).history;
+            return h[1] / h[3];
+        };
+        const float sharp_in = sun_share(0.05f, 0), sharp_out = sun_share(-0.05f, 0);
+        const float in = sun_share(0.27f, 0.0132f), at = sun_share(0, 0.0132f), out = sun_share(-0.27f, 0.0132f);
+        const float deep_in = sun_share(1.2f, 0.0132f), far_out = sun_share(-1.2f, 0.0132f);
+        std::printf("INFO a bed 8 m down by a shadow's edge: flat water %.3f in, %.3f out; waves %.3f at 1.2 m in, %.3f at 0.27 m in, %.3f at the "
+            "edge, %.3f at 0.27 m out, %.3f at 1.2 m out\n", sharp_in, sharp_out, deep_in, in, at, out, far_out);
+        check("through flat water a bed 8 m down has a sharp shadow: no sun 5 cm inside its edge, all of it 5 cm outside", sharp_in == 0 && sharp_out == 1);
+        check("through waves its edge blurs by their slopes: half the sun at the edge, some 16% 0.27 m inside, some 84% 0.27 m outside",
+            at > 0.4f && at < 0.6f && in > 0.08f && in < 0.26f && out > 0.74f && out < 0.92f);
+        check("and 1.2 m from the edge the bed is in full shadow or full sun", deep_in < 0.01f && far_out > 0.99f);
+    }
+    {
         // The water's own reflection: the ray water_ps mirrored over a pixel, traced from the surface 1 m above the bed. One
-        // toward a card 3 m off meets it every sample and brings its ambient light; one toward the sky meets nothing, and
-        // counts no hit, for water_ps to show its own sky. A ray 6 cm past a card's edge misses it off still water, and
-        // off rough water meets it with some of its samples. Without the water's flag, or the G-buffer's reflections, the
-        // pixel takes nothing.
+        // toward a card 3 m off meets it every sample and brings its ambient light; one toward the sky brings the sky map's
+        // light along its own way. A ray 6 cm past a card's edge misses it off still water, and off rough water meets it
+        // with some of its samples. Without the water's flag, or the G-buffer's reflections, the pixel takes nothing.
         std::vector<TraceTriangle> scene;
         quad(scene, { -1000, 0, -1000 }, { -1000, 0, 1000 }, { 1000, 0, 1000 }, { 1000, 0, -1000 }, half);
         quad(scene, { 3, -100, -100 }, { 3, 100, -100 }, { 3, 100, 100 }, { 3, -100, 100 }, white);
@@ -837,18 +887,43 @@ int main()
             }
             return world ? sum : std::array<float, 4> { -1, -1, -1, -1 };
         };
+        // A still water sample's share: the Fresnel at the normal between the view of pixel (4, 4), half a pixel off the
+        // camera's axis, and the mirrored ray; one that dips under the 0.5 rise of a view from nearly straight above takes
+        // the next wave's Fresnel too and climbs to it.
+        const Vec3 forward = unit({ 0.05f, -1, 0.02f }), up = unit({ 0, 0.02f, 1 }), right = cross(up, forward);
+        const Vec3 seen = unit({ -(right[0] * 0.125f - up[0] * 0.125f + forward[0]), -(right[1] * 0.125f - up[1] * 0.125f + forward[1]),
+            -(right[2] * 0.125f - up[2] * 0.125f + forward[2]) });
+        const auto mirror_weight = [&seen](const Vec3 &toward) {
+            const auto fresnel = [](double air_cos) {
+                const double c = std::min(std::max(air_cos, 1e-4), 1.0), n = 1.333, t = std::sqrt(std::max(1 - (1 - c * c) / (n * n), 0.0));
+                const double rs = (c - n * t) / (c + n * t), rp = (n * c - t) / (n * c + t);
+                return 0.5 * (rs * rs + rp * rp);
+            };
+            const Vec3 v = seen, d = unit(toward), n = unit({ v[0] + d[0], v[1] + d[1], v[2] + d[2] });
+            double w = fresnel(dot(v, n));
+            if (d[1] < 0.5f * v[1])
+                w *= fresnel(std::abs(d[1]));
+            return static_cast<float>(w);
+        };
+        const float card_weight = mirror_weight({ 1, 0.3f, 0 }), open_weight = mirror_weight({ -0.2f, 1, 0.1f });
         const std::array<float, 4> card = run({ 1, 0.3f, 0 }, water), open = run({ -0.2f, 1, 0.1f }, water);
-        check("over the water a mirrored ray toward a card meets it every sample and brings its ambient light, its 16 hits of 16 in w",
-            card[3] == -(1 + 16 + 4096 * 16) && near(card[0] / 16, 0.25f, 1e-3f));
-        check("one toward the sky brings nothing and counts 16 samples without a hit, for the water to show its own sky", open[3] == -(1 + 16) && open[0] == 0);
+        std::printf("INFO a mirrored ray toward a card brings %.5f a sample (want %.5f), toward the sky %.5f (want %.5f)\n", card[0] / 16,
+            0.25f * card_weight, open[0] / 16, 0.7f * open_weight);
+        check("over the water a mirrored ray toward a card meets it every sample and brings its ambient light times its Fresnel, its 16 hits of 16 in w",
+            card[3] == -(1 + 16 + 4096 * 16) && near(card[0] / 16, 0.25f * card_weight, 0.02f * 0.25f * card_weight));
+        check("one toward the sky brings the sky map's 0.7 times its Fresnel each of its 16 samples, all counted as met",
+            open[3] == -(1 + 16 + 4096 * 16) && near(open[0] / 16, 0.7f * open_weight, 0.02f * 0.7f * open_weight));
         // The half card at x = -3 covers z >= 0 up to 10 m; the ray meets its plane at z = -0.06.
         const Vec3 past_edge = { -1, 1, -0.02f };
         const std::array<float, 4> still = run(past_edge, water, 0, 64), rough = run(past_edge, water, 0.01f, 64);
-        const float rough_hits = std::floor((-rough[3] - 1) / 4096);
-        std::printf("INFO rough water past a card's edge: %.0f of 64 samples meet it\n", rough_hits);
-        check("still water mirrors a ray 6 cm past a card's edge past it every sample", still[3] == -(1 + 64));
+        // Each sample brings the card's 0.25 or the sky's 0.7 times about the same Fresnel, so the light tells how many met
+        // the card.
+        const float edge_weight = mirror_weight(past_edge), rough_hits = (0.7f - rough[0] / 64 / edge_weight) / (0.7f - 0.25f) * 64;
+        std::printf("INFO rough water past a card's edge: %.1f of 64 samples meet it\n", rough_hits);
+        check("still water mirrors a ray 6 cm past a card's edge past it every sample, to the sky",
+            near(still[0] / 64, 0.7f * edge_weight, 0.02f * 0.7f * edge_weight));
         check("rough water of slope variance 0.01 meets the card with some samples, not all", rough_hits >= 12 && rough_hits <= 44
-            && -rough[3] - 1 - 4096 * rough_hits == 64);
+            && rough[3] == -(1 + 64 + 4096 * 64));
         check("without the water's flag a pixel under it takes no sample", run({ 1, 0.3f, 0 }, ReflectConstants {})[0] == -1);
         // Two white walls facing each other at x = 3 and x = -3 under a black sky, ambient light 0.25. The hybrid's mirrored ray
         // takes the wall's light at its hit. The physical method's lights the hit as its screen's surfaces are: one bounce,
@@ -876,10 +951,12 @@ int main()
                 by_hybrid = reflect_pixel(facing, f.image, c, hybrid, water, black, 4, 4, by_hybrid).sum;
                 by_physical = reflect_pixel(facing, f.image, c, physical, water, black, 4, 4, by_physical).sum;
             }
-            std::printf("INFO a mirrored ray's wall between walls: hybrid %.4f, physical at strength 3 %.4f\n", by_hybrid[0] / 64, by_physical[0] / 64);
-            check("a mirrored ray's hit takes the hybrid's light at the hit, 0.25, and the physical method's bounce from the other wall times "
-                  "the strength, 0.75 less the rays that pass its edges",
-                near(by_hybrid[0] / 64, 0.25f, 1e-3f) && by_physical[0] / 64 > 0.72f && by_physical[0] / 64 <= 0.75f + 1e-4f);
+            std::printf("INFO a mirrored ray's wall between walls, over its Fresnel: hybrid %.4f, physical at strength 3 %.4f\n",
+                by_hybrid[0] / 64 / card_weight, by_physical[0] / 64 / card_weight);
+            check("a mirrored ray's hit takes, times its Fresnel, the hybrid's light at the hit, 0.25, and the physical method's bounce from "
+                  "the other wall times the strength, 0.75 less the rays that pass its edges",
+                near(by_hybrid[0] / 64, 0.25f * card_weight, 0.02f * 0.25f * card_weight) && by_physical[0] / 64 > 0.72f * card_weight * 0.98f
+                && by_physical[0] / 64 <= 0.75f * card_weight * 1.02f);
             ReflectConstants none;
             GatherSettings stronger = method;
             stronger.strength = 4;
@@ -908,7 +985,12 @@ int main()
         // through the surface: Fresnel's transmission times 1/n^2 times the water's absorption both ways.
         const float clarity = 3, n = 1.333f, a2 = 0.05f;
         const float absorb[3] = { 0.45f * 6 / clarity + 0.01f, 0.07f * 6 / clarity + 0.01f, 0.035f * 6 / clarity + 0.01f };
-        const auto fresnel = [](double air_cos) { const double m = 1 - std::min(std::max(air_cos, 0.0), 1.0); return 0.02 + 0.98 * m * m * m * m * m; };
+        const auto fresnel = [](double air_cos) {
+            // The exact law of shaders/water_fresnel.hlsli, unpolarized, water of IOR 1.333.
+            const double c = std::min(std::max(air_cos, 1e-4), 1.0), n = 1.333, t = std::sqrt(std::max(1 - (1 - c * c) / (n * n), 0.0));
+            const double rs = (c - n * t) / (c + n * t), rp = (n * c - t) / (n * c + t);
+            return 0.5 * (rs * rs + rp * rp);
+        };
         const Vec3 sunward = unit({ 1, 1, 0.2f });
         std::vector<TraceTriangle> base;
         quad(base, { -1000, 0, -1000 }, { -1000, 0, 1000 }, { 1000, 0, 1000 }, { 1000, 0, -1000 }, white, TraceClass::water);

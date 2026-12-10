@@ -378,6 +378,7 @@ namespace enhancements
         float toward_sun[3];    // unit length, or zero when there is no sun: the light that casts the shadows
         float toward_sky_sun[3];    // the sun disc the sky draws, unit length; toward_sun when the caller sent none
         float sun_color[3];     // linear RGB times intensity, each at least 0
+        float sun_gain = 1;     // the sunlight the game shades the scene with over the physical sky's sun, above 0, at most 16
         float sky_color[3];     // linear RGB, each at least 0
         float wetness;          // the weather's, 0 dry to 1 soaked
         LensSample lens;
@@ -389,7 +390,8 @@ namespace enhancements
     // is not finite reads as dry. A lens coordinate that is not finite becomes 0 and the rest clamp to -1..1; an index that
     // is not a finite number from 0 to 2^32 becomes 0, and a mark that is not a finite nonzero number reads as unmarked; a
     // mark of 1.5 or more also presents. A sky sun that is zero or not finite takes the sun's direction. Frame seconds that
-    // are not finite or not above 0 read as 0, and the rest clamp to 1.
+    // are not finite or not above 0 read as 0, and the rest clamp to 1. A sun gain that is not finite or not above 0 reads as
+    // 1, and the rest clamp to 16.
     Camera parse_camera(const EnhancementsCamera &raw);
 
     // The domain form of EnhancementsCelestial: the sky's bodies in the world, every direction unit length.

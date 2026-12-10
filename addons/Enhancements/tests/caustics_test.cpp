@@ -39,13 +39,15 @@ namespace
 int main()
 {
     {
-        std::vector<uint8_t> need(size_t(kCausticWindow) * kCausticWindow * kCausticLevels, 0);
+        std::vector<uint8_t> need(size_t(kCausticWindow) * kCausticWindow * kCausticLevels * kCausticSets, 0);
         need[(size_t(3) * kCausticWindow + 40) * kCausticWindow + 7] = 255;
         need[(size_t(0) * kCausticWindow + 32) * kCausticWindow + 33] = 255;
         need[(size_t(0) * kCausticWindow + 31) * kCausticWindow + 32] = 255;
+        need[((size_t(1) * kCausticLevels + 2) * kCausticWindow + 5) * kCausticWindow + 6] = 255;
         const std::vector<CausticTile> tiles = caustic_tiles(need);
-        check("a need map's three marked tiles come back finest level first, row by row",
-            tiles.size() == 3 && tiles[0] == CausticTile { 0, 32, 31 } && tiles[1] == CausticTile { 0, 33, 32 } && tiles[2] == CausticTile { 3, 7, 40 });
+        check("a need map's four marked tiles come back set by set, finest level first, row by row",
+            tiles.size() == 4 && tiles[0] == CausticTile { 0, 32, 31 } && tiles[1] == CausticTile { 0, 33, 32 } && tiles[2] == CausticTile { 3, 7, 40 }
+                && tiles[3] == CausticTile { 2, 6, 5, 1 });
         check("a need map of another size lists no tiles", caustic_tiles(std::vector<uint8_t>(100, 1)).empty());
     }
     {

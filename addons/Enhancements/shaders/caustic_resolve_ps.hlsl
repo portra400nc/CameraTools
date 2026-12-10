@@ -10,12 +10,12 @@
 
 Texture2D<float> depth : register(t0);      // the frame's depth, reversed Z
 Texture2D<uint> water_marks : register(t1); // water_ps.hlsl's marks
-Texture2D<float4> map : register(t2);       // caustics_vs.hlsl's light at the four depths, with mips
+Texture2D<float4> map : register(t2);       // caustics_vs.hlsl's light at the tile's set's four depths, with mips
 
 float2 main(float4 position : SV_Position) : SV_Target0
 {
     CausticPixel p;
-    if (!caustic_pixel(depth, water_marks, int2(position.xy), p))
+    if (!caustic_pixel(depth, water_marks, int2(position.xy), p) || p.set != uint(water_caustic_set.x))
         discard;
     uint level = uint(water_caustic_tile.w);
     float weight = level == p.level ? 1 - p.upper : level == p.level + 1 ? p.upper : 0;
@@ -28,7 +28,7 @@ float2 main(float4 position : SV_Position) : SV_Target0
     float texel = water_caustic_area.z * 0.5;
     float lod = log2(max(p.blur_m / texel, 1));
     float4 layers = map.SampleLevel(linear_clamp, (p.entry - water_caustic_area.xy) / side, lod);
-    float4 depths = water_caustic_depths;
+    float4 depths = kCausticDepths[p.set];
     float d = p.depth_m;
     float light = d < depths.x ? lerp(1, layers.x, saturate(d / depths.x))
         : d < depths.y ? lerp(layers.x, layers.y, (d - depths.x) / (depths.y - depths.x))

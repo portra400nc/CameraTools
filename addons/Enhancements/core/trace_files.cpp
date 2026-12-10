@@ -133,6 +133,7 @@ namespace enhancements
         row("light", s.light != 0 || s.gathering ? s.scene : "-");
         row("light_flags", std::to_string(s.light));
         row("light_faces", std::to_string(s.light_faces));
+        row("water", list(s.water.data(), 4));
         return out;
     }
 
@@ -159,6 +160,8 @@ namespace enhancements
         {
             write_vector(failed, folder, "gather-hit.f32", s.gather_hit);
             write_vector(failed, folder, "gather-sky.f32", s.gather_sky);
+            if (!s.sky_map.empty())
+                write_vector(failed, folder, "sky-map.f32", s.sky_map);
             if (!write_bytes(folder / "gather.bin", &s.gather_constants, sizeof s.gather_constants))
                 failed.push_back("gather.bin");
             if (s.lights.info[0] != 0 && !write_bytes(folder / "lights.bin", &s.lights, sizeof s.lights))
@@ -213,6 +216,12 @@ namespace enhancements
             if (get("state") == kTraceStateNames[i])
                 s.state = static_cast<TraceState>(i);
         s.why = get("why") == "-" ? std::string() : get("why");
+        {
+            std::istringstream text(get("water"));
+            std::string item;
+            for (size_t k = 0; k < s.water.size() && std::getline(text, item, ','); k++)
+                s.water[k] = std::strtof(item.c_str(), nullptr);
+        }
         for (const auto &[key, values, count] : { std::tuple { "world_to_view", s.camera.world_to_view, 16 }, std::tuple { "view_to_clip", s.camera.view_to_clip, 16 },
                  std::tuple { "pushed_sun", s.camera.toward_sun, 3 } })
         {
@@ -225,13 +234,14 @@ namespace enhancements
         std::vector<uint8_t> constants;
         if (!read_vector(folder / "history.f32", pixels * 4, s.history) || !read_vector(folder / "depth.r32", pixels, s.depth)
             || !read_vector(folder / "stencil.r8", pixels, s.stencil) || !read_vector(folder / "normals.r10g10b10a2", pixels, s.normals)
-            || !read_vector(folder / "constants.bin", sizeof s.constants, constants))
+            || !(read_vector(folder / "constants.bin", sizeof s.constants, constants) || read_vector(folder / "constants.bin", kTraceConstantsBeforeWater, constants)))
         {
             why = "history.f32, depth.r32, stencil.r8, normals.r10g10b10a2 or constants.bin is missing or not " + std::to_string(s.size.width) + "x"
                 + std::to_string(s.size.height);
             return std::nullopt;
         }
-        std::memcpy(&s.constants, constants.data(), sizeof s.constants);
+        s.constants = {};
+        std::memcpy(&s.constants, constants.data(), constants.size());
         read_vector(folder / "mask.r8g8", pixels * 2, s.mask);
         read_vector(folder / "irradiance.r11g11b10", pixels * 4, s.irradiance);
         std::vector<uint8_t> sun;
@@ -266,6 +276,7 @@ namespace enhancements
             if (read_vector(folder / "lights.bin", sizeof s.lights, lights))
                 std::memcpy(&s.lights, lights.data(), sizeof s.lights);
             read_vector(folder / "light-history.f32", pixels * 4, s.light_history);
+            read_vector(folder / "sky-map.f32", size_t(kSkyMapSide) * kSkyMapSide * 4, s.sky_map);
         }
         s.gather.enabled = get("gather.enabled") == "1";
         for (size_t i = 0; i < kGatherSkyNames.size(); i++)

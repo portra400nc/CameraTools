@@ -5,6 +5,7 @@
 
 #include "trace.h"
 
+#include <array>
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -41,6 +42,9 @@ namespace enhancements
         TraceCounts counters {};            // every dispatch's, since the samples last started again
         double mrays = 0;                   // the last measured rays a second, in millions
         uint64_t frame = 0;                 // the add-on's frame count of the saved frame
+        // Physical water's Wave height, Wave size, the wind's heading (radians from world +x toward +z) and the water's clock
+        // in seconds, which make its waves (core/waves.h); all 0 while it was off.
+        std::array<float, 4> water {};
 
         // The gather's, when the trace gathered: its settings, the constants its last dispatch uploaded, its two buffers of
         // 4 floats a pixel (the hits' light summed and the sun-lit hits; the misses' sky summed and the misses), the
@@ -50,6 +54,9 @@ namespace enhancements
         GatherConstants gather_constants {};
         GatherLights lights {};             // the traced lights the gather took; lights.bin, none in saves from before T6
         std::vector<float> gather_hit, gather_sky;
+        // The sky map the gather's rays met, kSkyMapSide x kSkyMapSide texels of 4 floats: the physical sky's with the clouds
+        // folded in while it was up, else the scene's own; sky-map.f32, none in saves from before 2026-12-09.
+        std::vector<float> sky_map;
         uint32_t target = 0;
         double error = 0;
         uint32_t light = 0;                 // kLightAlbedo and the rest
@@ -66,8 +73,8 @@ namespace enhancements
     };
 
     // history.f32, depth.r32, stencil.r8, normals.r10g10b10a2, mask.r8g8 and irradiance.r11g11b10 (each when the save
-    // holds it), constants.bin (160 bytes), sun.bin (2224 bytes, when there were constants) and trace.tsv (one key and value
-    // a line); when it gathered, gather-hit.f32, gather-sky.f32 and gather.bin (112 bytes); and albedo.rgba8,
+    // holds it), constants.bin (176 bytes, 160 before trace_water), sun.bin (2224 bytes, when there were constants) and trace.tsv (one key and value
+    // a line); when it gathered, gather-hit.f32, gather-sky.f32, gather.bin (112 bytes) and sky-map.f32; and albedo.rgba8,
     // hdr.r11g11b10 and irradiance-out.r11g11b10 when it holds them. Creates the folder.
     // Returns the names of the files that could not be written.
     std::vector<std::string> write_trace_folder(const std::filesystem::path &folder, const TraceSave &save);

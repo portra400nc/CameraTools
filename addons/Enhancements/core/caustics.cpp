@@ -7,13 +7,14 @@ namespace enhancements
     std::vector<CausticTile> caustic_tiles(const std::vector<uint8_t> &need)
     {
         std::vector<CausticTile> tiles;
-        if (need.size() != size_t(kCausticWindow) * kCausticWindow * kCausticLevels)
+        if (need.size() != size_t(kCausticWindow) * kCausticWindow * kCausticLevels * kCausticSets)
             return tiles;
-        for (uint32_t level = 0; level < kCausticLevels; level++)
-            for (uint32_t row = 0; row < kCausticWindow; row++)
-                for (uint32_t column = 0; column < kCausticWindow; column++)
-                    if (need[(size_t(level) * kCausticWindow + row) * kCausticWindow + column] != 0)
-                        tiles.push_back({ level, column, row });
+        for (uint32_t set = 0; set < kCausticSets; set++)
+            for (uint32_t level = 0; level < kCausticLevels; level++)
+                for (uint32_t row = 0; row < kCausticWindow; row++)
+                    for (uint32_t column = 0; column < kCausticWindow; column++)
+                        if (need[((size_t(set) * kCausticLevels + level) * kCausticWindow + row) * kCausticWindow + column] != 0)
+                            tiles.push_back({ level, column, row, set });
         return tiles;
     }
 
