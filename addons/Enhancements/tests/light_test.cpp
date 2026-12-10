@@ -502,6 +502,19 @@ int main(int argc, char **argv)
         halve_face(edge);
         check("a surface's pixel halved beside the sun's disc in the sky keeps the surface's light, not a quarter of the sun's",
             edge.depth[0] == 0.5f && near(hdr_rgb(edge.hdr[0]), Vec3f { 1, 1, 1 }, 1e-2f));
+        FaceImages surface;
+        surface.size = { 2, 2 };
+        surface.depth = { 0.0f, 0.0f, 0.5f, 0.0f };
+        surface.normals = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
+        surface.material = { 3, 3, 0x45, 3 };
+        surface.stencil = { 128, 128, 133, 128 };
+        surface.specular = { 10, 20, 30, 40, 10, 20, 30, 40, 50, 60, 70, 80, 10, 20, 30, 41 };
+        surface.smoothness = { 0, 100, 200, 101 };
+        halve_face(surface);
+        check("a halved face keeps the nearest pixel's normal, material id and stencil, and the mean of its F0 and smoothness",
+            surface.normals == std::vector<uint8_t> { 9, 10, 11, 12 } && surface.material == std::vector<uint8_t> { 0x45 }
+                && surface.stencil == std::vector<uint8_t> { 133 } && surface.specular == std::vector<uint8_t> { 20, 30, 40, 50 }
+                && surface.smoothness == std::vector<uint8_t> { 100 });
         FaceImages sky_only = edge;
         sky_only.size = { 2, 2 };
         sky_only.depth = { 0.0f, 0.0f, 0.0f, 0.0f };

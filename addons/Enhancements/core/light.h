@@ -27,6 +27,9 @@ namespace enhancements
         std::vector<uint8_t> albedo;    // G-buffer rt1 at the combine step, sRGB in its first three bytes, 4 bytes a pixel
         std::vector<uint8_t> stencil;   // the main depth's stencil at the combine step
         std::vector<uint32_t> hdr;      // the HDR scene at the bloom step before any pass of ours, R11G11B10_FLOAT
+        // The rest of the G-buffer at the combine step, as stored: the normals (R10G10B10A2_UNORM, 4 bytes a pixel), F0 (rt2,
+        // R8G8B8A8, sRGB), smoothness (rt4) and the material id (rt3, the id in its low 6 bits).
+        std::vector<uint8_t> normals, specular, smoothness, material;
     };
 
     // A face's images with its camera's matrices; empty when the camera's transform does not invert.
@@ -36,8 +39,8 @@ namespace enhancements
     // 1920x1200 do: 209 MB.
     constexpr uint64_t kFullFacePixels = 2400000;
 
-    // Half the size, rounding odd sizes down: each pixel takes the depth and stencil of the nearest of its four, and the
-    // mean of their albedo bytes and of their HDR colors.
+    // Half the size, rounding odd sizes down: each pixel takes the depth, stencil, normal and material id of the nearest of
+    // its four, the mean of their albedo, F0 and smoothness bytes, and the mean of their HDR colors.
     void halve_face(FaceImages &face);
 
     // R11G11B10_FLOAT to linear RGB, and back to the nearest stored value not above it.

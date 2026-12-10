@@ -136,7 +136,9 @@ namespace enhancements::scene_light
     };
 
     // Every saved face of a scene folder at the size the add-on baked it: its camera, depth, and its raw copies
-    // (face-N-albedo.rgba8, face-N-stencil.r8, face-N-hdr.r11g11b10) when the capture wrote them. Without them, with
+    // (face-N-albedo.rgba8, face-N-stencil.r8, face-N-hdr.r11g11b10, and face-N-normals.r10g10b10a2,
+    // face-N-specular.rgba8, face-N-smoothness.r8 and face-N-material.r8, which captures before phase A's lack) when the
+    // capture wrote them. Without them, with
     // pictures, a face's HDR stands in from its picture, the back buffer at half size, by the nearest pixel. Faces of more
     // than kFullFacePixels are halved, as the add-on does.
     inline SceneFaces read_faces(const std::filesystem::path &folder, const std::optional<LightFile> &light, bool pictures)
@@ -180,6 +182,10 @@ namespace enhancements::scene_light
             const bool albedo = read_raw(folder / (prefix + "-albedo.rgba8"), pixels * 4, f.albedo);
             const bool stencil = read_raw(folder / (prefix + "-stencil.r8"), pixels, f.stencil);
             const bool hdr = read_raw(folder / (prefix + "-hdr.r11g11b10"), pixels, f.hdr);
+            read_raw(folder / (prefix + "-normals.r10g10b10a2"), pixels * 4, f.normals);
+            read_raw(folder / (prefix + "-specular.rgba8"), pixels * 4, f.specular);
+            read_raw(folder / (prefix + "-smoothness.r8"), pixels, f.smoothness);
+            read_raw(folder / (prefix + "-material.r8"), pixels, f.material);
             out.raw &= albedo && stencil && hdr;
             if (face == kFaceView)
             {

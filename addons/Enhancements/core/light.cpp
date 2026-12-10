@@ -155,10 +155,21 @@ namespace enhancements
     {
         const Size half = { std::max(f.size.width / 2, 1u), std::max(f.size.height / 2, 1u) };
         const size_t pixels = size_t(half.width) * half.height, full = size_t(f.size.width) * f.size.height;
-        const bool has_depth = f.depth.size() == full, has_albedo = f.albedo.size() == full * 4, has_stencil = f.stencil.size() == full,
-            has_hdr = f.hdr.size() == full;
+        const bool has_depth = f.depth.size() == full, has_hdr = f.hdr.size() == full;
+        // The byte images: bytes a pixel, and whether a halved pixel takes the mean of its four or the nearest one's, as
+        // a mean of normals or of ids would be neither.
+        struct Bytes
+        {
+            std::vector<uint8_t> *image;
+            uint32_t width;
+            bool mean;
+            std::vector<uint8_t> out;
+        };
+        Bytes bytes[] = { { &f.albedo, 4, true, {} }, { &f.specular, 4, true, {} }, { &f.smoothness, 1, true, {} }, { &f.stencil, 1, false, {} },
+            { &f.normals, 4, false, {} }, { &f.material, 1, false, {} } };
+        for (Bytes &b : bytes)
+            b.out.resize(b.image->size() == full * b.width ? pixels * b.width : 0);
         std::vector<float> depth(has_depth ? pixels : 0);
-        std::vector<uint8_t> albedo(has_albedo ? pixels * 4 : 0), stencil(has_stencil ? pixels : 0);
         std::vector<uint32_t> hdr(has_hdr ? pixels : 0);
         for (uint32_t y = 0; y < half.height; y++)
             for (uint32_t x = 0; x < half.width; x++)
@@ -175,12 +186,14 @@ namespace enhancements
                 const size_t to = size_t(y) * half.width + x;
                 if (has_depth)
                     depth[to] = f.depth[nearest];
-                if (has_stencil)
-                    stencil[to] = f.stencil[nearest];
-                if (has_albedo)
-                    for (int c = 0; c < 4; c++)
-                        albedo[to * 4 + c] = static_cast<uint8_t>((f.albedo[from[0] * 4 + c] + f.albedo[from[1] * 4 + c] + f.albedo[from[2] * 4 + c]
-                            + f.albedo[from[3] * 4 + c] + 2) / 4);
+                for (Bytes &b : bytes)
+                    if (!b.out.empty())
+                    {
+                        const std::vector<uint8_t> &in = *b.image;
+                        for (uint32_t c = 0; c < b.width; c++)
+                            b.out[to * b.width + c] = b.mean ? static_cast<uint8_t>((in[from[0] * b.width + c] + in[from[1] * b.width + c]
+                                + in[from[2] * b.width + c] + in[from[3] * b.width + c] + 2) / 4) : in[nearest * b.width + c];
+                    }
                 // The light of the pixels on the nearest surface alone, within 2% of its depth, as the halved pixel keeps that
                 // surface's depth: averaged with the sky beside an edge, the sun's disc (some 60000) lit the edge's surface
                 // at a quarter of it, and every gather ray that hit there drew a bright square (2026-11-24, face 5 of
@@ -203,9 +216,9 @@ namespace enhancements
             }
         f.size = half;
         f.depth = std::move(depth);
-        f.albedo = std::move(albedo);
-        f.stencil = std::move(stencil);
         f.hdr = std::move(hdr);
+        for (Bytes &b : bytes)
+            *b.image = std::move(b.out);
     }
 
     std::vector<FaceLight> face_lights(const std::vector<FaceImages> &faces, const Vec3d &reference, std::string *left_out)

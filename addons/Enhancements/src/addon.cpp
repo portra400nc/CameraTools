@@ -223,7 +223,7 @@ namespace enhancements
         bool camera_taken = false;          // this frame's camera push was taken, at its first step
         bool scene_frame = false;           // the scene capture replays this frame's G-buffer draws
         bool scene_gbuffer = false;         // and copies its G-buffer at the combine step: the view face of a GBUFFER request
-        bool scene_light = false;           // and its albedo, stencil and HDR: every face of a LIGHT request
+        bool scene_light = false;           // and its normals, surface, stencil and HDR: every face of a LIGHT request
         bool scene_first = false;           // the face is the capture's first, whose normals and irradiance the ambient fit takes
         // The combine step's first draw's constants, the sun's color and shading direction: copied at that draw while the
         // gather or a LIGHT capture wants them, and the newest read back.
@@ -1321,7 +1321,7 @@ namespace enhancements
                     log(reshade::log::level::warning, "studio lighting: the G-buffer could not be copied at the combine step.");
                 // Before any pass of ours writes the shadow mask or the irradiance.
                 if (scene_gbuffer || scene_light)
-                    scene_gpu.copy_gbuffer(map, { scene_gbuffer || (scene_light && scene_first), scene_gbuffer, scene_light });
+                    scene_gpu.copy_gbuffer(map, { scene_gbuffer || scene_light, scene_gbuffer || (scene_light && scene_first), scene_gbuffer, scene_light });
                 prepare_trace(map);
                 // A save while the scene is stale, which the trace pass no longer runs for: this frame's images with the
                 // history as it was when the scene went stale.
@@ -2583,6 +2583,9 @@ namespace enhancements
             data.mask = std::move(got.mask);
             data.irradiance = std::move(got.irradiance);
             data.albedo = std::move(got.albedo);
+            data.specular = std::move(got.specular);
+            data.smoothness = std::move(got.smoothness);
+            data.material = std::move(got.material);
             data.hdr = std::move(got.hdr);
             if (run.schedule.request.light)
             {
@@ -2635,6 +2638,10 @@ namespace enhancements
                                 images->albedo = std::move(data.albedo);
                                 images->stencil = std::move(data.stencil);
                                 images->hdr = std::move(data.hdr);
+                                images->normals = std::move(data.normals);
+                                images->specular = std::move(data.specular);
+                                images->smoothness = std::move(data.smoothness);
+                                images->material = std::move(data.material);
                                 if (uint64_t(data.render.width) * data.render.height > kFullFacePixels)
                                     halve_face(*images);
                                 trace->inputs.faces.push_back(std::move(*images));
