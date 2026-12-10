@@ -540,6 +540,24 @@ float3 relit_bed(int2 bed_pixel, float3 bed, bool filled, float3 filled_unlit, f
 // blue there.
 static const float kBentReach = 60;
 
+// What the water scatters: its particles, 0.12 / clarity per meter (clear water's 0.03 at clarity 4) with
+// Henyey-Greenstein's phase at g 0.9, and its molecules, Morel's 0.00288 (wavelength / 500 nm)^-4.32 per meter at 610,
+// 550 and 465 nm with Rayleigh's phase. tests/blender_water_reference.py gives Cycles' water the same.
+static const float3 kWaterMolecules = float3(0.0012, 0.0019, 0.0039);
+static const float kParticleG = 0.9;
+
+// The light a beam in the water scatters back up the view's way over run meters of it, single scattering: e is the
+// beam's irradiance across it in the water, d its way, down the cosine of its way under the vertical, v the view's
+// way in the water. Each point of the run is lit through the water above it and seen through the water above it.
+float3 scattered_up(float3 e, float3 d, float down, float3 v, float run, float particles, float3 extinction)
+{
+    float c = dot(d, -v);
+    float hg = 1 + kParticleG * kParticleG - 2 * kParticleG * c;
+    float3 per_sr = particles * (1 - kParticleG * kParticleG) / (4 * kSkyPi * hg * sqrt(hg)) + kWaterMolecules * 3 * (1 + c * c) / (16 * kSkyPi);
+    float3 k = extinction * (1 + max(-v.y, 0.05) / max(down, 0.05));
+    return per_sr * e * (1 - exp(-k * run)) / k;
+}
+
 // Early depth, so a mesh's water hidden behind the scene leaves no mark.
 [earlydepthstencil]
 float4 main(float4 position : SV_Position) : SV_Target0
@@ -858,9 +876,18 @@ float4 main(float4 position : SV_Position) : SV_Target0
         }
         lit_body = sum / 6 * clouded;
     }
-    float3 lit_by = (air_light(float3(0, 1, 0)) * kSkyPi * sky_seen + lit_body * (sky_light_at(sky_viewer_radius(), sky_toward_sun.y) * water_sun_gain * max(sky_toward_sun.y, 0)
-        + sky_light_at(sky_viewer_radius(), sky_toward_moon.y) * sky_moon_illuminance * max(sky_toward_moon.y, 0))) * sky_scale;
-    float3 body = lit_by * float3(0.004, 0.012, 0.014) * (1 - through);
+    // The light's beam narrows as it bends into the water, its irradiance across it cos(air) / cos(water) of the air's.
+    // The sky's light comes down within the cone the surface bends it into, some 0.83 its mean cosine there, past 7%
+    // that Fresnel reflects. The water's glow leaves into the wider cone above, 1 / n^2 of its radiance under the water.
+    // An eye-tuned share of the light of 0.4-1.4% in place of this drew the boat view's glow six times as bright as
+    // Cycles' render of the same water, and red; this comes to half of Cycles', which adds the light scattered more than once.
+    float particles = 0.12 / water_clarity;
+    float3 extinction = absorb + kWaterMolecules + particles * (1 - kParticleG);
+    float run = depth_m / max(-view_in.y, 0.05);
+    float3 beam = toward_light.y > 0 ? light * lit_body * (1 - water_fresnel_of(toward_light.y)) * toward_light.y / max(-flat.y, 0.05) : 0;
+    float3 sky_down = air_light(float3(0, 1, 0)) * kSkyPi * sky_seen * 0.934 / 0.83;
+    float3 body = (scattered_up(beam, flat, -flat.y, view_in, run, particles, extinction)
+        + scattered_up(sky_down, float3(0, -1, 0), 0.83, view_in, run, particles, extinction)) * sky_scale / (kWaterIor * kWaterIor);
 
     float3 sun = sky_light_at(sky_viewer_radius(), sky_toward_sun.y) * sky_scale * water_sun_gain;
     float3 moon = sky_light_at(sky_viewer_radius(), sky_toward_moon.y) * sky_moon_illuminance * sky_scale;
