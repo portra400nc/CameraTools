@@ -402,6 +402,9 @@ namespace enhancements
         };
         std::optional<DngCopy> dng_copy;
         bool accum_presented = false;       // the accumulator wrote its sum's average over this frame's HDR scene
+        // A traced shot's lens samples are all in the accumulator's sum, so its trace has done its part: freed at the
+        // present, before the capture and the DNG make their own textures.
+        bool trace_spent = false;
 
         // Real seconds between the last two presents, which the autofocus eases over, and the newest focus read back.
         std::chrono::steady_clock::time_point last_present;
@@ -951,6 +954,8 @@ namespace enhancements
             {
                 accumulator = tick.next;
                 accum_presented = tick.present;
+                if (tick.present && shot.active && anchored && trace_gpu.state() != TraceState::none)
+                    trace_spent = true;
                 if (tick.present && accumulate.mode == AccumulateMode::shutter)
                     shutter_presents++;
             }
@@ -3226,6 +3231,13 @@ namespace enhancements
             }
             if (scene)
                 tick_scene(chain);
+            // About 2.5 GB at 4K with the lens samples' copies, which with the capture's on top filled the 8 GB the Deck's
+            // GPU may take of its RAM and stalled the driver (2026-12-11).
+            if (std::exchange(trace_spent, false))
+            {
+                trace_gpu.release();
+                log(reshade::log::level::info, "the traced shot's lens samples are summed, so its trace is freed before the capture." + gpu.memory_note());
+            }
             if (gpu.ready())
                 tick_trace();
             const uint32_t scene_left = scene_remaining.load();
@@ -3257,7 +3269,7 @@ namespace enhancements
                     log(reshade::log::level::info, shot.active ? "a traced shot begins: the trace and the gather run over the applied settings"
                         + (applied.enabled ? std::string() : std::string(", whose master switch is off, so alone")) + ", " + (shot.samples != 0
                         ? std::to_string(shot.samples) : "the applied") + " samples within " + (shot.budget_ms != 0 ? std::to_string(int(shot.budget_ms)) + " ms"
-                        : std::string("the applied budget")) + " a frame." : std::string("the traced shot ended; the applied settings run as before.")
+                        : std::string("the applied budget")) + " a frame." + gpu.memory_note() : std::string("the traced shot ended; the applied settings run as before.")
                         + gpu.memory_note());
                 if (character_light_box.take(character_light, character_light_seen) && character_light.enabled != settings.character_light.enabled)
                     log(reshade::log::level::info, character_light.enabled ? "studio lighting for characters is on, with " + std::to_string(character_light.lights.size())

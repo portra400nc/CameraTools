@@ -544,6 +544,30 @@ namespace enhancements
         release(rasterizer_);
     }
 
+    namespace
+    {
+        // A texture's bytes with its mips and layers, for its Footprint. Formats texel_bytes leaves out count as 4 bytes.
+        uint64_t texture_bytes(const D3D11_TEXTURE2D_DESC &desc)
+        {
+            uint32_t texel = texel_bytes(desc.Format);
+            if (texel == 0)
+                switch (desc.Format)
+                {
+                case DXGI_FORMAT_R16G16_TYPELESS: case DXGI_FORMAT_R16G16_FLOAT: case DXGI_FORMAT_R24G8_TYPELESS: texel = 4; break;
+                case DXGI_FORMAT_R16_FLOAT: case DXGI_FORMAT_R16_UNORM: texel = 2; break;
+                default: texel = 4;
+                }
+            uint64_t bytes = 0;
+            UINT levels = desc.MipLevels;
+            if (levels == 0)
+                while ((std::max(desc.Width, desc.Height) >> levels) > 0)
+                    levels++;
+            for (UINT level = 0; level < levels; level++)
+                bytes += uint64_t(std::max(1u, desc.Width >> level)) * std::max(1u, desc.Height >> level) * texel;
+            return bytes * desc.ArraySize;
+        }
+    }
+
     bool Mirror::sync(ID3D11Device *device, ID3D11Resource *like, DXGI_FORMAT view_format, bool render_target)
     {
         ComPtr<ID3D11Texture2D> game;
@@ -589,6 +613,7 @@ namespace enhancements
         }
         desc_ = desc;
         view_format_ = view_format;
+        footprint_.set(texture_bytes(desc));
         return true;
     }
 
@@ -630,6 +655,7 @@ namespace enhancements
         mips_ = mips;
         uav_wanted_ = uav;
         layers_ = layers;
+        footprint_.set(texture_bytes(desc));
         return true;
     }
 
@@ -670,6 +696,7 @@ namespace enhancements
         size_ = size;
         format_ = format;
         levels_ = levels;
+        footprint_.set(texture_bytes(desc));
         return true;
     }
 
@@ -4224,9 +4251,20 @@ namespace enhancements
 
     void Gpu::release_shot_targets()
     {
-        for (Scratch *s : { &sum_, &dng_[0], &dng_[1], &gather_bounce_, &gather_sky_, &gather_bounce_filtered_, &gather_sky_filtered_, &gather_view_,
-                 &trace_view_, &traced_foliage_ })
+        for (Scratch *s : { &sum_, &dng_[0], &dng_[1], &dng_focus_, &gather_bounce_, &gather_sky_, &gather_bounce_filtered_, &gather_sky_filtered_,
+                 &gather_view_, &trace_view_, &traced_foliage_, &traced_sky_, &caustic_seen_, &dof_prefilter_, &dof_source_, &dof_lifted_, &dof_behind_,
+                 &dof_tiles_, &dof_dilated_, &dof_far_, &dof_near_, &dof_far_post_, &dof_near_post_, &dof_cover_, &dof_cover_post_, &dof_near_bands_,
+                 &dof_near_filled_, &dof_near_cover_, &dof_near_layer_, &dof_soft_, &dof_unglared_, &dof_display_, &dof_display_depth_, &dof_blurred_ })
             s->release();
+        for (Mirror *m : { &albedo_, &dof_depth_, &back_buffer_ })
+            m->release();
+        dof_glare_.release();
+        caustic_band_seen_.release();
+        // The trace's band under the frame lives while these hold it.
+        band_depth_srv_.Reset();
+        band_marks_srv_.Reset();
+        // Their light is gone, so the caustics list their tiles again.
+        caustic_step_ = CausticStep::idle;
     }
 
     std::string Gpu::memory_note() const
@@ -4247,7 +4285,8 @@ namespace enhancements
         if (FAILED(adapter3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &local))
             || FAILED(adapter3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &shared)))
             return ram_note;
-        return " GPU memory in use: " + std::to_string(local.CurrentUsage >> 20) + " MB local, " + std::to_string(shared.CurrentUsage >> 20) + " MB shared." + ram_note;
+        return " GPU memory in use: " + std::to_string(local.CurrentUsage >> 20) + " MB local, " + std::to_string(shared.CurrentUsage >> 20) + " MB shared, "
+            + std::to_string(Footprint::total() >> 20) + " MB of it our textures." + ram_note;
     }
 
     bool Gpu::tessellated() const

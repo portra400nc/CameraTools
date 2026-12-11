@@ -198,6 +198,10 @@ namespace enhancements
         gather_sky_srv_.Reset();
         tiles_.Reset();
         tiles_srv_.Reset();
+        anchor_depth_srv_.Reset();
+        anchor_depth_.Reset();
+        band_depth_.release();
+        band_marks_.release();
         size_ = {};
         tile_count_ = 0;
         state_ = TraceState::none;

@@ -226,7 +226,8 @@ namespace enhancements
         depth_size_ = {};
         picture_ = Staging {};
         picture_copied_ = false;
-        normals_ = mask_ = irradiance_ = stencil_ = albedo_ = hdr_ = Mirror {};
+        for (Mirror *m : { &normals_, &mask_, &irradiance_, &stencil_, &albedo_, &hdr_ })
+            *m = Mirror {};
         gbuffer_copied_ = gbuffer_back_ = hdr_copied_ = hdr_back_copied_ = false;
         normals_back_.reset();
         mask_back_.reset();
