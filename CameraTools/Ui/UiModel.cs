@@ -436,6 +436,15 @@ namespace CameraTools
                 + (Posing.Changed ? " · the current pose has changes" : "");
         }
 
+        private static string StanceNote()
+        {
+            float weight = Posing.Current.Stance.Weight;
+            if (weight == 0f)
+                return "Puts the weight on the left leg, or the right below 0";
+            var (on, free) = weight > 0f ? ("left", "right") : ("right", "left");
+            return $"On the {on} leg: the {on} hip rises and the {free} knee relaxes";
+        }
+
         private static ToggleRow PinToggle(PoseLimb limb)
             => new($"Pin {Limbs.Of(limb).Name.ToLowerInvariant()}", () => Posing.Pinned(limb), on => Posing.SetPinned(limb, on),
                 () => Posing.On && Posing.HasLimb(limb))
@@ -610,6 +619,12 @@ namespace CameraTools
             PlaceSlider("Tilt sideways", PosePlace.MaxAngle, 1f, "0'°'", place => place.TiltSideways, (place, value) => place with { TiltSideways = MathF.Round(value) },
                 "Leans them to their left, or right below 0"),
             new ActionRow("Reset position", Posing.ResetPlace, "Reset", () => Posing.CanMove && Posing.Current.Place != default),
+            new Section("Stance"),
+            new SliderRow("Weight shift", -PoseStance.MaxWeight, PoseStance.MaxWeight, 5f, "0'%'", () => Posing.Current.Stance.Weight,
+                value => Posing.Edit(pose => pose.Stance = new PoseStance(value)), Enabled: () => Posing.CanShiftWeight)
+            {
+                Detail = StanceNote,
+            },
             new Section("Arms and legs"),
             new ActionRow("Place arms and legs", Posing.StartReaching, "Move", Posed) { Detail = () => "Place a hand or foot with the sticks, and the arm or leg follows" },
             PinToggle(PoseLimb.LeftArm),

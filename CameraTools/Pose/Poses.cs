@@ -168,6 +168,7 @@ namespace CameraTools
                 Name = saved.Name,
                 Axes = setup.Axes,
                 Place = setup.Place == default ? null : setup.Place,
+                Weight = setup.Stance.IsZero ? null : setup.Stance.Weight,
                 Joints = setup.Joints.ToDictionary(each => each.Key.ToString(), each => Numbers(each.Value)),
                 Strands = setup.Strands.ToDictionary(each => each.Key, each => Numbers(each.Value)),
                 Pins = setup.Pins.Count == 0 ? null : setup.Pins.ToDictionary(each => each.Key.ToString(), each => Numbers(each.Value)),
@@ -204,7 +205,7 @@ namespace CameraTools
 
         private static SavedPose FromFile(PoseFile file)
         {
-            var setup = new PoseSetup(file.Axes ?? JointAxes.Character) { Place = file.Place ?? default };
+            var setup = new PoseSetup(file.Axes ?? JointAxes.Character) { Place = file.Place ?? default, Stance = new PoseStance(file.Weight ?? 0f) };
             foreach (var (name, values) in file.Joints ?? new())
                 if (Enum.TryParse<PoseJoint>(name, out var joint) && values is { Length: 3 })
                     setup.SetTurn(joint, new JointTurn(values[0], values[1], values[2]));
@@ -253,14 +254,18 @@ namespace CameraTools
 
         // Joints as [bend, turn, twist] by PoseJoint name, and strands by their root bone's name. A file from before strands
         // has neither Strands nor HairFollow, and loads with no strands posed and the hair following the head. One from before
-        // Axes made its numbers in the character's axes. A pose with the character where they froze has no Place. One from
-        // before Avoid loads with hair kept out of the hands and cloth above the ground, at the default gaps.
+        // Axes made its numbers in the character's axes. A pose with the character where they froze has no Place, and one
+        // standing evenly no Weight. One from before Avoid loads with hair kept out of the hands and cloth above the ground,
+        // at the default gaps.
         private sealed class PoseFile
         {
             public string Name { get; set; }
             public JointAxes? Axes { get; set; }
             [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
             public PosePlace? Place { get; set; }
+            // Weight shift in percent, positive on the left leg.
+            [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+            public float? Weight { get; set; }
             public Dictionary<string, float[]> Joints { get; set; }
             public Dictionary<string, float[]> Strands { get; set; }
             // By PoseLimb name, as [x, y, z, turn x, y, z, w, swing]; a pose from before pins, or with none, has no Pins.

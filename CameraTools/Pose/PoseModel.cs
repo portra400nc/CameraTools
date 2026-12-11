@@ -554,9 +554,9 @@ namespace CameraTools
         public static string Brow(string pair, Side side) => $"{pair}_{side.Letter()}";
     }
 
-    // One pose as the Pose tab edits it and Poses.json stores it: where the character stands, a turn for each joint and
-    // strand that has one, on top of the frozen game pose, in Axes, each hand, the face, the gaze, and how much the hair
-    // follows the head, in percent.
+    // One pose as the Pose tab edits it and Poses.json stores it: where the character stands, which leg takes the weight,
+    // a turn for each joint and strand that has one, on top of the frozen game pose, in Axes, each hand, the face, the
+    // gaze, and how much the hair follows the head, in percent.
     public sealed class PoseSetup
     {
         public PoseSetup(JointAxes axes = JointAxes.Joint)
@@ -573,6 +573,14 @@ namespace CameraTools
         {
             get => place;
             set => place = value.Clamped();
+        }
+
+        private PoseStance stance;
+
+        public PoseStance Stance
+        {
+            get => stance;
+            set => stance = value.Clamped();
         }
 
         public Dictionary<PoseJoint, JointTurn> Joints { get; private init; } = new();
@@ -632,6 +640,7 @@ namespace CameraTools
         public PoseSetup Clone() => new(Axes)
         {
             Place = Place,
+            Stance = Stance,
             Joints = new Dictionary<PoseJoint, JointTurn>(Joints),
             Strands = new Dictionary<string, JointTurn>(Strands),
             Pins = new Dictionary<PoseLimb, LimbPin>(Pins),

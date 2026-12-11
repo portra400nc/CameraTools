@@ -53,9 +53,10 @@ namespace CameraTools
         private readonly NumericsQuaternion?[] unrolled = new NumericsQuaternion?[2];
         // Which way the face looked at the freeze, which the gaze is measured from.
         private readonly FaceAxes face;
-        private float nextAimLog;
         // The biped's root with its frozen local position, and the hips from it in the character's frame; null without either.
         private readonly Root root;
+        // The joint the thighs hang from, which Weight shift tilts the hips with.
+        private readonly PoseJoint legsFrom;
         private readonly Dictionary<string, Transform> bones = new();
         private readonly List<(Animator Animator, bool Paused)> animators = new();
         private readonly Bone[] joints = new Bone[Joints.All.Length];
@@ -91,6 +92,7 @@ namespace CameraTools
             Collect(avatar);
             for (int i = 0; i < joints.Length; i++)
                 joints[i] = BoneOf(Joints.All[i].Bone);
+            legsFrom = LegsFrom();
             if (BoneOf(RootBone) is { } rootBone && bones.GetValueOrDefault(PivotBone) is { } pivot)
                 root = new Root(rootBone, rootBone.Transform.localPosition,
                     NumericsVector3.Transform(pivot.position.ToNumerics() - rootBone.Transform.position.ToNumerics(), toCharacter));
@@ -139,7 +141,8 @@ namespace CameraTools
             Melon<CameraTools>.Logger.Msg($"Posing {avatar.name}: {joints.Length - missing.Length} of {joints.Length} joints"
                 + (missing.Length > 0 ? $" (no {string.Join(", ", missing)})" : "")
                 + $"{(root != null ? "" : $" (no {RootBone} to move)")}, hands {(hands[0] != null ? "left" : "no left")} and {(hands[1] != null ? "right" : "no right")}, {(HasEyes ? "eye bones" : "no eye bones")},"
-                + $" {shapes.Count} face shapes, {Emotions.Length} expressions, {hair.Count} hair physics, {animators.Count} animators.");
+                + $" {shapes.Count} face shapes, {Emotions.Length} expressions, {hair.Count} hair physics, {animators.Count} animators,"
+                + $" thighs under {Joints.Of(legsFrom).Bone}.");
             Melon<CameraTools>.Logger.Msg($"Posing {avatar.name}: {strands.Length} strands, {strands.Count(strand => strand.Hair)} of them hair"
                 + (strands.Length > 0 ? $": {string.Join(", ", strands.Select(strand => $"{strand.Info.Name} ({strand.Info.Bone})"))}" : "")
                 + $"; {collision.Chains} hair and cloth chains, {collision.HairChains} of them hair, kept clear of the hands and ground.");
@@ -229,6 +232,8 @@ namespace CameraTools
                     ? HeadToward(bone, camera)
                     : Rotation(i, pose.Turn(joint), pose.Axes));
             }
+            if (!pose.Stance.IsZero)
+                WriteStance(pose, camera);
             foreach (var side in Sides.Both)
                 WriteHand(hands[(int)side], pose.Hand(side));
             WriteLimbs(pose);
@@ -673,21 +678,86 @@ namespace CameraTools
         // The default elbow and knee ways and the body's sides move with the Position rows.
         private void WriteLimbs(PoseSetup pose)
         {
-            var body = NumericsQuaternion.Inverse(toCharacter) * pose.Place.Rotation();
+            var body = Body(pose.Place);
             foreach (var info in Limbs.All)
             {
                 shortBy[(int)info.Limb] = 0f;
                 if (!pose.Pins.TryGetValue(info.Limb, out var pin) || Bones(info) is not { } limbBones)
                     continue;
-                var (upper, lower, end) = (limbBones.Upper.Transform, limbBones.Lower.Transform, limbBones.End.Transform);
-                var solution = TwoBoneIk.Solve(upper.position.ToNumerics(), lower.position.ToNumerics(), end.position.ToNumerics(),
-                    WorldPoint(pin.At).ToNumerics(), pin.Swing, NumericsVector3.Transform(info.Pole, body), NumericsVector3.Transform(info.Out, body));
-                upper.rotation = (solution.Upper * upper.rotation.ToNumerics()).ToUnity();
-                lower.rotation = (solution.Lower * lower.rotation.ToNumerics()).ToUnity();
+                shortBy[(int)info.Limb] = Reach(info, limbBones, WorldPoint(pin.At).ToNumerics(), pin.Swing, body);
                 if (!info.FollowsLimb)
-                    end.rotation = (NumericsQuaternion.Inverse(toCharacter) * Rotation((int)info.EndJoint, pose.Turn(info.EndJoint), pose.Axes) * pin.Turn).ToUnity();
-                shortBy[(int)info.Limb] = solution.Short;
+                    limbBones.End.Transform.rotation = (NumericsQuaternion.Inverse(toCharacter) * Rotation((int)info.EndJoint, pose.Turn(info.EndJoint), pose.Axes) * pin.Turn).ToUnity();
             }
+        }
+
+        // Turns the upper and lower bones so the hand or foot reaches target, and says how far short it falls.
+        private static float Reach(LimbInfo info, (Bone Upper, Bone Lower, Bone End) limbBones, NumericsVector3 target, float swing, NumericsQuaternion body)
+        {
+            var (upper, lower, end) = (limbBones.Upper.Transform, limbBones.Lower.Transform, limbBones.End.Transform);
+            var solution = TwoBoneIk.Solve(upper.position.ToNumerics(), lower.position.ToNumerics(), end.position.ToNumerics(),
+                target, swing, NumericsVector3.Transform(info.Pole, body), NumericsVector3.Transform(info.Out, body));
+            upper.rotation = (solution.Upper * upper.rotation.ToNumerics()).ToUnity();
+            lower.rotation = (solution.Lower * lower.rotation.ToNumerics()).ToUnity();
+            return solution.Short;
+        }
+
+        // The character's frame as the Position rows turn it, in the scene.
+        private NumericsQuaternion Body(PosePlace place) => NumericsQuaternion.Inverse(toCharacter) * place.Rotation();
+
+        // Weight shift on top of the written joints. The feet the joints put down, or a leg's pin, are where the legs stand;
+        // the hips, waist, chest and head tilt, the whole character moves over the standing foot and lowers until the
+        // standing leg is as long as it stood, and each leg without a pin reaches back to its foot, turned as it was, so the
+        // free knee bends. A pinned leg is left to WriteLimbs.
+        private void WriteStance(PoseSetup pose, Transform camera)
+        {
+            var stance = pose.Stance;
+            var standing = Limbs.Of(stance.Standing);
+            if (root == null || Bones(standing) is not { } standingBones)
+                return;
+            var held = Limbs.All.Where(info => info.Limb is PoseLimb.LeftLeg or PoseLimb.RightLeg && !pose.Pins.ContainsKey(info.Limb))
+                .Select(info => (Info: info, Bones: Bones(info)))
+                .Where(leg => leg.Bones != null)
+                .Select(leg => (leg.Info, Bones: leg.Bones.Value, At: leg.Bones.Value.End.Transform.position.ToNumerics(), Turn: leg.Bones.Value.End.Transform.rotation))
+                .ToList();
+            var hip = standingBones.Upper.Transform.position.ToNumerics();
+            var foot = pose.Pins.TryGetValue(standing.Limb, out var pin) ? WorldPoint(pin.At).ToNumerics() : standingBones.End.Transform.position.ToNumerics();
+            float legLength = NumericsVector3.Distance(hip, standingBones.Lower.Transform.position.ToNumerics())
+                + NumericsVector3.Distance(standingBones.Lower.Transform.position.ToNumerics(), standingBones.End.Transform.position.ToNumerics());
+            float length = MathF.Min(NumericsVector3.Distance(hip, foot), legLength);
+
+            foreach (var joint in Contrapposto.Tilted)
+            {
+                if (joints[(int)joint] is not { } bone)
+                    continue;
+                bone.Write(joint == PoseJoint.Head && pose.Gaze.HeadAtCamera && camera
+                    ? HeadToward(bone, camera)
+                    : Contrapposto.Tilt(joint, stance, legsFrom) * Rotation((int)joint, pose.Turn(joint), pose.Axes));
+            }
+
+            var body = Body(pose.Place);
+            var up = NumericsVector3.Transform(NumericsVector3.UnitY, body);
+            var move = NumericsVector3.Transform(Contrapposto.Shift(stance), body);
+            var rootTransform = root.Bone.Transform;
+            rootTransform.position += move.ToUnity();
+            float drop = Contrapposto.Drop(standingBones.Upper.Transform.position.ToNumerics(), foot, up, length);
+            rootTransform.position -= (up * drop).ToUnity();
+
+            foreach (var (info, legBones, at, turn) in held)
+            {
+                Reach(info, legBones, at, info.Limb == stance.Free ? Contrapposto.FreeSwing(stance) : 0f, body);
+                legBones.End.Transform.rotation = turn;
+            }
+        }
+
+        // The hips or the waist, whichever the thighs hang under first; the hips when neither is found.
+        private PoseJoint LegsFrom()
+        {
+            var thigh = joints[(int)PoseJoint.LeftThigh]?.Transform;
+            for (var parent = thigh ? thigh.parent : null; parent; parent = parent.parent)
+                foreach (var joint in new[] { PoseJoint.Hips, PoseJoint.Waist, PoseJoint.Chest })
+                    if (joints[(int)joint] is { } bone && bone.Transform.Pointer == parent.Pointer)
+                        return joint;
+            return PoseJoint.Hips;
         }
 
         // A hand twisted about its own length turns the forearm with it, as the radius rolls over the ulna: each twist bone
