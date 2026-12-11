@@ -5,6 +5,8 @@
 // anchored shot's anchor, whose copy is bound, and are cleared otherwise, as the unbound copy reads 0. An anchored move
 // takes the pixels its anchor did not see from the view before it, whose own move traced them, reflections and all, so
 // each pixel hidden from the anchor is traced once while the views that cannot see it from the anchor go on.
+// Compiled again with ENHANCEMENTS_REPROJECT_VIEW_ONLY (trace_reproject_view_cs.hlsl), it moves only the view's sums bound
+// in the reflections' slots, so the physical water's refracted rays move with the same pixels as its mirrored ones.
 
 cbuffer Reproject : register(b0)
 {
@@ -128,6 +130,7 @@ void main(uint3 id : SV_DispatchThreadID)
             }
         }
     }
+#ifndef ENHANCEMENTS_REPROJECT_VIEW_ONLY
     if ((render.w & 2u) != 0)
         hole_debug[at] = kind | (last << 4) | (min(uint(distance * 10), 0xFFFFFFu) << 8);
     if (render.w != 0 && d > 0 && h.z == 0)
@@ -142,5 +145,6 @@ void main(uint3 id : SV_DispatchThreadID)
     hit[at] = g;
     sky[at] = k;
     lights[at] = l;
+#endif
     reflect[at] = r;
 }

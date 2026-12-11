@@ -271,6 +271,7 @@ namespace enhancements
         uint32_t triangles_ = 0, node_count_ = 0;
         uint64_t hash_ = 0;
         ComPtr<ID3D11ComputeShader> reproject_cs_;
+        ComPtr<ID3D11ComputeShader> reproject_view_cs_; // trace_reproject_view_cs.hlsl: the refracted rays' move
         ComPtr<ID3D11Buffer> reproject_constants_;
         ComPtr<ID3D11Buffer> old_history_, old_hit_, old_sky_, old_lights_;     // a move's copies of the sums it carries
         ComPtr<ID3D11UnorderedAccessView> old_history_uav_, old_hit_uav_, old_sky_uav_, old_lights_uav_;
@@ -291,6 +292,10 @@ namespace enhancements
         ComPtr<ID3D11Buffer> old_reflect_;
         ComPtr<ID3D11UnorderedAccessView> old_reflect_uav_;
         ComPtr<ID3D11ShaderResourceView> old_reflect_srv_;
+        // The anchor's and the view before's refracted rays, which move as the reflections do.
+        ComPtr<ID3D11Buffer> old_refract_, last_refract_;
+        ComPtr<ID3D11UnorderedAccessView> old_refract_uav_, last_refract_uav_;
+        ComPtr<ID3D11ShaderResourceView> old_refract_srv_, last_refract_srv_;
         // An anchored move's copies of the view before it, whose samples fill what the anchor did not see.
         ComPtr<ID3D11Buffer> last_history_, last_hit_, last_sky_, last_lights_, last_reflect_;
         ComPtr<ID3D11UnorderedAccessView> last_history_uav_, last_hit_uav_, last_sky_uav_, last_lights_uav_, last_reflect_uav_;

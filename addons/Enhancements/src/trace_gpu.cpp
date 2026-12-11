@@ -214,6 +214,12 @@ namespace enhancements
 
     void TraceGpu::free_moves()
     {
+        old_reflect_.Reset();
+        old_reflect_uav_.Reset();
+        old_reflect_srv_.Reset();
+        old_refract_.Reset();
+        old_refract_uav_.Reset();
+        old_refract_srv_.Reset();
         old_history_.Reset();
         old_hit_.Reset();
         old_sky_.Reset();
@@ -246,6 +252,9 @@ namespace enhancements
         last_sky_.Reset();
         last_lights_.Reset();
         last_reflect_.Reset();
+        last_refract_srv_.Reset();
+        last_refract_uav_.Reset();
+        last_refract_.Reset();
     }
 
     bool TraceGpu::keep_depth(ID3D11ShaderResourceView *depth) { return copy_depth(depth, kept_depth_, kept_depth_srv_); }
@@ -297,7 +306,8 @@ namespace enhancements
         };
         if (!started_constants_ || !copy(history_, old_history_, old_history_uav_, old_history_srv_) || !copy(gather_hit_, old_hit_, old_hit_uav_, old_hit_srv_)
             || !copy(gather_sky_, old_sky_, old_sky_uav_, old_sky_srv_) || !copy(light_history_, old_lights_, old_lights_uav_, old_lights_srv_)
-            || !copy(reflect_sum_, old_reflect_, old_reflect_uav_, old_reflect_srv_) || !copy_depth(depth, anchor_depth_, anchor_depth_srv_))
+            || !copy(reflect_sum_, old_reflect_, old_reflect_uav_, old_reflect_srv_) || !copy(refract_sum_, old_refract_, old_refract_uav_, old_refract_srv_)
+            || !copy_depth(depth, anchor_depth_, anchor_depth_srv_))
             return false;
         if (FAILED(raw_rw_buffer(device_.Get(), (pixels + 1) * 4, 0, hole_list_, hole_list_uav_, &hole_list_srv_))
             || FAILED(raw_rw_buffer(device_.Get(), 12, D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS, hole_args_, hole_args_uav_, nullptr)))
@@ -344,7 +354,8 @@ namespace enhancements
         }
         if (fill && (!copy(history_, last_history_, last_history_uav_, last_history_srv_) || !copy(gather_hit_, last_hit_, last_hit_uav_, last_hit_srv_)
             || !copy(gather_sky_, last_sky_, last_sky_uav_, last_sky_srv_) || !copy(light_history_, last_lights_, last_lights_uav_, last_lights_srv_)
-            || !copy(reflect_sum_, last_reflect_, last_reflect_uav_, last_reflect_srv_)))
+            || !copy(reflect_sum_, last_reflect_, last_reflect_uav_, last_reflect_srv_)
+            || !copy(refract_sum_, last_refract_, last_refract_uav_, last_refract_srv_)))
         {
             fail("an anchored move could not copy the view before it");
             return false;
@@ -392,6 +403,23 @@ namespace enhancements
         ID3D11UnorderedAccessView *const no_uavs[std::size(uavs)] = {};
         c->CSSetShaderResources(0, static_cast<UINT>(std::size(no_srvs)), no_srvs);
         c->CSSetUnorderedAccessViews(0, static_cast<UINT>(std::size(no_uavs)), no_uavs, nullptr);
+        // The physical water's refracted rays depend on the view as the reflections do: the same move again, with their
+        // sums in the reflections' slots and nothing else written. A lens view kept the anchor's on the same pixels, and the
+        // bed seen through the water stayed sharp out of focus.
+        if (refract_sum_ && reproject_view_cs_)
+        {
+            ID3D11ShaderResourceView *view_srvs[std::size(srvs)];
+            std::copy(std::begin(srvs), std::end(srvs), view_srvs);
+            view_srvs[6] = anchored_ ? old_refract_srv_.Get() : nullptr;
+            view_srvs[11] = fill ? last_refract_srv_.Get() : nullptr;
+            ID3D11UnorderedAccessView *const view_uavs[] = { nullptr, nullptr, nullptr, nullptr, refract_sum_uav_.Get() };
+            c->CSSetShader(reproject_view_cs_.Get(), nullptr, 0);
+            c->CSSetShaderResources(0, static_cast<UINT>(std::size(view_srvs)), view_srvs);
+            c->CSSetUnorderedAccessViews(0, static_cast<UINT>(std::size(view_uavs)), view_uavs, nullptr);
+            c->Dispatch((size_.width + 7) / 8, (size_.height + 7) / 8, 1);
+            c->CSSetShaderResources(0, static_cast<UINT>(std::size(no_srvs)), no_srvs);
+            c->CSSetUnorderedAccessViews(0, static_cast<UINT>(std::size(view_uavs)), no_uavs, nullptr);
+        }
         if (dump)
         {
             // A debug dump stalls for its copy: "HOLES1", then width, height, flip and the move as uint32, then the pixels.
@@ -412,11 +440,13 @@ namespace enhancements
 
     bool TraceGpu::make_shader()
     {
-        if (cs_ && gather_cs_ && reflect_cs_ && refract_cs_ && band_cs_ && reproject_cs_ && constants_ && gather_constants_ && lights_constants_ && reflect_constants_ && reproject_constants_)
+        if (cs_ && gather_cs_ && reflect_cs_ && refract_cs_ && band_cs_ && reproject_cs_ && reproject_view_cs_ && constants_ && gather_constants_ && lights_constants_ && reflect_constants_ && reproject_constants_)
             return true;
         HRESULT hr = device_->CreateComputeShader(kTraceCs, sizeof kTraceCs, nullptr, cs_.ReleaseAndGetAddressOf());
         if (SUCCEEDED(hr))
             hr = device_->CreateComputeShader(kTraceReprojectCs, sizeof kTraceReprojectCs, nullptr, reproject_cs_.ReleaseAndGetAddressOf());
+        if (SUCCEEDED(hr))
+            hr = device_->CreateComputeShader(kTraceReprojectViewCs, sizeof kTraceReprojectViewCs, nullptr, reproject_view_cs_.ReleaseAndGetAddressOf());
         if (SUCCEEDED(hr))
             hr = device_->CreateComputeShader(kGatherCs, sizeof kGatherCs, nullptr, gather_cs_.ReleaseAndGetAddressOf());
         if (SUCCEEDED(hr))
