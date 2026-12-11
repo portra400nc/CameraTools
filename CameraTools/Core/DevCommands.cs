@@ -47,6 +47,22 @@ namespace CameraTools
             yield return CameraGet();
         }
 
+        [DevCommand("pose.set", "Turns posing on or off, and sets Weight shift in percent, positive on the left leg. Parts left out stay.")]
+        private static IEnumerator PoseSet(string on = null, float weight = float.NaN)
+        {
+            if (on != null)
+                Posing.SetOn(bool.Parse(on));
+            if (!float.IsNaN(weight))
+                Posing.Edit(pose => pose.Stance = new PoseStance(weight));
+            // The rig writes the pose in the next late update.
+            yield return null;
+            yield return null;
+            yield return PoseGet();
+        }
+
+        [DevCommand("pose.get", "Whether posing is on, Weight shift, and where each body joint is in the scene.")]
+        private static object PoseGet() => new { on = Posing.On, weight = Posing.Current.Stance.Weight, joints = Posing.JointPositions() };
+
         [DevCommand("freecam.set", "Turns the free camera on or off.")]
         private static object FreecamSet(bool on)
         {

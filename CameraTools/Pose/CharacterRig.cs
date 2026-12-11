@@ -196,6 +196,10 @@ namespace CameraTools
             }).ToArray();
         }
 
+        public Dictionary<string, float[]> JointPositions()
+            => Joints.All.Where((_, i) => joints[i] != null)
+                .ToDictionary(info => info.Target.Joint.ToString(), info => joints[(int)info.Target.Joint].Transform.position is var at ? new[] { at.x, at.y, at.z } : null);
+
         public ScreenPoint? LimbPoint(PoseLimb limb, Camera camera)
             => Bones(Limbs.Of(limb)) is { } limbBones && ScreenPoint.Of(camera, limbBones.End.Transform.position) is { OnScreen: true } point ? point : null;
 
