@@ -521,35 +521,6 @@ int main(int argc, char **argv)
         sky_only.hdr = { hdr_stored({ 1, 1, 1 }), hdr_stored({ 3, 3, 3 }), hdr_stored({ 1, 1, 1 }), hdr_stored({ 3, 3, 3 }) };
         halve_face(sky_only);
         check("four sky pixels halve into their mean", near(hdr_rgb(sky_only.hdr[0]), Vec3f { 2, 2, 2 }, 1e-2f));
-
-        // Phase A's packing: in face_lights' order, the sky's pixel all 0, a pixel's albedo and material id, normal, F0 and
-        // smoothness, and depth bits; a face missing a copy all 0.
-        FaceImages seen;
-        seen.face = 2;
-        seen.size = { 2, 1 };
-        seen.depth = { 0.5f, 0.0f };
-        seen.albedo = { 10, 20, 30, 255, 1, 2, 3, 4 };
-        seen.material = { 0xC5, 7 };
-        seen.normals = { 0x11, 0x22, 0x33, 0x44, 1, 1, 1, 1 };
-        seen.specular = { 40, 50, 60, 255, 9, 9, 9, 9 };
-        seen.smoothness = { 200, 9 };
-        FaceImages bare_face = seen;
-        bare_face.face = kFaceView;
-        bare_face.normals.clear();
-        FaceLight first, second;
-        first.face = kFaceView;
-        second.face = 2;
-        const FaceMaterials packed = face_materials({ seen, bare_face }, { first, second });
-        uint32_t half_bits;
-        const float half_depth = 0.5f;
-        std::memcpy(&half_bits, &half_depth, 4);
-        const std::vector<uint32_t> expected = { 0, 0, 0, 0, 0, 0, 0, 0,
-            0x051E140Au, 0x44332211u, 0xC83C3228u, half_bits, 0, 0, 0, 0 };
-        check("face_materials packs each face's surfaces in face_lights' order, the sky and a face missing a copy all 0",
-            packed.faces == 2 && packed.size == Size { 2, 1 } && packed.words == expected);
-        check("a scene without the copies has no materials", face_materials({ bare_face }, { first }).faces == 0);
-        check("gather_faces gives the materials' size in face_info.w, and 0 without them",
-            gather_faces({ first, second }, &packed).info[3] == (2u | 1u << 16) && gather_faces({ first, second }).info[3] == 0);
     }
     {
         const Vec3f blue = { 0.5f, 0.25f, 1.0f };

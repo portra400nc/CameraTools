@@ -353,7 +353,7 @@ namespace enhancements
         return g;
     }
 
-    GatherFaces gather_faces(const std::vector<FaceLight> &faces, const FaceMaterials *materials)
+    GatherFaces gather_faces(const std::vector<FaceLight> &faces)
     {
         GatherFaces g {};
         const uint32_t count = static_cast<uint32_t>(std::min<size_t>(faces.size(), kFaceCount));
@@ -367,8 +367,6 @@ namespace enhancements
             g.info[0] = count;
             g.info[1] = faces[0].size.width;
             g.info[2] = faces[0].size.height;
-            if (materials && materials->faces == count && !materials->words.empty())
-                g.info[3] = materials->size.width | materials->size.height << 16;
         }
         return g;
     }
@@ -550,7 +548,7 @@ namespace enhancements
             return TraceRestart::scene;
         if (a.render != b.render)
             return TraceRestart::render;
-        if (a.ao_distance != b.ao_distance || a.sun_size != b.sun_size || a.casters != b.casters || a.gather != b.gather || a.materials != b.materials || a.bounces != b.bounces || a.faces_ambient != b.faces_ambient || a.surface != b.surface || a.onward != b.onward || std::memcmp(a.reflect.params, b.reflect.params, sizeof a.reflect.params) != 0 || apart(kKeyAmbient, 12) || a.sky != b.sky)
+        if (a.ao_distance != b.ao_distance || a.sun_size != b.sun_size || a.casters != b.casters || a.gather != b.gather || a.bounces != b.bounces || a.faces_ambient != b.faces_ambient || a.surface != b.surface || a.onward != b.onward || std::memcmp(a.reflect.params, b.reflect.params, sizeof a.reflect.params) != 0 || apart(kKeyAmbient, 12) || a.sky != b.sky)
             return TraceRestart::settings;
         if (matrix_moved(a.world_to_view, b.world_to_view) || matrix_moved(a.view_to_clip, within_pixel(a, b.view_to_clip)))
             return TraceRestart::camera;
@@ -602,8 +600,6 @@ namespace enhancements
         case TraceRestart::settings:
             if (a.gather != b.gather)
                 return b.gather ? "the gather went on" : "the gather went off";
-            if (a.materials != b.materials)
-                return b.materials ? "the hits' materials went on" : "the hits' materials went off";
             if (a.ao_distance != b.ao_distance)
                 std::snprintf(text, sizeof text, "the occlusion distance went from %g to %g", a.ao_distance, b.ao_distance);
             else if (a.sun_size != b.sun_size)

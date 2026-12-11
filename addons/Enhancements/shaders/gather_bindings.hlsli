@@ -2,10 +2,6 @@
 // Registers stay inside gpu.h's ranges.
 #ifndef GATHER_BINDINGS_HLSLI
 #define GATHER_BINDINGS_HLSLI
-// 1 in the kernels whose hits take the faces' surfaces (gather_material_cs.hlsl, reflect_material_cs.hlsl).
-#ifndef ENHANCEMENTS_FACE_MATERIALS
-#define ENHANCEMENTS_FACE_MATERIALS 0
-#endif
 
 cbuffer Trace : register(b0)
 {
@@ -36,7 +32,7 @@ cbuffer GatherFaces : register(b2)
 {
     float4 face_rows[7][4];     // each face's scene_to_clip, by rows (core/light.h's FaceLight)
     float4 face_w[7];           // each face's depth_to_w
-    uint4 face_info;            // x: the faces, y and z: their width and height, w: their materials' width | height << 16
+    uint4 face_info;            // x: the faces, y and z: their width and height
 };
 
 ByteAddressBuffer nodes : register(t0);         // core/bvh.h's BvhNode, 64 bytes each
@@ -66,10 +62,6 @@ uint alpha_word(uint index) { return alpha.Load(index * 4u); }
 uint4 alpha_row(uint index) { return alpha.Load4(index * 4u); }
 uint4 sky_row(uint index) { return sky.Load4(index * 16u); }
 uint2 face_texel(uint face, uint2 pixel) { return faces.Load(uint4(pixel.x, pixel.y, face, 0u)); }
-#if ENHANCEMENTS_FACE_MATERIALS
-Texture2DArray<uint4> face_materials : register(t13);  // core/light.h's FaceMaterials, a slice a face
-uint4 face_material_texel(uint face, uint2 pixel) { return face_materials.Load(uint4(pixel.x, pixel.y, face, 0u)); }
-#endif
 
 #define LOOP [loop]
 #define XYZ(v) ((v).xyz)

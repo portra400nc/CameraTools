@@ -220,9 +220,6 @@ namespace enhancements
         float hit_ambient = 0.5f;
         uint32_t bounces = 1;
         GatherMethod method = GatherMethod::hybrid;
-        // Surface detail: the gather's and reflections' hits take the albedo, normal, F0 and smoothness of the face that shows
-        // them, where one does, instead of their triangle's one color (docs/genshin-path-tracer-world-design.md, phase A).
-        bool materials = false;
     };
 
     enum class DofPlace : uint8_t { scene, display, count };   // ENHANCEMENTS_DOF_PLACE_*
@@ -462,7 +459,6 @@ namespace enhancements
         bool live = false;          // EnhancementsShot.live
         bool anchor = false;        // EnhancementsShot.anchor, only with live
         GatherMethod method = GatherMethod::hybrid; // EnhancementsShot.method
-        bool materials = false;     // EnhancementsShot.materials
     };
 
     // Honors size like parse_settings. A null pointer is no shot. samples clamps to 4096, budget_ms to 2..2000 and strength

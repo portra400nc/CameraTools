@@ -46,8 +46,6 @@ namespace enhancements::shader
         thread_local float4 face_rows[kFaceCount][4], face_w[kFaceCount];
         thread_local uint4 face_info;
         thread_local const std::vector<FaceLight> *face_lights = nullptr;
-        thread_local const FaceMaterials *face_materials = nullptr;
-        thread_local MaterialHits material_hits;
         thread_local float4 light_rows[16];
         thread_local uint4 light_info;
         thread_local float4 reflect_params;
@@ -57,32 +55,6 @@ namespace enhancements::shader
             const std::vector<uint32_t> &p = (*face_lights)[face].pixels;
             const size_t at = (size_t(pixel.y) * face_info.y + pixel.x) * 2;
             return { p[at], p[at + 1] };
-        }
-
-        uint4 face_material_texel(uint face, uint2 pixel)
-        {
-            const size_t at = ((size_t(face) * face_materials->size.height + pixel.y) * face_materials->size.width + pixel.x) * 4;
-            const uint32_t *w = &face_materials->words[at];
-            return { w[0], w[1], w[2], w[3] };
-        }
-
-        // FACE_MATERIAL_HIT: a hit's triangle albedo and the albedo the face that shows it saw, linear.
-        void count_material_hit(float3 triangle, float3 face, uint shown)
-        {
-            MaterialHits &m = material_hits;
-            m.hits++;
-            if (shown == 0u)
-                return;
-            m.shown++;
-            const float t[3] = { triangle.x, triangle.y, triangle.z }, f[3] = { face.x, face.y, face.z };
-            for (int k = 0; k < 3; k++)
-            {
-                m.triangle[k] += t[k];
-                m.face[k] += f[k];
-                m.error[k] += std::fabs(double(t[k]) - f[k]);
-            }
-            const double luminance = 0.2126 * (double(t[0]) - f[0]) + 0.7152 * (double(t[1]) - f[1]) + 0.0722 * (double(t[2]) - f[2]);
-            m.luminance_error += std::fabs(luminance);
         }
 
         uint4 sky_row(uint index)
@@ -114,11 +86,7 @@ namespace enhancements::shader
 #define STACK_LOAD(lane, slot) ((void)(lane), stack[(slot)])
 #include "../shaders/trace.hlsli"
 #define XYZ(v) float3((v).x, (v).y, (v).z)
-// The Mac's kernel is the materials variant: with none set (face_info.w 0) every hit keeps its triangle's, as gather_cs's do.
-#define ENHANCEMENTS_FACE_MATERIALS 1
-#define FACE_MATERIAL_HIT(triangle_albedo, face_albedo, shown) count_material_hit(triangle_albedo, face_albedo, shown)
 #include "../shaders/gather.hlsli"
-#undef FACE_MATERIAL_HIT
 static_assert(kGatherHybrid == uint(enhancements::GatherMethod::hybrid) && kGatherPhysical == uint(enhancements::GatherMethod::physical));
 #include "../shaders/reflect.hlsli"
 #undef XYZ
@@ -146,10 +114,9 @@ static_assert(kGatherHybrid == uint(enhancements::GatherMethod::hybrid) && kGath
         uint4 row(const uint32_t v[4]) { return { v[0], v[1], v[2], v[3] }; }
 
         // The faces the current thread's hits take their light from, and their cameras as GatherFaces holds them.
-        // With materials, every one of the faces' surfaces too, which the hits then take.
-        void set_faces(const std::vector<FaceLight> *faces, const FaceMaterials *materials = nullptr)
+        void set_faces(const std::vector<FaceLight> *faces)
         {
-            const GatherFaces cameras = faces ? gather_faces(*faces, materials) : GatherFaces {};
+            const GatherFaces cameras = faces ? gather_faces(*faces) : GatherFaces {};
             for (uint32_t i = 0; i < kFaceCount; i++)
             {
                 for (int r = 0; r < 4; r++)
@@ -158,7 +125,6 @@ static_assert(kGatherHybrid == uint(enhancements::GatherMethod::hybrid) && kGath
             }
             face_info = row(cameras.info);
             face_lights = faces;
-            face_materials = cameras.info[3] != 0 ? materials : nullptr;
         }
 
         // The traced lights the current thread's hits take, as GatherLights holds them; none for null.
@@ -290,11 +256,10 @@ namespace enhancements
 
     GatherPixel gather_pixel(const Bvh &bvh, const TraceImage &frame, const TraceConstants &constants, const GatherConstants &gather,
         const std::vector<float> &sky, uint32_t x, uint32_t y, const std::array<float, 4> &history, const std::array<float, 4> &hit,
-        const std::array<float, 4> &sky_sums, const std::vector<uint32_t> *alpha, const std::vector<FaceLight> *faces, const GatherLights *lights,
-        const FaceMaterials *materials)
+        const std::array<float, 4> &sky_sums, const std::vector<uint32_t> *alpha, const std::vector<FaceLight> *faces, const GatherLights *lights)
     {
         using namespace shader;
-        set_faces(faces, materials);
+        set_faces(faces);
         set_lights(lights);
         for (int i = 0; i < 4; i++)
         {
@@ -342,7 +307,6 @@ namespace enhancements
             out.counters[static_cast<size_t>(GatherCounter::mean)] = g.mean;
         }
         shader::face_lights = nullptr;
-        shader::face_materials = nullptr;
         shader::sky_texels = nullptr;
         shader::alpha = nullptr;
         shader::scene = nullptr;
@@ -352,11 +316,10 @@ namespace enhancements
 
     ReflectPixel reflect_pixel(const Bvh &bvh, const TraceImage &frame, const TraceConstants &constants, const GatherConstants &gather,
         const ReflectConstants &reflect, const std::vector<float> &sky, uint32_t x, uint32_t y, const std::array<float, 4> &sum,
-        const std::vector<uint32_t> *alpha, const std::vector<FaceLight> *faces, const GatherLights *lights,
-        const FaceMaterials *materials)
+        const std::vector<uint32_t> *alpha, const std::vector<FaceLight> *faces, const GatherLights *lights)
     {
         using namespace shader;
-        set_faces(faces, materials);
+        set_faces(faces);
         set_lights(lights);
         for (int i = 0; i < 4; i++)
         {
@@ -392,19 +355,11 @@ namespace enhancements
             out.guard = r.guard;
         }
         shader::face_lights = nullptr;
-        shader::face_materials = nullptr;
         shader::sky_texels = nullptr;
         shader::alpha = nullptr;
         shader::scene = nullptr;
         shader::image = nullptr;
         return out;
-    }
-
-    MaterialHits kernel_material_hits()
-    {
-        const MaterialHits m = shader::material_hits;
-        shader::material_hits = {};
-        return m;
     }
 
     uint32_t sky_texel(const Vec3 &d) { return shader::sky_texel_of({ d[0], d[1], d[2] }); }

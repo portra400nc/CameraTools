@@ -772,13 +772,6 @@ namespace CameraTools
                 Sub = true,
                 Shown = () => EnhancementsShot.Enabled,
             },
-            new ChoiceRow("Surface detail", new[] { "Flat", "Textured" }, () => EnhancementsShot.TexturedSurfaces ? 1 : 0,
-                choice => EnhancementsShot.TexturedSurfaces = choice == 1, null)
-            {
-                Sub = true,
-                Shown = () => EnhancementsShot.Enabled,
-                Detail = () => EnhancementsShot.TexturedSurfaces ? "Takes the textures the capture saw" : "One color per triangle",
-            },
             new ChoiceRow("Sun shadows", new[] { "Traced", "Game" }, () => EnhancementsShot.TracedSunShadows ? 0 : 1,
                 choice => EnhancementsShot.TracedSunShadows = choice == 0, null)
             {

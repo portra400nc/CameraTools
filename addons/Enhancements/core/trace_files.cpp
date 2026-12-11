@@ -120,7 +120,6 @@ namespace enhancements
         row("gather.hit_ambient", number(g.hit_ambient));
         row("gather.bounces", std::to_string(g.bounces));
         row("gather.method", kGatherMethodNames[static_cast<size_t>(g.method)]);
-        row("gather.materials", g.materials ? "1" : "0");
         row("gathering", s.gathering ? "1" : "0");
         row("trace_target", std::to_string(s.target));
         row("error", number(s.error));
@@ -283,7 +282,6 @@ namespace enhancements
             read_vector(folder / "sky-map.f32", size_t(kSkyMapSide) * kSkyMapSide * 4, s.sky_map);
         }
         s.gather.enabled = get("gather.enabled") == "1";
-        s.gather.materials = get("gather.materials") == "1";
         for (size_t i = 0; i < kGatherSkyNames.size(); i++)
             if (get("gather.sky") == kGatherSkyNames[i])
                 s.gather.sky = static_cast<GatherSky>(i);

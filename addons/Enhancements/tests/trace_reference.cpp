@@ -2,7 +2,7 @@
 // (shaders/trace.hlsli and shaders/gather.hlsli compiled as C++ in core/kernel.cpp) and writes reference.f32 beside
 // history.f32, with each pixel's samples squared and summed in reference-squares.f32, for check_trace.py to compare.
 //
-//   trace_reference <trace folder> [scene folder] [--leaf-cards <ps.dxbc>] [--drop-class <class,...>] [--drop-near <meters>] [--gather] [--method <hybrid|physical>] [--every <n>] [--samples <n>] [--region <x,y,width,height>] [--materials <on|off>]
+//   trace_reference <trace folder> [scene folder] [--leaf-cards <ps.dxbc>] [--drop-class <class,...>] [--drop-near <meters>] [--gather] [--method <hybrid|physical>] [--every <n>] [--samples <n>] [--region <x,y,width,height>]
 //
 // A save that gathered is traced as the add-on traced it: the trace kernel for the sun alone, and the gather kernel for
 // the occlusion and the gathered light, with the gather's constants it saved and the light of the scene folder's
@@ -75,7 +75,7 @@ namespace
 int main(int argc, char **argv)
 {
     std::vector<std::string> args(argv + 1, argv + argc);
-    std::string leaf_cards, drop, drop_near, method, every_text, samples_text, region_text, materials_text;
+    std::string leaf_cards, drop, drop_near, method, every_text, samples_text, region_text;
     bool want_gather = false;
     for (size_t i = 0; i < args.size();)
         if (args[i] == "--gather")
@@ -84,10 +84,10 @@ int main(int argc, char **argv)
             args.erase(args.begin() + static_cast<std::ptrdiff_t>(i));
         }
         else if (i + 1 < args.size() && (args[i] == "--leaf-cards" || args[i] == "--drop-class" || args[i] == "--drop-near" || args[i] == "--method"
-                     || args[i] == "--every" || args[i] == "--samples" || args[i] == "--region" || args[i] == "--materials"))
+                     || args[i] == "--every" || args[i] == "--samples" || args[i] == "--region"))
         {
             (args[i] == "--leaf-cards" ? leaf_cards : args[i] == "--drop-class" ? drop : args[i] == "--drop-near" ? drop_near : args[i] == "--method" ? method
-                : args[i] == "--samples" ? samples_text : args[i] == "--region" ? region_text : args[i] == "--materials" ? materials_text : every_text) = args[i + 1];
+                : args[i] == "--samples" ? samples_text : args[i] == "--region" ? region_text : every_text) = args[i + 1];
             args.erase(args.begin() + static_cast<std::ptrdiff_t>(i), args.begin() + static_cast<std::ptrdiff_t>(i) + 2);
         }
         else
@@ -101,10 +101,9 @@ int main(int argc, char **argv)
     for (size_t m = 0; m < kGatherMethodNames.size(); m++)
         if (method == kGatherMethodNames[m])
             chosen = static_cast<GatherMethod>(m);
-    if (args.empty() || args[0].rfind("--", 0) == 0 || (!drop_near.empty() && !(radius > 0)) || every == 0 || (!samples_text.empty() && samples == 0) || !region_read || (!method.empty() && !chosen)
-        || !(materials_text.empty() || materials_text == "on" || materials_text == "off"))
+    if (args.empty() || args[0].rfind("--", 0) == 0 || (!drop_near.empty() && !(radius > 0)) || every == 0 || (!samples_text.empty() && samples == 0) || !region_read || (!method.empty() && !chosen))
     {
-        std::fprintf(stderr, "usage: trace_reference <trace folder> [scene folder] [--leaf-cards <ps.dxbc>] [--drop-class <class,...>] [--drop-near <meters>] [--gather] [--method <hybrid|physical>] [--every <n>] [--samples <n>] [--region <x,y,width,height>] [--materials <on|off>]\n");
+        std::fprintf(stderr, "usage: trace_reference <trace folder> [scene folder] [--leaf-cards <ps.dxbc>] [--drop-class <class,...>] [--drop-near <meters>] [--gather] [--method <hybrid|physical>] [--every <n>] [--samples <n>] [--region <x,y,width,height>]\n");
         return 2;
     }
     const fs::path folder = args[0];
@@ -280,9 +279,6 @@ int main(int argc, char **argv)
     }
     std::vector<float> sky;
     std::vector<FaceLight> faces;
-    // Surface detail: the hits take the faces' surfaces, as the save's kernels did, or as --materials says.
-    const bool use_materials = materials_text.empty() ? save->gather.materials : materials_text == "on";
-    FaceMaterials materials;
     std::array<uint64_t, 5> hits_by_source {};
     Bvh lit_copy;
     if (gathering)
@@ -304,18 +300,7 @@ int main(int argc, char **argv)
                 light->light.ambient.kind == AmbientFit::Kind::fit ? "fit" : "not fit", kLightSourceNames[static_cast<size_t>(light->light.sun.color_source)],
                 kLightSourceNames[static_cast<size_t>(light->light.sun.shade_source)]);
             std::string left_out;
-            const scene_light::SceneFaces read = scene_light::read_faces(scene_folder, light, false);
-            faces = face_lights(read.faces, scene->reference, &left_out);
-            if (use_materials)
-            {
-                materials = face_materials(read.faces, faces);
-                if (materials.faces == 0)
-                    std::printf("INFO Surface detail is on, but no face of %s has its G-buffer's normals, F0, smoothness and material: every hit keeps its triangle's\n",
-                        scene_folder.u8string().c_str());
-                else
-                    std::printf("INFO Surface detail: the hits take the surfaces of %u faces at %ux%u (%.1f MB)\n", materials.faces, materials.size.width,
-                        materials.size.height, materials.words.size() * 4 / 1048576.0);
-            }
+            faces = face_lights(scene_light::read_faces(scene_folder, light, false).faces, scene->reference, &left_out);
             if (faces.empty())
                 std::printf("INFO no face of %s has both face-N-hdr.r11g11b10 and face-N-depth.r32: the gather's hits take their albedo's light alone, as T2's\n",
                     scene_folder.u8string().c_str());
@@ -389,8 +374,6 @@ int main(int argc, char **argv)
     // hits the sun did not light summed: check_trace.py splits the Deck's sum between its sun-lit hits and the others by it.
     std::vector<float> gather_hit(gathering ? size_t(width) * height * 4 : 0), gather_sky(gather_hit.size()), gather_squares(gathering ? size_t(width) * height * 3 : 0);
     std::atomic<uint64_t> gather_rays { 0 }, gather_guard { 0 }, gather_overflow { 0 };
-    const FaceMaterials *taken = materials.faces != 0 ? &materials : nullptr;
-    MaterialHits material_hits, reflect_hits;
     const std::vector<uint32_t> *alpha = masks.words.empty() ? nullptr : &masks.words;
     if (!alpha)
         std::printf("INFO the scene holds no alpha tests\n");
@@ -424,7 +407,7 @@ int main(int argc, char **argv)
                         for (uint32_t k = mine.counts[0]; k > 0; k--)
                         {
                             const GatherPixel g = gather_pixel(lit, image, constants, mine, sky, x, y, h, hit, sky_sum, alpha, faces.empty() ? nullptr : &faces,
-                                &save->lights, taken);
+                                &save->lights);
                             if (!g.world)
                                 break;
                             const double l = 0.2126 * g.light[0] + 0.7152 * g.light[1] + 0.0722 * g.light[2];
@@ -482,7 +465,6 @@ int main(int argc, char **argv)
             std::lock_guard<std::mutex> lock(sources_lock);
             for (size_t s = 0; s < hits_by_source.size(); s++)
                 hits_by_source[s] += my_sources[s];
-            material_hits += kernel_material_hits();
         });
     for (std::thread &t : threads)
         t.join();
@@ -494,21 +476,6 @@ int main(int argc, char **argv)
     // something no scene should, as build 207's meadow did.
     std::snprintf(line, sizeof line, "at most 0.1%% of the rays were cut short by a cap (%.3f%%)", 100.0 * guard.load() / std::max<uint64_t>(rays.load(), 1));
     check(line, guard.load() * 1000 <= rays.load());
-    // Phase A's measure (docs/genshin-path-tracer-world-design.md §2): the share of hits a face's surface reached, and where
-    // one did, how far the triangle's albedo, the fallback, is from it.
-    const auto report_materials = [&](const char *who, const MaterialHits &m) {
-        if (!taken || m.hits == 0)
-            return;
-        const auto luminance = [](const double *c) { return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; };
-        const double shown = std::max<double>(double(m.shown), 1);
-        std::printf("MATERIALS %s: %llu hits, a face's surface on %.1f%%; there the triangle's albedo against the face's: mean |difference| %.4f %.4f %.4f "
-                    "(luminance %.4f, %.1f%% of the face's mean %.4f), the triangle's mean %.4f against %.4f (bias %+.1f%%)\n",
-            who, static_cast<unsigned long long>(m.hits), 100.0 * m.shown / std::max<double>(double(m.hits), 1), m.error[0] / shown, m.error[1] / shown,
-            m.error[2] / shown, m.luminance_error / shown, 100.0 * m.luminance_error / std::max(luminance(m.face), 1e-12), luminance(m.face) / shown,
-            luminance(m.triangle) / shown, luminance(m.face) / shown, 100.0 * (luminance(m.triangle) / std::max(luminance(m.face), 1e-12) - 1));
-    };
-    if (gathering)
-        report_materials("the gather", material_hits);
     if (gathering)
     {
         uint64_t hits = 0;
@@ -565,8 +532,7 @@ int main(int argc, char **argv)
                         std::array<float, 4> sum {};
                         while (sum[3] < samples)
                         {
-                            const ReflectPixel p = reflect_pixel(bvh, image, save->constants, gather, save->reflect_constants, sky, x, y, sum, alpha, &faces, &save->lights,
-                                taken);
+                            const ReflectPixel p = reflect_pixel(bvh, image, save->constants, gather, save->reflect_constants, sky, x, y, sum, alpha, &faces, &save->lights);
                             if (!p.world)
                                 break;
                             sum = p.sum;
@@ -577,9 +543,6 @@ int main(int argc, char **argv)
                         mine[2] += 1;
                     }
                 }
-                const MaterialHits m = kernel_material_hits();
-                std::lock_guard<std::mutex> lock(sources_lock);
-                reflect_hits += m;
             });
         for (std::thread &t : reflecting)
             t.join();
@@ -591,7 +554,6 @@ int main(int argc, char **argv)
             count += r[2];
         }
         std::printf("INFO reflections on %.0f pixels: the Deck's mean light %.5f, the Mac's %.5f\n", count, deck / std::max(count, 1.0), mac / std::max(count, 1.0));
-        report_materials("the reflections", reflect_hits);
         if (count > 0)
             check("the Mac's reflections agree with the Deck's within 1%", std::fabs(mac - deck) <= 0.01 * deck);
     }
