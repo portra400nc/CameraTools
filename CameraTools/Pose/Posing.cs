@@ -125,6 +125,11 @@ namespace CameraTools
 
         public static bool CanMove => On && session.Rig.CanMove;
 
+        // Where each found body joint is in the scene, for the dev bridge.
+        internal static Dictionary<string, float[]> JointPositions() => session?.Rig.JointPositions() ?? new();
+
+        public static bool CanShiftWeight => CanMove && session.Rig.HasLimb(PoseLimb.LeftLeg) && session.Rig.HasLimb(PoseLimb.RightLeg);
+
         // The head waits while it turns toward the camera.
         public static bool CanTurnJoint => On && Has(Selected.Target) && !(Selected.Target == PoseJoint.Head && Current.Gaze.HeadAtCamera)
             && PinnedBy(Selected) == null;

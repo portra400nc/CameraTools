@@ -658,6 +658,9 @@ int main(int argc, char **argv)
             && dof_at_bloom(DofPlace::display, AccumulateMode::add, false) == DofAtBloom::focus
             && dof_at_bloom(DofPlace::display, AccumulateMode::shutter, false) == DofAtBloom::focus
             && dof_at_bloom(DofPlace::display, AccumulateMode::shutter, true) == DofAtBloom::defer);
+    check("the focus place runs the autofocus alone whatever the accumulator does",
+        dof_at_bloom(DofPlace::focus, AccumulateMode::off, false) == DofAtBloom::focus && dof_at_bloom(DofPlace::focus, AccumulateMode::add, false) == DofAtBloom::focus
+            && dof_at_bloom(DofPlace::focus, AccumulateMode::shutter, true) == DofAtBloom::focus);
     const DofEffectsPoint after_rtgi = dof_effects_point({ false, true, false, true, false });
     check("among five techniques where the second and fourth read the depth buffer, it runs after the fourth, or after the fifth when "
           "the fourth was skipped, and not after the first three",

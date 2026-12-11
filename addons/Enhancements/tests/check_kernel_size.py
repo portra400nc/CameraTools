@@ -69,7 +69,9 @@ MAX_GROUP_SHARED = 64 * 24 * 4 + 32 * 4
 # (refract_cs.hlsl), is its own kernel of one traversal and no lighting: 34 temporaries and 1,191 instructions.
 # Lighting the beds it meets below the frame's bottom edge itself, by the sky, the sun through the waves and its shadow
 # (one traversal in a loop of three), took it to 61 and 1,673. The band's depth (band_cs.hlsl) is 27 and 674.
-KERNELS = (("trace_cs", 51, 1880), ("gather_cs", 61, 2620), ("reflect_cs", 61, 2870), ("refract_cs", 61, 1680),
+# Lighting the beds the frame hides behind something nearer the same way, as an ice floe's underwater side, took it to
+# 61 and 1,694.
+KERNELS = (("trace_cs", 51, 1880), ("gather_cs", 61, 2620), ("reflect_cs", 61, 2870), ("refract_cs", 61, 1700),
            ("band_cs", 27, 680))
 
 

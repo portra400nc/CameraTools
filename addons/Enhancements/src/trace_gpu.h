@@ -178,6 +178,8 @@ namespace enhancements
         void copy_hdr_for_save(ID3D11Texture2D *hdr);
         // The game's reflection inputs of the frame a pending save copied, any of them left out when null.
         void copy_gloss_for_save(ID3D11Texture2D *specular, ID3D11Texture2D *smoothness, ID3D11Texture2D *material, ID3D11Texture2D *ambient_specular);
+        // The physical water's marks and mirrored rays the pending save's dispatch read, either left out when null.
+        void copy_water_for_save(ID3D11Texture2D *marks, ID3D11Texture2D *mirror);
         // At present: the save once the GPU has finished its copies, else empty; failed when a map failed, and the save is
         // dropped. Throws std::bad_alloc when its images cannot be held, and the save is dropped too.
         std::optional<TraceSave> read_save(bool &failed);
@@ -212,7 +214,7 @@ namespace enhancements
         {
             TraceSave save;
             ComPtr<ID3D11Buffer> history, gather_hit, gather_sky, light_history, reflect, sky_map;   // CPU-readable
-            Readback normals, depth, mask, irradiance, albedo, irradiance_out, hdr, specular, smoothness, material, ambient_specular;
+            Readback normals, depth, mask, irradiance, albedo, irradiance_out, hdr, specular, smoothness, material, ambient_specular, water_marks, water_mirror;
             bool hdr_copied = false;
         };
 
@@ -269,6 +271,7 @@ namespace enhancements
         uint32_t triangles_ = 0, node_count_ = 0;
         uint64_t hash_ = 0;
         ComPtr<ID3D11ComputeShader> reproject_cs_;
+        ComPtr<ID3D11ComputeShader> reproject_view_cs_; // trace_reproject_view_cs.hlsl: the refracted rays' move
         ComPtr<ID3D11Buffer> reproject_constants_;
         ComPtr<ID3D11Buffer> old_history_, old_hit_, old_sky_, old_lights_;     // a move's copies of the sums it carries
         ComPtr<ID3D11UnorderedAccessView> old_history_uav_, old_hit_uav_, old_sky_uav_, old_lights_uav_;
@@ -289,10 +292,21 @@ namespace enhancements
         ComPtr<ID3D11Buffer> old_reflect_;
         ComPtr<ID3D11UnorderedAccessView> old_reflect_uav_;
         ComPtr<ID3D11ShaderResourceView> old_reflect_srv_;
-        // An anchored move's copies of the view before it, whose samples fill what the anchor did not see.
-        ComPtr<ID3D11Buffer> last_history_, last_hit_, last_sky_, last_lights_, last_reflect_;
-        ComPtr<ID3D11UnorderedAccessView> last_history_uav_, last_hit_uav_, last_sky_uav_, last_lights_uav_, last_reflect_uav_;
-        ComPtr<ID3D11ShaderResourceView> last_history_srv_, last_hit_srv_, last_sky_srv_, last_lights_srv_, last_reflect_srv_;
+        // The anchor's and the view before's refracted rays, which move as the reflections do.
+        ComPtr<ID3D11Buffer> old_refract_;
+        ComPtr<ID3D11UnorderedAccessView> old_refract_uav_;
+        ComPtr<ID3D11ShaderResourceView> old_refract_srv_;
+        // The view before an anchored move, whose samples fill what the anchor did not see: its source maps in the hole
+        // list's buffer name the anchor's pixel each of its pixels took, and these hold the samples of the rest
+        // (trace_carry.hlsli), carry_slots_ of them, copied before the move by carry_cs_. carry_map_ is the map the next
+        // move reads, of the two.
+        ComPtr<ID3D11ComputeShader> carry_cs_, carry_anchor_cs_;
+        ComPtr<ID3D11Buffer> carried_;
+        ComPtr<ID3D11UnorderedAccessView> carried_uav_;
+        ComPtr<ID3D11ShaderResourceView> carried_srv_;
+        uint32_t carry_slots_ = 0, carry_map_ = 0;
+        uint32_t carry_lists(uint32_t which) const;     // a word offset in the hole list's buffer: 0 the carried list, 1 and 2 the maps
+        bool write_reproject(const ReprojectConstants &constants);
         bool anchor(ID3D11ShaderResourceView *depth);
         std::optional<TraceKey> key_;           // what the samples started with
         std::optional<TraceConstants> started_constants_;   // the constants of the frame that started them, and its gather's,
@@ -343,7 +357,7 @@ namespace enhancements
         struct HolePace
         {
             uint32_t moves = 0, frames = 0;
-            uint64_t pixels = 0;
+            uint64_t pixels = 0, carried = 0, past = 0;     // pixels carried to the next move, and past the carried list's capacity
             double trace_ms = 0, rest_ms = 0, frame_ms = 0;
         };
         static constexpr uint32_t kHoleMoves = 64;

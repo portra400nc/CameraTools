@@ -165,9 +165,11 @@ namespace CameraTools
     // wind follows, so they stand still while the game is paused.
     // While a lens-sampled screenshot runs, its camera moves make the blur: while its samples are added, each is blurred
     // only by the gap fill's share of the lens's CoC (LensFill) at the locked focus (LensFocus), so the copies of a point
-    // the samples leave merge; then the add-on's depth of field stays off over the average.
+    // the samples leave merge; then the add-on's depth of field stays off over the average. Before its samples begin
+    // (LensPending), while it settles and a traced one converges, only the autofocus runs: none of those frames is saved,
+    // and the blur's 4K chain took 750 MB on the Deck, whose GPU memory comes out of the RAM the trace needs.
     internal readonly record struct LensView(bool FreeCamera, float Aspect, int Miniature, ShotStage Shot, EyeSight? Eye = null, float GameSpeed = 1f,
-        bool LensSampled = false, float LensFill = 0f, float LensFocus = 0f);
+        bool LensSampled = false, float LensFill = 0f, float LensFocus = 0f, bool LensPending = false);
 
     // One of Clouds' Types: its row's name, the shape rows it sets, and the stretch, volume cloud type and pattern it gives
     // the add-on, which have no rows, with Painted the Azurite pattern it falls back to (ProbePaintedClouds). Custom keeps
@@ -684,7 +686,7 @@ namespace CameraTools
             dof.BokehContrast = values[Enhancement.BokehContrast];
             dof.Samples = lens.Shot != ShotStage.None ? ShotSamples : LiveSamples;
             // Live play and the countdown blur in the scene, so the HUD, the panel and the countdown's toast stay sharp.
-            dof.Place = lens.Shot == ShotStage.Capture ? EnhancementsDofPlace.Display : EnhancementsDofPlace.Scene;
+            dof.Place = lens.Shot != ShotStage.Capture ? EnhancementsDofPlace.Scene : lens.LensPending ? EnhancementsDofPlace.Focus : EnhancementsDofPlace.Display;
             if (lens.LensSampled && lens.LensFill > 0f)
             {
                 // The gap fill: the lens's CoC times the fill is the CoC at the f-number over the fill. In the scene, so each

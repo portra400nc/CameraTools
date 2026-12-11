@@ -896,6 +896,8 @@ namespace enhancements
     {
         if (place == DofPlace::scene)
             return DofAtBloom::blur;
+        if (place == DofPlace::focus)
+            return DofAtBloom::focus;
         const bool hidden = accumulate == AccumulateMode::add || (accumulate == AccumulateMode::shutter && !shutter_presents);
         return hidden ? DofAtBloom::focus : DofAtBloom::defer;
     }

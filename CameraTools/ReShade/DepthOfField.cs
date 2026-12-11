@@ -493,7 +493,8 @@ namespace CameraTools
             ShotState.Countdown => ShotStage.Countdown,
             _ => ShotStage.Capture,
         }, FocusEyes.Target, Time.timeScale, Supersampling.Lens != null,
-            Screenshot.State is ShotState.Sampling or ShotState.Recording ? Supersampling.Fill : 0f, Supersampling.Lens?.Focus ?? 0f);
+            Screenshot.State is ShotState.Sampling or ShotState.Recording ? Supersampling.Fill : 0f, Supersampling.Lens?.Focus ?? 0f,
+            Screenshot.State is ShotState.Settling && Supersampling.Lens == null && LensSampledWanted);
 
         // Whether the next screenshot is lens-sampled, if the add-on can take it: it then averages samples whatever the
         // Supersampling switch says, since the lens samples anti-alias too.

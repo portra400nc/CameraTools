@@ -42,6 +42,7 @@
     <Compile Include="../CameraTools/Camera/LensSampler.cs" Link="LensSampler.cs" />
     <Compile Include="../CameraTools/Pose/Limbs.cs" Link="Limbs.cs" />
     <Compile Include="../CameraTools/Pose/PoseModel.cs" Link="PoseModel.cs" />
+    <Compile Include="../CameraTools/Pose/Stance.cs" Link="Stance.cs" />
     <Compile Include="../addons/Enhancements/csharp/Enhancements.cs" Link="Enhancements.cs" />
   </ItemGroup>
   <ItemGroup>

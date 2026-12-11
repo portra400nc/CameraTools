@@ -222,7 +222,7 @@ namespace enhancements
         GatherMethod method = GatherMethod::hybrid;
     };
 
-    enum class DofPlace : uint8_t { scene, display, count };   // ENHANCEMENTS_DOF_PLACE_*
+    enum class DofPlace : uint8_t { scene, display, focus, count };   // ENHANCEMENTS_DOF_PLACE_*
     enum class Diffusion : uint8_t { none, black_mist_eighth, black_mist_quarter, black_mist_half, count };  // ENHANCEMENTS_DIFFUSION_*
 
     // EnhancementsDepthOfField's.

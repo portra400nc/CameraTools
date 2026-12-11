@@ -382,6 +382,8 @@ enum
                                     // step, where only the autofocus runs. While the accumulator adds, it does not blur at all. So
                                     // effects such as RTGI see the sharp frame, and a screenshot ReShade saves after its effects
                                     // has the blur. It blurs whatever the game drew over the scene too, its HUD among it
+    ENHANCEMENTS_DOF_PLACE_FOCUS,      // the autofocus alone, at the bloom step, with no blur: a lens-sampled screenshot before its
+                                    // samples, whose camera moves make the blur, so its 4K chain is not made for frames it does not save
     ENHANCEMENTS_DOF_PLACE_COUNT,
 };
 

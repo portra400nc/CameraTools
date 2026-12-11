@@ -16,7 +16,14 @@ namespace enhancements
         constexpr UINT kCounterSlots = 32;
         // The last slot of the counters' copy holds an anchored move's count of unseen pixels.
         constexpr UINT kHoleCountSlot = kCounterSlots - 1;
-        static_assert(kAllCounters <= kHoleCountSlot);
+        // And the one before it, its count of pixels the anchor did not see, which the next move carries.
+        constexpr UINT kCarryCountSlot = kCounterSlots - 2;
+        static_assert(kAllCounters <= kCarryCountSlot);
+        // trace_carry.hlsli's Carried, and its kCarryGroup.
+        constexpr UINT kCarriedBytes = 96, kCarryGroup = 64;
+        // The pixels a move may carry, of every 16: an anchored 4K shot's moves at f/1.2 left 0.2% of the view unseen.
+        // Past them, a pixel is traced as a hole instead.
+        constexpr UINT kCarryShare = 16;
         // The refraction kernel's sums take the reflection kernel's UAV slot, u5, while it runs.
         constexpr UINT kRefractSlot = 5;
         // The cbuffer Reflect as the kernels read it: the reflections' constants, then the camera's scene to clip, the
@@ -198,6 +205,10 @@ namespace enhancements
         gather_sky_srv_.Reset();
         tiles_.Reset();
         tiles_srv_.Reset();
+        anchor_depth_srv_.Reset();
+        anchor_depth_.Reset();
+        band_depth_.release();
+        band_marks_.release();
         size_ = {};
         tile_count_ = 0;
         state_ = TraceState::none;
@@ -214,6 +225,12 @@ namespace enhancements
 
     void TraceGpu::free_moves()
     {
+        old_reflect_.Reset();
+        old_reflect_uav_.Reset();
+        old_reflect_srv_.Reset();
+        old_refract_.Reset();
+        old_refract_uav_.Reset();
+        old_refract_srv_.Reset();
         old_history_.Reset();
         old_hit_.Reset();
         old_sky_.Reset();
@@ -231,21 +248,15 @@ namespace enhancements
         hole_debug_uav_.Reset();
         hole_debug_.Reset();
         hole_debug_read_.Reset();
-        last_history_srv_.Reset();
-        last_hit_srv_.Reset();
-        last_sky_srv_.Reset();
-        last_lights_srv_.Reset();
-        last_reflect_srv_.Reset();
-        last_history_uav_.Reset();
-        last_hit_uav_.Reset();
-        last_sky_uav_.Reset();
-        last_lights_uav_.Reset();
-        last_reflect_uav_.Reset();
-        last_history_.Reset();
-        last_hit_.Reset();
-        last_sky_.Reset();
-        last_lights_.Reset();
-        last_reflect_.Reset();
+        carried_srv_.Reset();
+        carried_uav_.Reset();
+        carried_.Reset();
+        carry_slots_ = 0;
+        hole_list_srv_.Reset();
+        hole_list_uav_.Reset();
+        hole_list_.Reset();
+        hole_args_uav_.Reset();
+        hole_args_.Reset();
     }
 
     bool TraceGpu::keep_depth(ID3D11ShaderResourceView *depth) { return copy_depth(depth, kept_depth_, kept_depth_srv_); }
@@ -297,13 +308,63 @@ namespace enhancements
         };
         if (!started_constants_ || !copy(history_, old_history_, old_history_uav_, old_history_srv_) || !copy(gather_hit_, old_hit_, old_hit_uav_, old_hit_srv_)
             || !copy(gather_sky_, old_sky_, old_sky_uav_, old_sky_srv_) || !copy(light_history_, old_lights_, old_lights_uav_, old_lights_srv_)
-            || !copy(reflect_sum_, old_reflect_, old_reflect_uav_, old_reflect_srv_) || !copy_depth(depth, anchor_depth_, anchor_depth_srv_))
+            || !copy(reflect_sum_, old_reflect_, old_reflect_uav_, old_reflect_srv_) || !copy(refract_sum_, old_refract_, old_refract_uav_, old_refract_srv_)
+            || !copy_depth(depth, anchor_depth_, anchor_depth_srv_))
             return false;
-        if (FAILED(raw_rw_buffer(device_.Get(), (pixels + 1) * 4, 0, hole_list_, hole_list_uav_, &hole_list_srv_))
-            || FAILED(raw_rw_buffer(device_.Get(), 12, D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS, hole_args_, hole_args_uav_, nullptr)))
+        // The hole list's buffer: the holes, the carried list and two source maps; and the holes' and the carry's indirect
+        // dispatches.
+        carry_slots_ = std::max(pixels / kCarryShare, kCarryGroup);
+        if (FAILED(raw_rw_buffer(device_.Get(), (carry_lists(2) + pixels) * 4, 0, hole_list_, hole_list_uav_, &hole_list_srv_))
+            || FAILED(raw_rw_buffer(device_.Get(), 24, D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS, hole_args_, hole_args_uav_, nullptr))
+            || FAILED(structured_buffer(device_.Get(), kCarriedBytes, carry_slots_, carried_, carried_uav_, &carried_srv_)))
             return false;
         anchor_constants_ = started_constants_;
         anchor_moves_ = 0;
+        // The anchor's own source map, which its first move reads as the view before's: the samples it has now are its
+        // copies', so each pixel it traced takes its own, and the rest are listed for that move's carry.
+        carry_map_ = 1;
+        ReprojectConstants constants {};
+        constants.render[0] = size_.width;
+        constants.render[1] = size_.height;
+        constants.lists[0] = carry_lists(0);
+        constants.lists[1] = carry_slots_;
+        constants.lists[3] = carry_lists(carry_map_);
+        ID3D11DeviceContext1 *c = context_.Get();
+        const UINT none = 0;
+        const D3D11_BOX count = { carry_lists(0) * 4, 0, 0, carry_lists(0) * 4 + 4, 1, 1 };
+        c->UpdateSubresource(hole_list_.Get(), 0, &count, &none, 0, 0);
+        const UINT args[6] = { kGroupsPerTile, 0, 1, 0, 1, 1 };
+        c->UpdateSubresource(hole_args_.Get(), 0, nullptr, args, 0, 0);
+        if (!write_reproject(constants))
+            return false;
+        ID3D11Buffer *const buffers[] = { reproject_constants_.Get() };
+        ID3D11ShaderResourceView *const srvs[] = { history_srv_.Get(), depth };
+        ID3D11UnorderedAccessView *const uavs[] = { hole_list_uav_.Get(), hole_args_uav_.Get() };
+        c->CSSetShader(carry_anchor_cs_.Get(), nullptr, 0);
+        c->CSSetConstantBuffers(0, 1, buffers);
+        c->CSSetShaderResources(0, 2, srvs);
+        c->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
+        c->Dispatch((size_.width + 7) / 8, (size_.height + 7) / 8, 1);
+        ID3D11ShaderResourceView *const no_srvs[2] = {};
+        ID3D11UnorderedAccessView *const no_uavs[2] = {};
+        c->CSSetShaderResources(0, 2, no_srvs);
+        c->CSSetUnorderedAccessViews(0, 2, no_uavs, nullptr);
+        return true;
+    }
+
+    uint32_t TraceGpu::carry_lists(uint32_t which) const
+    {
+        const uint32_t pixels = size_.width * size_.height, carried = pixels + 1;
+        return which == 0 ? carried : carried + carry_slots_ + 1 + (which - 1) * pixels;
+    }
+
+    bool TraceGpu::write_reproject(const ReprojectConstants &constants)
+    {
+        D3D11_MAPPED_SUBRESOURCE mapped;
+        if (FAILED(context_->Map(reproject_constants_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
+            return false;
+        std::memcpy(mapped.pData, &constants, sizeof constants);
+        context_->Unmap(reproject_constants_.Get(), 0);
         return true;
     }
 
@@ -342,23 +403,12 @@ namespace enhancements
             fail("a live shot's move could not copy the samples");
             return false;
         }
-        if (fill && (!copy(history_, last_history_, last_history_uav_, last_history_srv_) || !copy(gather_hit_, last_hit_, last_hit_uav_, last_hit_srv_)
-            || !copy(gather_sky_, last_sky_, last_sky_uav_, last_sky_srv_) || !copy(light_history_, last_lights_, last_lights_uav_, last_lights_srv_)
-            || !copy(reflect_sum_, last_reflect_, last_reflect_uav_, last_reflect_srv_)))
+        if (fill && !carried_)
         {
-            fail("an anchored move could not copy the view before it");
+            fail("an anchored move has no carried samples of the view before it");
             return false;
         }
         ID3D11DeviceContext1 *c = context_.Get();
-        // An anchored move lists the pixels its anchor did not see, for its pass to trace alone.
-        if (anchored_)
-        {
-            const UINT none = 0;
-            const D3D11_BOX count = { 0, 0, 0, 4, 1, 1 };
-            c->UpdateSubresource(hole_list_.Get(), 0, &count, &none, 0, 0);
-            const UINT args[3] = { kGroupsPerTile, 0, 1 };
-            c->UpdateSubresource(hole_args_.Get(), 0, nullptr, args, 0, 0);
-        }
         if (anchored_)
             anchor_moves_++;
         const bool dump = anchored_ && dump_holes_ && (anchor_moves_ == 1 || anchor_moves_ == 128 || anchor_moves_ == 255)
@@ -366,19 +416,44 @@ namespace enhancements
             && (hole_debug_read_ || SUCCEEDED(staging_buffer(device_.Get(), 4, size_.width * size_.height, hole_debug_read_)));
         ReprojectConstants sent = *constants;
         sent.render[3] = (anchored_ ? 1u : 0u) | (dump ? 2u : 0u);
-        D3D11_MAPPED_SUBRESOURCE mapped;
-        if (FAILED(c->Map(reproject_constants_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
+        if (anchored_)
+        {
+            sent.lists[0] = carry_lists(0);
+            sent.lists[1] = carry_slots_;
+            sent.lists[2] = carry_lists(carry_map_);
+            sent.lists[3] = carry_lists(3 - carry_map_);
+        }
+        if (!write_reproject(sent))
             return false;
-        std::memcpy(mapped.pData, &sent, sizeof sent);
-        c->Unmap(reproject_constants_.Get(), 0);
         ID3D11Buffer *const buffers[] = { reproject_constants_.Get() };
+        if (anchored_)
+        {
+            // The view before's pixels its anchor did not see keep their samples, traced or filled, before this move writes
+            // over them.
+            ID3D11ShaderResourceView *const live[] = { hole_list_srv_.Get(), history_srv_.Get(), gather_hit_srv_.Get(), gather_sky_srv_.Get(),
+                light_history_srv_.Get(), reflect_sum_srv_.Get(), refract_sum_srv_.Get() };
+            c->CSSetShader(carry_cs_.Get(), nullptr, 0);
+            c->CSSetConstantBuffers(0, 1, buffers);
+            c->CSSetShaderResources(0, static_cast<UINT>(std::size(live)), live);
+            c->CSSetUnorderedAccessViews(0, 1, carried_uav_.GetAddressOf(), nullptr);
+            c->DispatchIndirect(hole_args_.Get(), 12);
+            ID3D11ShaderResourceView *const no_live[std::size(live)] = {};
+            ID3D11UnorderedAccessView *const no_carried = nullptr;
+            c->CSSetShaderResources(0, static_cast<UINT>(std::size(no_live)), no_live);
+            c->CSSetUnorderedAccessViews(0, 1, &no_carried, nullptr);
+            // Then this move lists the pixels its anchor did not see, for its pass to trace alone and the next move to carry.
+            const UINT none = 0;
+            const D3D11_BOX holes = { 0, 0, 0, 4, 1, 1 }, carried = { carry_lists(0) * 4, 0, 0, carry_lists(0) * 4 + 4, 1, 1 };
+            c->UpdateSubresource(hole_list_.Get(), 0, &holes, &none, 0, 0);
+            c->UpdateSubresource(hole_list_.Get(), 0, &carried, &none, 0, 0);
+            const UINT args[6] = { kGroupsPerTile, 0, 1, 0, 1, 1 };
+            c->UpdateSubresource(hole_args_.Get(), 0, nullptr, args, 0, 0);
+        }
         // Reflections depend on the view: an unanchored move clears them, as the kernel writes 0 where it reads no copy; an
         // anchored one carries the anchor's, its moves being a lens's few centimeters.
         ID3D11ShaderResourceView *const srvs[] = { old_history_srv_.Get(), gather_hit_ ? old_hit_srv_.Get() : nullptr, gather_sky_ ? old_sky_srv_.Get() : nullptr,
             light_history_ ? old_lights_srv_.Get() : nullptr, anchored_ ? anchor_depth_srv_.Get() : kept_depth_srv_.Get(), depth,
-            anchored_ && reflect_sum_ ? old_reflect_srv_.Get() : nullptr, fill ? last_history_srv_.Get() : nullptr,
-            fill && gather_hit_ ? last_hit_srv_.Get() : nullptr, fill && gather_sky_ ? last_sky_srv_.Get() : nullptr,
-            fill && light_history_ ? last_lights_srv_.Get() : nullptr, fill && reflect_sum_ ? last_reflect_srv_.Get() : nullptr,
+            anchored_ && reflect_sum_ ? old_reflect_srv_.Get() : nullptr, fill ? carried_srv_.Get() : nullptr, nullptr, nullptr, nullptr, nullptr,
             fill ? kept_depth_srv_.Get() : nullptr };
         ID3D11UnorderedAccessView *const uavs[] = { history_uav_.Get(), gather_hit_uav_.Get(), gather_sky_uav_.Get(), light_history_uav_.Get(),
             reflect_sum_ ? reflect_sum_uav_.Get() : nullptr, anchored_ ? hole_list_uav_.Get() : nullptr, anchored_ ? hole_args_uav_.Get() : nullptr,
@@ -392,6 +467,27 @@ namespace enhancements
         ID3D11UnorderedAccessView *const no_uavs[std::size(uavs)] = {};
         c->CSSetShaderResources(0, static_cast<UINT>(std::size(no_srvs)), no_srvs);
         c->CSSetUnorderedAccessViews(0, static_cast<UINT>(std::size(no_uavs)), no_uavs, nullptr);
+        // The physical water's refracted rays depend on the view as the reflections do: the same move again, with their
+        // sums in the reflections' slots and nothing else written. A lens view kept the anchor's on the same pixels, and the
+        // bed seen through the water stayed sharp out of focus.
+        if (refract_sum_ && reproject_view_cs_)
+        {
+            ID3D11ShaderResourceView *view_srvs[std::size(srvs)];
+            std::copy(std::begin(srvs), std::end(srvs), view_srvs);
+            view_srvs[6] = anchored_ ? old_refract_srv_.Get() : nullptr;
+            // The hole list's buffer for the view before's source map, which this pass reads and does not write.
+            ID3D11UnorderedAccessView *const view_uavs[] = { nullptr, nullptr, nullptr, nullptr, refract_sum_uav_.Get(),
+                anchored_ ? hole_list_uav_.Get() : nullptr };
+            c->CSSetShader(reproject_view_cs_.Get(), nullptr, 0);
+            c->CSSetShaderResources(0, static_cast<UINT>(std::size(view_srvs)), view_srvs);
+            c->CSSetUnorderedAccessViews(0, static_cast<UINT>(std::size(view_uavs)), view_uavs, nullptr);
+            c->Dispatch((size_.width + 7) / 8, (size_.height + 7) / 8, 1);
+            c->CSSetShaderResources(0, static_cast<UINT>(std::size(no_srvs)), no_srvs);
+            c->CSSetUnorderedAccessViews(0, static_cast<UINT>(std::size(view_uavs)), no_uavs, nullptr);
+        }
+        // The source map this move wrote is the one the next move fills from.
+        if (anchored_)
+            carry_map_ = 3 - carry_map_;
         if (dump)
         {
             // A debug dump stalls for its copy: "HOLES1", then width, height, flip and the move as uint32, then the pixels.
@@ -412,11 +508,17 @@ namespace enhancements
 
     bool TraceGpu::make_shader()
     {
-        if (cs_ && gather_cs_ && reflect_cs_ && refract_cs_ && band_cs_ && reproject_cs_ && constants_ && gather_constants_ && lights_constants_ && reflect_constants_ && reproject_constants_)
+        if (cs_ && gather_cs_ && reflect_cs_ && refract_cs_ && band_cs_ && reproject_cs_ && reproject_view_cs_ && carry_cs_ && carry_anchor_cs_ && constants_ && gather_constants_ && lights_constants_ && reflect_constants_ && reproject_constants_)
             return true;
         HRESULT hr = device_->CreateComputeShader(kTraceCs, sizeof kTraceCs, nullptr, cs_.ReleaseAndGetAddressOf());
         if (SUCCEEDED(hr))
             hr = device_->CreateComputeShader(kTraceReprojectCs, sizeof kTraceReprojectCs, nullptr, reproject_cs_.ReleaseAndGetAddressOf());
+        if (SUCCEEDED(hr))
+            hr = device_->CreateComputeShader(kTraceReprojectViewCs, sizeof kTraceReprojectViewCs, nullptr, reproject_view_cs_.ReleaseAndGetAddressOf());
+        if (SUCCEEDED(hr))
+            hr = device_->CreateComputeShader(kTraceCarryCs, sizeof kTraceCarryCs, nullptr, carry_cs_.ReleaseAndGetAddressOf());
+        if (SUCCEEDED(hr))
+            hr = device_->CreateComputeShader(kTraceCarryAnchorCs, sizeof kTraceCarryAnchorCs, nullptr, carry_anchor_cs_.ReleaseAndGetAddressOf());
         if (SUCCEEDED(hr))
             hr = device_->CreateComputeShader(kGatherCs, sizeof kGatherCs, nullptr, gather_cs_.ReleaseAndGetAddressOf());
         if (SUCCEEDED(hr))
@@ -1058,6 +1160,8 @@ namespace enhancements
         {
             const D3D11_BOX count = { 0, 0, 0, 4, 1, 1 };
             c->CopySubresourceRegion(flight.counters.Get(), 0, kHoleCountSlot * 4, 0, 0, hole_list_.Get(), 0, &count);
+            const D3D11_BOX carried = { carry_lists(0) * 4, 0, 0, carry_lists(0) * 4 + 4, 1, 1 };
+            c->CopySubresourceRegion(flight.counters.Get(), 0, kCarryCountSlot * 4, 0, 0, hole_list_.Get(), 0, &carried);
         }
         dispatched_ = true;
         pace_.tiles += frame.dispatch->count;
@@ -1159,15 +1263,18 @@ namespace enhancements
             {
                 holes_.moves++;
                 holes_.pixels += counts[kHoleCountSlot];
+                holes_.carried += std::min(counts[kCarryCountSlot], carry_slots_);
+                holes_.past += counts[kCarryCountSlot] > carry_slots_ ? counts[kCarryCountSlot] - carry_slots_ : 0;
                 holes_.trace_ms += double(middle - begin) * 1000.0 / double(disjoint.Frequency);
                 holes_.rest_ms += double(end - middle) * 1000.0 / double(disjoint.Frequency);
                 if (holes_.moves == kHoleMoves)
                 {
                     const double n = holes_.moves, pixels = double(holes_.pixels) / n;
-                    char line[400];
+                    char line[520];
                     std::snprintf(line, sizeof line, "anchored moves: the last %u traced %.0f unseen pixels each, %.2f%% of the view, in %.1f ms of the "
-                        "GPU on the trace and %.1f ms on the gather and reflections; the %u frames while anchored took %.0f ms each.", holes_.moves, pixels,
-                        100.0 * pixels / (double(size_.width) * size_.height), holes_.trace_ms / n, holes_.rest_ms / n, holes_.frames,
+                        "GPU on the trace and %.1f ms on the gather and reflections, and carried %.0f to the next move of %u it holds, %.0f past them; "
+                        "the %u frames while anchored took %.0f ms each.", holes_.moves, pixels, 100.0 * pixels / (double(size_.width) * size_.height),
+                        holes_.trace_ms / n, holes_.rest_ms / n, double(holes_.carried) / n, carry_slots_, double(holes_.past) / n, holes_.frames,
                         holes_.frames != 0 ? holes_.frame_ms / holes_.frames : 0.0);
                     out.log.push_back(line);
                     holes_ = {};
@@ -1339,6 +1446,15 @@ namespace enhancements
                 readback->copy_from(device_.Get(), c, texture);
     }
 
+    void TraceGpu::copy_water_for_save(ID3D11Texture2D *marks, ID3D11Texture2D *mirror)
+    {
+        if (!save_)
+            return;
+        for (const auto &[readback, texture] : { std::pair { &save_->water_marks, marks }, std::pair { &save_->water_mirror, mirror } })
+            if (texture)
+                readback->copy_from(device_.Get(), context_.Get(), texture);
+    }
+
     void TraceGpu::copy_hdr_for_save(ID3D11Texture2D *hdr)
     {
         if (save_ && !save_->hdr_copied && hdr)
@@ -1374,10 +1490,10 @@ namespace enhancements
             }
         }
         // The optional copies: not ready waits, a failed one is left out.
-        std::vector<uint8_t> albedo, irradiance_out, hdr, specular, smoothness, material, ambient_specular;
+        std::vector<uint8_t> albedo, irradiance_out, hdr, specular, smoothness, material, ambient_specular, water_marks, water_mirror;
         for (const auto &[readback, bytes] : { std::pair { &p.albedo, &albedo }, std::pair { &p.irradiance_out, &irradiance_out }, std::pair { &p.hdr, &hdr },
                  std::pair { &p.specular, &specular }, std::pair { &p.smoothness, &smoothness }, std::pair { &p.material, &material },
-                 std::pair { &p.ambient_specular, &ambient_specular } })
+                 std::pair { &p.ambient_specular, &ambient_specular }, std::pair { &p.water_marks, &water_marks }, std::pair { &p.water_mirror, &water_mirror } })
         {
             if (!readback->copied())
                 continue;
@@ -1439,6 +1555,8 @@ namespace enhancements
         save.smoothness = std::move(smoothness);
         save.material = std::move(material);
         save.ambient_specular = std::move(ambient_specular);
+        save.water_marks = std::move(water_marks);
+        save.water_mirror = std::move(water_mirror);
         // The depth copy holds 8 bytes a texel: the float depth, then the stencil and padding.
         save.depth.resize(pixels);
         save.stencil.resize(pixels);

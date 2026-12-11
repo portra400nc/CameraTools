@@ -57,8 +57,11 @@ namespace enhancements
         float last_clip[4][4];      // and its scene to clip
         float eye[4];               // xyz: the new camera in the scene; w: the share of a point's distance it may move and match
         uint32_t render[4];         // width, height, 1 when targets are stored upside down; bit 1 an anchored move, bit 2 its debug dump
+        // An anchored move's word offsets in the hole list's buffer: its list of pixels the anchor did not see, whose samples
+        // the next move carries (count first), that list's capacity, and the source maps of the view before and of this one.
+        uint32_t lists[4];
     };
-    static_assert(sizeof(ReprojectConstants) == 352);
+    static_assert(sizeof(ReprojectConstants) == 368);
 
     // From the constants the samples were traced with to the new camera's. Empty when from's rows do not invert.
     std::optional<ReprojectConstants> reproject_constants(const TraceConstants &from, const TraceConstants &to);

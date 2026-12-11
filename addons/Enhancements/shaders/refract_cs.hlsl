@@ -11,8 +11,9 @@
 // the frame's beds, from the scene: its triangle's albedo, the sun come down through the water behind a ray to it, with
 // the band's caustics, and the game's ambient light across 1.15 depths of water. Read from the frame only, those rays all
 // fell back to water_ps's single bent ray, whose sharp caustics ended at a ragged line across the bottom fifth of the
-// frame. A sample whose bed neither shows, under a hull or behind a rock, counts without light: water_ps fills its share
-// with its own bent ray. Registers stay inside gpu.h's ranges: t0-t12, u0-u5, b0-b4.
+// frame. A bed the frame hides behind something nearer, under a hull or the underwater side of an ice floe, is lit from
+// the scene the same way. A sample whose bed neither shows nor hides, off the frame's sides or in a gap of what it drew,
+// counts without light: water_ps fills its share with its own bent ray. Registers stay inside gpu.h's ranges: t0-t12, u0-u5, b0-b4.
 #define ENHANCEMENTS_GATHER_WATER 0
 #include "gather_bindings.hlsli"
 #include "work_pixel.hlsli"
@@ -115,28 +116,47 @@ float4 refract_sample_of(int2 pixel, uint index, uint lane, inout uint3 counts)
         float2 at = float2((0.5f * ndc.x + 0.5f) * float(trace_render.x), (0.5f - 0.5f * ndc.y) * float(trace_render.y));
         if (at.x < 0.0f || !(at.x < float(trace_render.x)) || at.y < 0.0f)
             return float4(0.0f, 0.0f, 0.0f, 0.0f);
+        // Where the frame shows the hit, its light is the frame's bed there as water_ps relit it. A hit the frame hides
+        // behind something nearer, as the underwater side of an ice floe behind the floe's top, is lit from the scene as the
+        // band's beds are, without the caustics: left unseen, it fell back to water_ps's bent ray through the frame, which
+        // drew the water beyond a floe in streaks of the floe's color.
+        float focus = 1.0f;
         if (at.y < float(trace_render.y))
         {
             int2 seen = int2(at);
             if (trace_render.z != 0u)
                 seen.y = int(trace_render.y) - 1 - seen.y;
             float seen_depth = load_depth(seen);
-            if (!(seen_depth > 0.0f) || !shows_hit(scene_position(seen, seen_depth), q, eye) || !(water_depth_of(seen, seen_depth) > 0.0f))
+            if (!(seen_depth > 0.0f))
                 return float4(0.0f, 0.0f, 0.0f, 0.0f);
-            uint bed = water_mirror.Load(int3(seen, 0)).y;
-            if (bed == 0u)
+            float3 shown = scene_position(seen, seen_depth);
+            if (shows_hit(shown, q, eye))
+            {
+                if (!(water_depth_of(seen, seen_depth) > 0.0f))
+                    return float4(0.0f, 0.0f, 0.0f, 0.0f);
+                uint bed = water_mirror.Load(int3(seen, 0)).y;
+                if (bed == 0u)
+                    return float4(0.0f, 0.0f, 0.0f, 0.0f);
+                return float4(bed_light_of(bed) * through, 1.0f);
+            }
+            // Only a hit something nearer hides; one the frame shows nothing in front of is a gap in what it drew.
+            if (!(length(shown - eye) < length(q - eye)))
                 return float4(0.0f, 0.0f, 0.0f, 0.0f);
-            return float4(bed_light_of(bed) * through, 1.0f);
         }
-        uint2 band_size;
-        band_depth.GetDimensions(band_size.x, band_size.y);
-        int2 row = int2(int(at.x), int(at.y) - int(trace_render.y));
-        if (!(row.y < int(band_size.y)))
-            return float4(0.0f, 0.0f, 0.0f, 0.0f);
-        float band_at = band_depth.Load(int3(row, 0));
-        if (!(band_at > 0.0f) || !shows_hit(band_position(row, band_at), q, eye))
-            return float4(0.0f, 0.0f, 0.0f, 0.0f);
-        // The band's bed, lit as water_ps.hlsl's relit_bed lights the frame's.
+        else
+        {
+            uint2 band_size;
+            band_depth.GetDimensions(band_size.x, band_size.y);
+            int2 row = int2(int(at.x), int(at.y) - int(trace_render.y));
+            if (!(row.y < int(band_size.y)))
+                return float4(0.0f, 0.0f, 0.0f, 0.0f);
+            float band_at = band_depth.Load(int3(row, 0));
+            if (!(band_at > 0.0f) || !shows_hit(band_position(row, band_at), q, eye))
+                return float4(0.0f, 0.0f, 0.0f, 0.0f);
+            float2 caustic = band_caustics.Load(int3(row, 0));
+            focus = caustic.y > 0.5f ? caustic.x / caustic.y : 1.0f;
+        }
+        // The band's bed, or a hidden one, lit as water_ps.hlsl's relit_bed lights the frame's.
         uint4 r0 = triangle_row(h.prim, 0u);
         uint4 r1 = triangle_row(h.prim, 1u);
         uint4 r2 = triangle_row(h.prim, 2u);
@@ -152,8 +172,6 @@ float4 refract_sample_of(int2 pixel, uint index, uint lane, inout uint3 counts)
         float cosine = dot(hn, sunward);
         if (!(cosine > 0.0f) || !(sun_cone.w > 0.0f) || !(sunward.y > 0.05f))
             return float4(shade, 1.0f);
-        float2 caustic = band_caustics.Load(int3(row, 0));
-        float focus = caustic.y > 0.5f ? caustic.x / caustic.y : 1.0f;
         float sun_down = sqrt(max(1.0f - (1.0f - sunward.y * sunward.y) / (kWaterIor * kWaterIor), 0.0025f));
         sunlit = albedo * XYZ(gather_sun) * (cosine * focus * (1.0f - water_fresnel_of(sunward.y))) * water_through_of(absorb, depth_m / sun_down);
         // Up to where the sun's bent light entered, the waves' spread with it, as trace.hlsli's sun rays from a bed climb.

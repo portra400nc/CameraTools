@@ -127,6 +127,33 @@ namespace enhancements
         ID3D11RasterizerState *rasterizer_ = nullptr;
     };
 
+    // The bytes one of our textures holds, summed over all of them for the memory notes in ReShade.log. Moving one hands its
+    // bytes over; the render thread alone makes and frees textures, so the sum needs no lock.
+    class Footprint
+    {
+    public:
+        Footprint() = default;
+        Footprint(Footprint &&other) noexcept : bytes_(other.bytes_) { other.bytes_ = 0; }
+        Footprint &operator=(Footprint &&other) noexcept
+        {
+            if (this != &other)
+            {
+                total_ -= bytes_;
+                bytes_ = other.bytes_;
+                other.bytes_ = 0;
+            }
+            return *this;
+        }
+        ~Footprint() { total_ -= bytes_; }
+        void set(uint64_t bytes) { total_ += bytes - bytes_; bytes_ = bytes; }
+        uint64_t bytes() const { return bytes_; }
+        static uint64_t total() { return total_; }
+
+    private:
+        uint64_t bytes_ = 0;
+        static inline uint64_t total_ = 0;
+    };
+
     // Our texture with a game resource's description, in the typeless family of its format, plus the SRV (and for a
     // render target, RTV) bind flags we need. sync() recreates it when the description changed, which is how
     // render-size changes are followed.
@@ -151,10 +178,14 @@ namespace enhancements
         ID3D11RenderTargetView *rtv() const { return rtv_.Get(); }
         ID3D11Texture2D *texture() const { return texture_.Get(); }
         Size size() const { return { desc_.Width, desc_.Height }; }
+        uint64_t bytes() const { return footprint_.bytes(); }
+        // Frees the texture. The next sync makes it again.
+        void release() { *this = Mirror {}; }
 
     private:
         D3D11_TEXTURE2D_DESC desc_ {};
         DXGI_FORMAT view_format_ = DXGI_FORMAT_UNKNOWN;
+        Footprint footprint_;
         ComPtr<ID3D11Texture2D> texture_;
         ComPtr<ID3D11ShaderResourceView> srv_, stencil_srv_;
         ComPtr<ID3D11RenderTargetView> rtv_;
@@ -180,8 +211,10 @@ namespace enhancements
         ID3D11Texture2D *texture() const { return texture_.Get(); }
         // Frees the texture. The next sync makes it again.
         void release() { *this = Scratch {}; }
+        uint64_t bytes() const { return footprint_.bytes(); }
 
     private:
+        Footprint footprint_;
         Size size_;
         DXGI_FORMAT format_ = DXGI_FORMAT_UNKNOWN;
         bool mips_ = false, uav_wanted_ = false;
@@ -207,8 +240,12 @@ namespace enhancements
         UINT levels() const { return levels_; }
         // A level's size: each halves the one below, rounded down, as mips do.
         Size size(UINT level) const { return { std::max(1u, size_.width >> level), std::max(1u, size_.height >> level) }; }
+        uint64_t bytes() const { return footprint_.bytes(); }
+        // Frees the texture. The next sync makes it again.
+        void release() { *this = Pyramid {}; }
 
     private:
+        Footprint footprint_;
         Size size_;
         DXGI_FORMAT format_ = DXGI_FORMAT_UNKNOWN;
         UINT levels_ = 0;
@@ -319,9 +356,10 @@ namespace enhancements
         // targets of the filter's second pass into gather_fit_ and gather_refined_.
         void draw_gather_noise(Size render);
         void draw_gather_fit(Size render, const Scratch &bounce, const Scratch &sky);
-        // Frees the targets only a screenshot uses, made at the shot's size (4K takes about 700 MB): the supersampling
-        // sum, the DNG's, the gather's and the trace's own. The play size never makes them again, and the Deck's GPU
-        // shares the RAM that the game fills over a long session.
+        // Frees the targets a screenshot leaves at its size, which play may never make again: the supersampling sum, the
+        // DNG's, the gather's, the trace's own, the traced albedo, the caustics' light and the depth of field's chain and
+        // display copies (after a lens-sampled 4K shot about 1.7 GB with the trace's). Play makes again, at its size,
+        // whichever it uses. The Deck's GPU shares the RAM that the game fills over a long session.
         void release_shot_targets();
         ID3D11Device *device() const { return device_.Get(); }
         ID3D11DeviceContext1 *context() const { return context_.Get(); }

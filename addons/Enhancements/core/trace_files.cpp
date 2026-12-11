@@ -169,7 +169,8 @@ namespace enhancements
         }
         for (const auto &[bytes, name] : { std::pair { &s.albedo, "albedo.rgba8" }, std::pair { &s.hdr, "hdr.r11g11b10" },
                  std::pair { &s.irradiance_out, "irradiance-out.r11g11b10" }, std::pair { &s.specular, "specular.rgba8" },
-                 std::pair { &s.smoothness, "smoothness.r8" }, std::pair { &s.material, "material.r8" }, std::pair { &s.ambient_specular, "ambient-specular.raw" } })
+                 std::pair { &s.smoothness, "smoothness.r8" }, std::pair { &s.material, "material.r8" }, std::pair { &s.ambient_specular, "ambient-specular.raw" },
+                 std::pair { &s.water_marks, "water-marks.r32" }, std::pair { &s.water_mirror, "water-mirror.r32g32" } })
             if (!bytes->empty())
                 write_vector(failed, folder, name, *bytes);
         if (!s.reflect.empty())
@@ -255,6 +256,8 @@ namespace enhancements
         read_vector(folder / "irradiance-out.r11g11b10", pixels * 4, s.irradiance_out);
         read_vector(folder / "smoothness.r8", pixels, s.smoothness);
         read_vector(folder / "material.r8", pixels, s.material);
+        read_vector(folder / "water-marks.r32", pixels * 4, s.water_marks);
+        read_vector(folder / "water-mirror.r32g32", pixels * 8, s.water_mirror);
         if (read_vector(folder / "reflect.f32", pixels * 4, s.reflect))
         {
             std::vector<uint8_t> constants;
