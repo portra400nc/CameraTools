@@ -251,7 +251,6 @@ namespace enhancements
             double seconds = 0;                     // its BVH's build
             bool self_test = false;                 // the self-test scene, which the depth buffer never shows
             std::shared_ptr<const SceneLight> light;    // an ENHANCEMENTS_SCENE_LIGHT capture's
-            std::shared_ptr<FaceMaterials> materials; // its faces' surfaces, until the upload frees them
             double light_seconds = 0;               // its bake
             GameLightCounts game_lights;            // what its game lights' bake did
             size_t game_light_count = 0;
@@ -2475,8 +2474,6 @@ namespace enhancements
                             scene.light_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
                             if (files)
                                 write_file(folder / "trace-light.bin", light_bytes(triangles, materials, *built, inputs.faces));
-                            scene.materials = std::make_shared<FaceMaterials>(std::move(built->materials));
-                            built->materials = {};
                             scene.light = std::move(built);
                         }
                     }
@@ -2801,11 +2798,10 @@ namespace enhancements
                         + (light->faces.empty() ? std::string("no face's picture") : std::to_string(light->faces.size()) + " faces' pictures (" + kept + ") at "
                             + std::to_string(light->faces[0].size.width) + "x" + std::to_string(light->faces[0].size.height) + ", " + megabytes(face_bytes))
                         + (light->faces_left_out.empty() ? std::string() : "; left out: " + light->faces_left_out) + ".");
-                    const std::optional<std::pair<Size, uint32_t>> materials = trace_gpu.materials();
-                    log(reshade::log::level::info, !materials ? std::string("the faces' materials are not up: no face has its G-buffer.")
-                        : "the faces' materials, for Surface detail: " + std::to_string(materials->second) + " faces at " + std::to_string(materials->first.width)
-                            + "x" + std::to_string(materials->first.height) + ", " + megabytes(uint64_t(materials->first.width) * materials->first.height * 16 * materials->second)
-                            + " on the GPU.");
+                    const FaceMaterials &materials = light->materials;
+                    log(reshade::log::level::info, materials.faces == 0 ? std::string("the faces' materials are not kept: no face has its G-buffer.")
+                        : "the faces' materials, for Surface detail: " + std::to_string(materials.faces) + " faces at " + std::to_string(materials.size.width) + "x"
+                            + std::to_string(materials.size.height) + ", " + megabytes(materials.words.size() * 4) + ".");
                 }
                 break;
             case TraceState::ready:
@@ -2836,9 +2832,8 @@ namespace enhancements
                 {
                     bool buffer = false;
                     trace_scene = built.scene;
-                    trace_scene.materials.reset();
                     trace_gpu.check_consistency(!trace_scene.self_test);
-                    if (!trace_gpu.begin_upload(built.bvh, built.alpha, trace_scene.light, std::move(built.scene.materials), ++trace_generations, buffer) && buffer)
+                    if (!trace_gpu.begin_upload(built.bvh, built.alpha, trace_scene.light, ++trace_generations, buffer) && buffer)
                     {
                         trace_max_triangles = std::max<uint64_t>(trace_max_triangles / 2, 1);
                         trace_gpu.fail(trace_gpu.why() + "; the next traced capture keeps its nearest " + std::to_string(trace_max_triangles) + " triangles");

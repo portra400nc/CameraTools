@@ -139,7 +139,6 @@ namespace enhancements
         alpha_srv_.Reset();
         uploading_.reset();
         uploading_alpha_.reset();
-        uploading_materials_.reset();
         light_.reset();
         sky_buffer_.Reset();
         sky_srv_.Reset();
@@ -478,7 +477,7 @@ namespace enhancements
     }
 
     bool TraceGpu::begin_upload(std::shared_ptr<const Bvh> bvh, std::shared_ptr<const std::vector<uint32_t>> alpha, std::shared_ptr<const SceneLight> light,
-        std::shared_ptr<FaceMaterials> materials, uint64_t generation, bool &buffer)
+        uint64_t generation, bool &buffer)
     {
         buffer = false;
         free_scene();
@@ -504,7 +503,7 @@ namespace enhancements
         if (SUCCEEDED(hr) && light && light->sky.texels.size() == size_t(kSkyMapSide) * kSkyMapSide * 4)
         {
             hr = raw_buffer(device_.Get(), static_cast<UINT>(light->sky.texels.size() * 4), light->sky.texels.data(), sky_buffer_, sky_srv_);
-            const GatherFaces cameras = gather_faces(light->faces, materials.get());
+            const GatherFaces cameras = gather_faces(light->faces, &light->materials);
             D3D11_BUFFER_DESC desc = {};
             desc.ByteWidth = sizeof cameras;
             desc.Usage = D3D11_USAGE_IMMUTABLE;
@@ -529,11 +528,11 @@ namespace enhancements
             if (SUCCEEDED(hr))
                 hr = device_->CreateShaderResourceView(faces_.Get(), nullptr, faces_srv_.ReleaseAndGetAddressOf());
             // The faces' materials, when the scene captured every face's G-buffer: gather_faces put their size in face_info.w.
-            if (SUCCEEDED(hr) && materials && materials->faces == face_count
-                && materials->words.size() == size_t(materials->size.width) * materials->size.height * 4 * face_count)
+            const FaceMaterials &materials = light->materials;
+            if (SUCCEEDED(hr) && materials.faces == face_count && materials.words.size() == size_t(materials.size.width) * materials.size.height * 4 * face_count)
             {
-                desc.Width = materials->size.width;
-                desc.Height = materials->size.height;
+                desc.Width = materials.size.width;
+                desc.Height = materials.size.height;
                 desc.Format = DXGI_FORMAT_R32G32B32A32_UINT;
                 hr = device_->CreateTexture2D(&desc, nullptr, materials_.ReleaseAndGetAddressOf());
                 if (SUCCEEDED(hr))
@@ -549,7 +548,6 @@ namespace enhancements
         }
         light_ = sky_srv_ ? std::move(light) : nullptr;
         uploading_alpha_ = alpha_bytes != 0 ? std::move(alpha) : nullptr;
-        uploading_materials_ = materials_ ? std::move(materials) : nullptr;
         alpha_bytes_ = alpha_bytes;
         uploading_ = std::move(bvh);
         generation_ = generation;
@@ -559,15 +557,6 @@ namespace enhancements
         state_ = TraceState::uploading;
         why_.clear();
         return true;
-    }
-
-    std::optional<std::pair<Size, uint32_t>> TraceGpu::materials() const
-    {
-        if (!materials_)
-            return std::nullopt;
-        D3D11_TEXTURE2D_DESC desc;
-        materials_->GetDesc(&desc);
-        return std::pair { Size { desc.Width, desc.Height }, uint32_t(desc.ArraySize) };
     }
 
     bool TraceGpu::upload_step()
@@ -605,7 +594,7 @@ namespace enhancements
             materials_->GetDesc(&desc);
             const uint64_t slice = uint64_t(desc.Width) * desc.Height * 16;
             for (UINT i = 0; i < desc.ArraySize; i++)
-                parts.push_back({ materials_.Get(), i, reinterpret_cast<const uint8_t *>(uploading_materials_->words.data()) + i * slice, slice,
+                parts.push_back({ materials_.Get(), i, reinterpret_cast<const uint8_t *>(light_->materials.words.data()) + i * slice, slice,
                     uint64_t(desc.Width) * 16, 16 });
         }
         uint64_t total = 0;
@@ -640,9 +629,6 @@ namespace enhancements
             return false;
         uploading_.reset();
         uploading_alpha_.reset();
-        if (uploading_materials_)
-            std::vector<uint32_t>().swap(uploading_materials_->words);
-        uploading_materials_.reset();
         state_ = TraceState::ready;
         key_.reset();
         started_constants_.reset();

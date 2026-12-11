@@ -70,13 +70,9 @@ namespace enhancements
         // alpha buffers (16 bytes of zeros for a scene without alpha tests), and moves to UPLOADING. false, in FAILED with
         // why, when one could not be made; buffer says whether it was a buffer, which a smaller scene may fit.
         // light, for a scene captured with ENHANCEMENTS_SCENE_LIGHT, gives its sky map a buffer of its own, its faces' lit
-        // pictures a texture array, and their cameras a constant buffer. materials, every face's surfaces when the capture
-        // kept them, go up as a texture array too, and their words are freed once they are up: nothing reads them on the CPU
-        // after, and the writer thread's mailbox keeps its own reference to them.
+        // pictures a texture array, and their cameras a constant buffer.
         bool begin_upload(std::shared_ptr<const Bvh> bvh, std::shared_ptr<const std::vector<uint32_t>> alpha, std::shared_ptr<const SceneLight> light,
-            std::shared_ptr<FaceMaterials> materials, uint64_t generation, bool &buffer);
-        // The faces' materials on the GPU: their size and slices; none without them.
-        std::optional<std::pair<Size, uint32_t>> materials() const;
+            uint64_t generation, bool &buffer);
         // Whether rays from the camera must meet the scene where the depth buffer does; off for the self-test scene, which
         // no frame shows and which would go stale after its first pass.
         void check_consistency(bool on) { check_consistency_ = on; }
@@ -239,7 +235,6 @@ namespace enhancements
         ComPtr<ID3D11ShaderResourceView> node_srv_, triangle_srv_, alpha_srv_;
         std::shared_ptr<const Bvh> uploading_;
         std::shared_ptr<const std::vector<uint32_t>> uploading_alpha_;
-        std::shared_ptr<FaceMaterials> uploading_materials_;
         uint64_t alpha_bytes_ = 0;
         uint64_t uploaded_ = 0;
         uint32_t upload_presents_ = 0;
