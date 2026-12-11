@@ -126,6 +126,14 @@ int main(int argc, char **argv)
             && gathered_back->gather_sky == gathered.gather_sky && gathered_back->gather_constants.sun[0] == 2.5f && gathered_back->gather.samples == 256
             && gathered_back->gather.sky == GatherSky::weighted && gathered_back->albedo == gathered.albedo && gathered_back->hdr == gathered.hdr
             && gathered_back->irradiance_out == gathered.irradiance_out && gathered_back->target == 256 && gathered_back->light == 0xB);
+        TraceSave watered = gathered;
+        watered.water_marks.assign(24, 0x3E);
+        watered.water_mirror.assign(48, 0x11);
+        const std::filesystem::path water = std::filesystem::path(argv[1]) / "trace-water";
+        write_trace_folder(water, watered);
+        const std::optional<TraceSave> water_back = read_trace_folder(water, why);
+        check("a save's water marks and mirrored rays read back as they were written",
+            water_back && water_back->water_marks == watered.water_marks && water_back->water_mirror == watered.water_mirror && gathered_back->water_marks.empty());
         std::filesystem::remove(light / "gather-sky.f32");
         check("a gathering save without its sky sums says so", !read_trace_folder(light, why) && why.find("gather-sky.f32") != std::string::npos);
         std::filesystem::remove(folder / "depth.r32");

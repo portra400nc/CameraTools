@@ -1339,6 +1339,15 @@ namespace enhancements
                 readback->copy_from(device_.Get(), c, texture);
     }
 
+    void TraceGpu::copy_water_for_save(ID3D11Texture2D *marks, ID3D11Texture2D *mirror)
+    {
+        if (!save_)
+            return;
+        for (const auto &[readback, texture] : { std::pair { &save_->water_marks, marks }, std::pair { &save_->water_mirror, mirror } })
+            if (texture)
+                readback->copy_from(device_.Get(), context_.Get(), texture);
+    }
+
     void TraceGpu::copy_hdr_for_save(ID3D11Texture2D *hdr)
     {
         if (save_ && !save_->hdr_copied && hdr)
@@ -1374,10 +1383,10 @@ namespace enhancements
             }
         }
         // The optional copies: not ready waits, a failed one is left out.
-        std::vector<uint8_t> albedo, irradiance_out, hdr, specular, smoothness, material, ambient_specular;
+        std::vector<uint8_t> albedo, irradiance_out, hdr, specular, smoothness, material, ambient_specular, water_marks, water_mirror;
         for (const auto &[readback, bytes] : { std::pair { &p.albedo, &albedo }, std::pair { &p.irradiance_out, &irradiance_out }, std::pair { &p.hdr, &hdr },
                  std::pair { &p.specular, &specular }, std::pair { &p.smoothness, &smoothness }, std::pair { &p.material, &material },
-                 std::pair { &p.ambient_specular, &ambient_specular } })
+                 std::pair { &p.ambient_specular, &ambient_specular }, std::pair { &p.water_marks, &water_marks }, std::pair { &p.water_mirror, &water_mirror } })
         {
             if (!readback->copied())
                 continue;
@@ -1439,6 +1448,8 @@ namespace enhancements
         save.smoothness = std::move(smoothness);
         save.material = std::move(material);
         save.ambient_specular = std::move(ambient_specular);
+        save.water_marks = std::move(water_marks);
+        save.water_mirror = std::move(water_mirror);
         // The depth copy holds 8 bytes a texel: the float depth, then the stencil and padding.
         save.depth.resize(pixels);
         save.stencil.resize(pixels);

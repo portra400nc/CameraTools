@@ -67,6 +67,10 @@ namespace enhancements
         // What the game's reflections are made of at the combine step, when copied: rt2's F0 (R8G8B8A8, sRGB), rt4's smoothness
         // (R8), rt3's material id (R8) and the ambient pair's reflection buffer, 4 bytes a pixel.
         std::vector<uint8_t> specular, smoothness, material, ambient_specular;
+        // The physical water's marks the trace's last dispatch read (R32_UINT, the stamp in the top 8 bits and the water's
+        // reversed depth below) and the rays it mirrors (R32G32_UINT), as stored, when the trace read them. Without them the
+        // Mac traced a harbor's bed as if it lay in air, and its sky, sun and misses there were not the Deck's.
+        std::vector<uint8_t> water_marks, water_mirror;
         // The reflections' sums and their constants, when the trace reflected.
         std::vector<float> reflect;
         ReflectConstants reflect_constants;
@@ -75,7 +79,7 @@ namespace enhancements
     // history.f32, depth.r32, stencil.r8, normals.r10g10b10a2, mask.r8g8 and irradiance.r11g11b10 (each when the save
     // holds it), constants.bin (176 bytes, 160 before trace_water), sun.bin (2224 bytes, when there were constants) and trace.tsv (one key and value
     // a line); when it gathered, gather-hit.f32, gather-sky.f32, gather.bin (112 bytes) and sky-map.f32; and albedo.rgba8,
-    // hdr.r11g11b10 and irradiance-out.r11g11b10 when it holds them. Creates the folder.
+    // hdr.r11g11b10, irradiance-out.r11g11b10, water-marks.r32 and water-mirror.r32g32 when it holds them. Creates the folder.
     // Returns the names of the files that could not be written.
     std::vector<std::string> write_trace_folder(const std::filesystem::path &folder, const TraceSave &save);
 

@@ -720,9 +720,11 @@ namespace enhancements
         {
         case DXGI_FORMAT_R32G32B32A32_TYPELESS: case DXGI_FORMAT_R32G32B32A32_FLOAT: return 16;
         case DXGI_FORMAT_R32G8X24_TYPELESS: case DXGI_FORMAT_R16G16B16A16_TYPELESS: case DXGI_FORMAT_R16G16B16A16_FLOAT: case DXGI_FORMAT_R32G32_FLOAT:
+        case DXGI_FORMAT_R32G32_UINT:
             return 8;
         case DXGI_FORMAT_R10G10B10A2_TYPELESS: case DXGI_FORMAT_R10G10B10A2_UNORM: case DXGI_FORMAT_R11G11B10_FLOAT: case DXGI_FORMAT_R8G8B8A8_TYPELESS:
         case DXGI_FORMAT_R8G8B8A8_UNORM: case DXGI_FORMAT_B8G8R8A8_TYPELESS: case DXGI_FORMAT_R32_TYPELESS: case DXGI_FORMAT_R32_FLOAT:
+        case DXGI_FORMAT_R32_UINT:
             return 4;
         case DXGI_FORMAT_R8G8_TYPELESS: case DXGI_FORMAT_R8G8_UNORM: case DXGI_FORMAT_R16_TYPELESS: return 2;
         case DXGI_FORMAT_R8_TYPELESS: case DXGI_FORMAT_R8_UNORM: return 1;
@@ -1355,6 +1357,9 @@ namespace enhancements
                 // Reflections changed the game's: the save holds them as they were.
                 trace.copy_gloss_for_save(texture_of(Entry::specular), reflecting ? smoothness_in_.texture() : texture_of(Entry::smoothness), texture_of(Entry::material_id),
                     reflecting ? reflection_in_.texture() : texture_of(Entry::ambient_specular));
+                // The water draws later in the frame, so its marks and mirrored rays are still those this dispatch read.
+                if (water_marked)
+                    trace.copy_water_for_save(water_marks_.texture(), water_mirror_.texture());
             }
         }
         return GameCall::keep;

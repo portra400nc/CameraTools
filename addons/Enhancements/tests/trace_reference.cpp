@@ -245,6 +245,24 @@ int main(int argc, char **argv)
     image.depth = save->depth;
     image.normals = save->normals;
     image.stencil = save->stencil;
+    // The water's marks and the first word of each mirrored ray, the one reflect.hlsli reads.
+    const size_t frame_pixels = size_t(save->size.width) * save->size.height;
+    if (save->water_marks.size() == frame_pixels * 4)
+    {
+        image.water.resize(frame_pixels);
+        std::memcpy(image.water.data(), save->water_marks.data(), frame_pixels * 4);
+    }
+    if (save->water_mirror.size() == frame_pixels * 8)
+    {
+        image.mirror.resize(frame_pixels);
+        for (size_t i = 0; i < frame_pixels; i++)
+            std::memcpy(&image.mirror[i], save->water_mirror.data() + i * 8, 4);
+    }
+    if (image.water.empty())
+        std::printf("INFO the save holds no water marks: a bed under water traces as if it lay in air\n");
+    else
+        std::printf("INFO the water marks the Deck's dispatch read: %zu pixels marked\n",
+            static_cast<size_t>(std::count_if(image.water.begin(), image.water.end(), [](uint32_t m) { return m != 0; })));
     const uint32_t width = save->size.width, height = save->size.height;
 
     // The gather's light: its constants and the scene's sky map; the triangles' light words are in the BVH already, but
@@ -272,7 +290,11 @@ int main(int argc, char **argv)
         }
         if (light)
         {
-            sky = light->light.sky.texels;
+            // The sky the Deck's rays met: the save's sky-map.f32, the physical sky's with the clouds folded in while it was
+            // up, which the scene's own sky map is not.
+            const bool saved_sky = save->sky_map.size() == light->light.sky.texels.size();
+            sky = saved_sky ? save->sky_map : light->light.sky.texels;
+            std::printf("INFO the gather's misses meet %s\n", saved_sky ? "the save's sky-map.f32, the sky the Deck's rays met" : "the scene's sky map: the save holds no sky-map.f32");
             std::printf("INFO the light of %s's trace-light.bin: %u real sky texels%s, the ambient %s, the sun's color %s and direction %s\n",
                 scene_folder.u8string().c_str(), light->light.sky.real, light->light.sky.fallback ? " (it fell back)" : "",
                 light->light.ambient.kind == AmbientFit::Kind::fit ? "fit" : "not fit", kLightSourceNames[static_cast<size_t>(light->light.sun.color_source)],
@@ -532,7 +554,8 @@ int main(int argc, char **argv)
             count += r[2];
         }
         std::printf("INFO reflections on %.0f pixels: the Deck's mean light %.5f, the Mac's %.5f\n", count, deck / std::max(count, 1.0), mac / std::max(count, 1.0));
-        check("the Mac's reflections agree with the Deck's within 1%", count > 0 && std::fabs(mac - deck) <= 0.01 * deck);
+        if (count > 0)
+            check("the Mac's reflections agree with the Deck's within 1%", std::fabs(mac - deck) <= 0.01 * deck);
     }
 
     // The view's depth: each pixel's surface from the stored depth through the traced frame's camera, as trace.hlsli

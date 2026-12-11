@@ -178,6 +178,8 @@ namespace enhancements
         void copy_hdr_for_save(ID3D11Texture2D *hdr);
         // The game's reflection inputs of the frame a pending save copied, any of them left out when null.
         void copy_gloss_for_save(ID3D11Texture2D *specular, ID3D11Texture2D *smoothness, ID3D11Texture2D *material, ID3D11Texture2D *ambient_specular);
+        // The physical water's marks and mirrored rays the pending save's dispatch read, either left out when null.
+        void copy_water_for_save(ID3D11Texture2D *marks, ID3D11Texture2D *mirror);
         // At present: the save once the GPU has finished its copies, else empty; failed when a map failed, and the save is
         // dropped. Throws std::bad_alloc when its images cannot be held, and the save is dropped too.
         std::optional<TraceSave> read_save(bool &failed);
@@ -212,7 +214,7 @@ namespace enhancements
         {
             TraceSave save;
             ComPtr<ID3D11Buffer> history, gather_hit, gather_sky, light_history, reflect, sky_map;   // CPU-readable
-            Readback normals, depth, mask, irradiance, albedo, irradiance_out, hdr, specular, smoothness, material, ambient_specular;
+            Readback normals, depth, mask, irradiance, albedo, irradiance_out, hdr, specular, smoothness, material, ambient_specular, water_marks, water_mirror;
             bool hdr_copied = false;
         };
 
