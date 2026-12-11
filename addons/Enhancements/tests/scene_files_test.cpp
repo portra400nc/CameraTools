@@ -415,9 +415,6 @@ int main(int argc, char **argv)
         data.normals.assign(64, 0x7F);
         data.mask.assign(32, 0xFF);
         data.irradiance.assign(64, 0x3C);
-        data.specular.assign(64, 0x0A);
-        data.smoothness.assign(16, 0x33);
-        data.material.assign(16, 0x45);
         SceneRequest request;
         request.no_meshes = true;
         request.gbuffer = true;
@@ -427,9 +424,6 @@ int main(int argc, char **argv)
             failed.empty() && !std::filesystem::exists(bare.path / "face-6-view.obj") && std::filesystem::file_size(bare.path / "face-6-stencil.r8") == 16
             && std::filesystem::file_size(bare.path / "face-6-normals.r10g10b10a2") == 64 && std::filesystem::file_size(bare.path / "face-6-mask.r8g8") == 32
             && slurp(bare.path / "face-6-irradiance.r11g11b10") == std::string(64, '\x3C') && tsv.find("\t2\t2\t0\t0\t0\t0\t0\t") != std::string::npos);
-        check("with the G-buffer: the F0, smoothness and material id as they came",
-            slurp(bare.path / "face-6-specular.rgba8") == std::string(64, '\x0A') && slurp(bare.path / "face-6-smoothness.r8") == std::string(16, '\x33')
-            && slurp(bare.path / "face-6-material.r8") == std::string(16, '\x45'));
     }
     {
         namespace fs = std::filesystem;

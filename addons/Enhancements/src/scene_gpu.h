@@ -105,9 +105,8 @@ namespace enhancements
         uint32_t overran = 0;                   // draws that wrote past their reservation; their next one is larger
         uint32_t unwritten = 0;                 // draws whose reservation kept corners stream output never wrote
         // copy_gbuffer's, when it copied that frame at its combine step, at render, top row first: the stencil, and the
-        // normals, shadow mask and diffuse irradiance as stored, and the G-buffer's albedo (rt1), F0 (rt2), smoothness (rt4)
-        // and material id (rt3); each empty when it was not copied.
-        std::vector<uint8_t> stencil, normals, mask, irradiance, albedo, specular, smoothness, material;
+        // normals, shadow mask and diffuse irradiance as stored, and the G-buffer albedo; each empty when it was not copied.
+        std::vector<uint8_t> stencil, normals, mask, irradiance, albedo;
         // copy_hdr's, when it copied that frame at its bloom step: the HDR scene as stored, R11G11B10_FLOAT.
         std::vector<uint32_t> hdr;
     };
@@ -134,14 +133,13 @@ namespace enhancements
         std::optional<std::string> replay(const ReplayCall &call, const std::function<std::optional<ShaderCode>(uint64_t)> &find_shader, const char *&moved);
 
         // At the combine step of a captured frame whose request keeps the G-buffer or the light, before any pass of ours:
-        // copies the main depth, for its stencil, and what is asked of the normals (the view face of a GBUFFER request,
-        // every face of a LIGHT one), the diffuse irradiance (the view face of a GBUFFER request, the first face of a LIGHT
-        // one), the shadow mask (the view face of a GBUFFER request) and the surface, the G-buffer's albedo, F0,
-        // smoothness and material id (every face of a LIGHT request), into mirrors, which copy_at_present passes on. A
-        // mirror that cannot be made leaves its copy out.
+        // copies the main depth, for its stencil, and what is asked of the normals and the diffuse irradiance (the view
+        // face of a GBUFFER request, the first face of a LIGHT one), the shadow mask (the view face of a GBUFFER request)
+        // and the G-buffer albedo (every face of a LIGHT request) into mirrors, which copy_at_present passes on. A mirror
+        // that cannot be made leaves its copy out.
         struct GbufferCopies
         {
-            bool normals = false, irradiance = false, mask = false, surface = false;
+            bool normals_irradiance = false, mask = false, albedo = false;
         };
         void copy_gbuffer(const FrameMap &map, GbufferCopies copies);
         // At the bloom step of a captured frame whose request keeps the light, before any pass of ours: the HDR scene.
@@ -216,9 +214,9 @@ namespace enhancements
         Staging picture_;
         bool picture_copied_ = false;
         // copy_gbuffer's mirrors of the frame being replayed, and their copies at present.
-        Mirror normals_, mask_, irradiance_, stencil_, albedo_, specular_, smoothness_, material_, hdr_;
+        Mirror normals_, mask_, irradiance_, stencil_, albedo_, hdr_;
         bool gbuffer_copied_ = false, hdr_copied_ = false;
-        Readback normals_back_, mask_back_, irradiance_back_, stencil_back_, albedo_back_, specular_back_, smoothness_back_, material_back_, hdr_back_;
+        Readback normals_back_, mask_back_, irradiance_back_, stencil_back_, albedo_back_, hdr_back_;
         bool hdr_back_copied_ = false;
         bool gbuffer_back_ = false;
         uint32_t support_ = 0;

@@ -420,8 +420,7 @@ namespace enhancements
         if (files && d.sun && !write_bytes(folder.path / (prefix + "-sun.bin"), d.sun->data(), d.sun->size()))
             failed.push_back(prefix + "-sun.bin");
         const std::pair<const std::vector<uint8_t> *, const char *> gbuffer[] = { { &d.stencil, "-stencil.r8" }, { &d.normals, "-normals.r10g10b10a2" },
-            { &d.mask, "-mask.r8g8" }, { &d.irradiance, "-irradiance.r11g11b10" }, { &d.albedo, "-albedo.rgba8" }, { &d.specular, "-specular.rgba8" },
-            { &d.smoothness, "-smoothness.r8" }, { &d.material, "-material.r8" } };
+            { &d.mask, "-mask.r8g8" }, { &d.irradiance, "-irradiance.r11g11b10" }, { &d.albedo, "-albedo.rgba8" } };
         for (const auto &[bytes, suffix] : gbuffer)
             if (files && request.gbuffer && !bytes->empty() && !write_bytes(folder.path / (prefix + suffix), bytes->data(), bytes->size()))
                 failed.push_back(prefix + suffix);

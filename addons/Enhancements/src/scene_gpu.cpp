@@ -226,16 +226,13 @@ namespace enhancements
         depth_size_ = {};
         picture_ = Staging {};
         picture_copied_ = false;
-        normals_ = mask_ = irradiance_ = stencil_ = albedo_ = specular_ = smoothness_ = material_ = hdr_ = Mirror {};
+        normals_ = mask_ = irradiance_ = stencil_ = albedo_ = hdr_ = Mirror {};
         gbuffer_copied_ = gbuffer_back_ = hdr_copied_ = hdr_back_copied_ = false;
         normals_back_.reset();
         mask_back_.reset();
         irradiance_back_.reset();
         stencil_back_.reset();
         albedo_back_.reset();
-        specular_back_.reset();
-        smoothness_back_.reset();
-        material_back_.reset();
         hdr_back_.reset();
     }
 
@@ -714,9 +711,8 @@ namespace enhancements
         // The main depth too, for its stencil plane, which later passes of the frame write over: copied at present, the
         // view face's stencil held only 0 and 1 in builds 203 to 208, while the trace's save, copied here, held the
         // G-buffer's classes.
-        const std::tuple<Entry, Mirror *, bool> copies[] = { { Entry::normals, &normals_, wanted.normals }, { Entry::shadow_mask, &mask_, wanted.mask },
-            { Entry::ambient_diffuse, &irradiance_, wanted.irradiance }, { Entry::depth, &stencil_, true }, { Entry::albedo, &albedo_, wanted.surface },
-            { Entry::specular, &specular_, wanted.surface }, { Entry::smoothness, &smoothness_, wanted.surface }, { Entry::material_id, &material_, wanted.surface } };
+        const std::tuple<Entry, Mirror *, bool> copies[] = { { Entry::normals, &normals_, wanted.normals_irradiance }, { Entry::shadow_mask, &mask_, wanted.mask },
+            { Entry::ambient_diffuse, &irradiance_, wanted.normals_irradiance }, { Entry::depth, &stencil_, true }, { Entry::albedo, &albedo_, wanted.albedo } };
         for (const auto &[entry, mirror, want] : copies)
         {
             const std::optional<Texture> &texture = map[entry];
@@ -820,8 +816,7 @@ namespace enhancements
         {
             // A mirror that was not made gives no copy, and read() leaves that file out.
             for (const auto &[mirror, back] : { std::pair { &normals_, &normals_back_ }, std::pair { &mask_, &mask_back_ }, std::pair { &irradiance_, &irradiance_back_ },
-                     std::pair { &stencil_, &stencil_back_ }, std::pair { &albedo_, &albedo_back_ }, std::pair { &specular_, &specular_back_ },
-                     std::pair { &smoothness_, &smoothness_back_ }, std::pair { &material_, &material_back_ } })
+                     std::pair { &stencil_, &stencil_back_ }, std::pair { &albedo_, &albedo_back_ } })
                 if (!mirror->texture() || !back->copy_from(device_.Get(), c, mirror->texture()))
                     back->reset();
         }
@@ -881,8 +876,7 @@ namespace enhancements
         {
             std::vector<uint8_t> depth_stencil;
             for (const auto &[back, bytes] : { std::pair { &normals_back_, &out.normals }, std::pair { &mask_back_, &out.mask },
-                     std::pair { &irradiance_back_, &out.irradiance }, std::pair { &stencil_back_, &depth_stencil }, std::pair { &albedo_back_, &out.albedo },
-                     std::pair { &specular_back_, &out.specular }, std::pair { &smoothness_back_, &out.smoothness }, std::pair { &material_back_, &out.material } })
+                     std::pair { &irradiance_back_, &out.irradiance }, std::pair { &stencil_back_, &depth_stencil }, std::pair { &albedo_back_, &out.albedo } })
             {
                 if (!back->copied())
                     continue;
