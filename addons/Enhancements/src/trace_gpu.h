@@ -46,6 +46,8 @@ namespace enhancements
         // While it gathers with reflections on: the reflection kernel runs over the frame's tiles after the gather kernel.
         bool reflecting = false;
         ReflectConstants reflect;
+        // Surface detail on and the scene's faces' materials up: the gather and reflection kernels' materials variants run.
+        bool materials = false;
         uint32_t target = 0;                    // the samples every traced pixel gets
     };
 
@@ -220,7 +222,7 @@ namespace enhancements
 
         ComPtr<ID3D11Device> device_;
         ComPtr<ID3D11DeviceContext1> context_;
-        ComPtr<ID3D11ComputeShader> cs_, gather_cs_, reflect_cs_, refract_cs_, band_cs_;
+        ComPtr<ID3D11ComputeShader> cs_, gather_cs_, reflect_cs_, refract_cs_, band_cs_, gather_material_cs_, reflect_material_cs_;
         Scratch band_depth_, band_marks_;
         bool band_made_ = false;
         uint64_t band_generation_ = 0;
@@ -260,6 +262,9 @@ namespace enhancements
         ComPtr<ID3D11Texture2D> faces_;
         ComPtr<ID3D11ShaderResourceView> faces_srv_;
         ComPtr<ID3D11Buffer> faces_constants_;
+        // The faces' materials (FaceMaterials), four words a pixel, a slice a face; none when a face lacks its G-buffer.
+        ComPtr<ID3D11Texture2D> materials_;
+        ComPtr<ID3D11ShaderResourceView> materials_srv_;
         Size size_;                             // of the history and tile list
         uint32_t tile_count_ = 0;
         std::array<Flight, 4> flights_;

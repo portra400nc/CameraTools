@@ -184,6 +184,20 @@ namespace enhancements
     // each such face and why: "face 2 (no HDR)".
     std::vector<FaceLight> face_lights(const std::vector<FaceImages> &faces, const Vec3d &reference, std::string *left_out = nullptr);
 
+    // The faces' surfaces for the gather's hits (phase A, docs/genshin-path-tracer-world-design.md §2): for each of
+    // face_lights' faces, in its order and at the size the bake read it, 4 words a pixel, top row first: the G-buffer albedo's
+    // sRGB bytes and the material id (rt3's low 6 bits) in the top byte; the normals as stored (R10G10B10A2_UNORM); F0's sRGB
+    // bytes and the smoothness in the top byte; and the depth's float bits, 0 where the face shows nothing a hit can take,
+    // the sky, or where the face lacks a copy. All slices share the first face's size, so a face of another size is all 0.
+    // Empty when no face has every copy, as a scene saved before them.
+    struct FaceMaterials
+    {
+        Size size;
+        uint32_t faces = 0;
+        std::vector<uint32_t> words;    // faces * size's pixels * 4
+    };
+    FaceMaterials face_materials(const std::vector<FaceImages> &faces, const std::vector<FaceLight> &lights);
+
     // What of a scene's light came from the game and not from a fallback: ENHANCEMENTS_TRACE_LIGHT_*.
     constexpr uint32_t kLightAlbedo = 1u << 0, kLightSky = 1u << 1, kLightSun = 1u << 2, kLightAmbient = 1u << 3, kLightFaces = 1u << 4;
 
@@ -199,6 +213,7 @@ namespace enhancements
         SkyMap sky;
         AlbedoCounts albedo;
         std::vector<FaceLight> faces;   // face_lights' of the capture's faces
+        FaceMaterials materials;        // face_materials' of them, when the inputs asked for them; else empty
         float view_mean = 0;            // the mean luminance of the view face's world pixels, 0 without its picture
         std::string faces_left_out;     // and the faces it left out
 
@@ -220,6 +235,7 @@ namespace enhancements
         std::optional<CombineConstants> combine;
         std::optional<Vec3> cascade;
         Vec3 pushed_sun_color {}, pushed_sun_direction {}, pushed_sky {};
+        bool materials = false;     // also pack the faces' surfaces (face_materials), for a shot whose hits take them
     };
 
     // The scene's light from its inputs, as the add-on's writer thread builds it before the alpha bake: each triangle's

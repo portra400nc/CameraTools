@@ -577,6 +577,7 @@ namespace CameraToolsEnhancements
         public uint Live;           // 1: the camera may move, and the samples follow it
         public uint Anchor;         // 1 with Live: every move takes the samples the shot had when it rose
         public EnhancementsBounceMethod Method;
+        public uint Materials;      // 1: the traced hits take the textures the scene capture's faces saw
     }
 
     // EnhancementsShotLight in enhancements.h, field for field.
@@ -766,7 +767,7 @@ namespace CameraToolsEnhancements
     internal static class Enhancements
     {
         private const string ModuleName = "CameraToolsEnhancements.addon64";
-        private const uint Version = 66;
+        private const uint Version = 67;
         private const float LookInterval = 1f;
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -1031,7 +1032,7 @@ namespace CameraToolsEnhancements
         // all its samples.
         public static void SetShot(bool active, uint samples = 0, float budgetMs = 0, float strength = float.NaN,
             EnhancementsTraceOutputs outputs = EnhancementsTraceOutputs.None, bool reflections = false, float gloss = 0.5f, float reflectedLight = 16f, uint bounces = 1,
-            bool live = false, bool anchor = false, EnhancementsBounceMethod method = EnhancementsBounceMethod.Hybrid)
+            bool live = false, bool anchor = false, EnhancementsBounceMethod method = EnhancementsBounceMethod.Hybrid, bool materials = false)
         {
             if (addOn == null)
                 return;
@@ -1039,7 +1040,7 @@ namespace CameraToolsEnhancements
             {
                 Size = (uint)Marshal.SizeOf<EnhancementsShot>(), Active = active ? 1u : 0u, Samples = samples, BudgetMs = budgetMs, Strength = strength, Outputs = outputs,
                 Reflections = reflections ? 1u : 0u, Gloss = gloss, ReflectedLight = reflectedLight, Bounces = bounces, Live = live ? 1u : 0u,
-                Anchor = anchor ? 1u : 0u, Method = method,
+                Anchor = anchor ? 1u : 0u, Method = method, Materials = materials ? 1u : 0u,
             };
             addOn.SetShot(ref shot);
         }

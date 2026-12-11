@@ -52,7 +52,8 @@ namespace CameraTools
             }
             Enhancements.SetShot(true, 0, BudgetMs, EnhancementsShot.BounceStrength,
                 EnhancementsShot.TracedSunShadows ? EnhancementsTraceOutputs.Ao | EnhancementsTraceOutputs.Sun : EnhancementsTraceOutputs.Ao,
-                false, bounces: (uint)EnhancementsShot.Bounces, live: true, method: EnhancementsShot.BounceMethod);
+                false, bounces: (uint)EnhancementsShot.Bounces, live: true, method: EnhancementsShot.BounceMethod,
+                materials: EnhancementsShot.TexturedSurfaces);
             timeBefore = TimeOfDay.Hold();
             On = true;
             Log($"on: capturing the scene, then tracing at {BudgetMs:0} ms a frame while the camera moves; the time of day held at {TimeOfDay.Clock(TimeOfDay.Hour)}.");

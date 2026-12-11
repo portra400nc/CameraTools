@@ -1241,6 +1241,8 @@ namespace enhancements
             s.mrays = trace_gpu.mrays();
             s.frame = frames;
             s.gather = settings.gather;
+            // Whether the kernels took the faces' materials, which also needs a scene that kept them.
+            s.gather.materials = trace_frame && trace_frame->materials;
             if (settings.water.enabled && celestial)
                 s.water = { settings.water.waves, settings.water.size, settings.clouds.wind_direction * 0.01745329f, celestial->water_seconds };
             return s;
@@ -2465,6 +2467,8 @@ namespace enhancements
                             inputs.pushed_sun_color = light.pushed_sun_color;
                             inputs.pushed_sun_direction = light.pushed_sun_direction;
                             inputs.pushed_sky = light.pushed_sky;
+                            // Whatever the shot's Surface detail: a kept scene serves the shots after it, which may switch it on.
+                            inputs.materials = true;
                             const auto start = std::chrono::steady_clock::now();
                             auto built = std::make_shared<SceneLight>(build_light(triangles, materials, inputs, scene.reference, BvhOptions {}.tasks));
                             scene.light_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
@@ -2794,6 +2798,10 @@ namespace enhancements
                         + (light->faces.empty() ? std::string("no face's picture") : std::to_string(light->faces.size()) + " faces' pictures (" + kept + ") at "
                             + std::to_string(light->faces[0].size.width) + "x" + std::to_string(light->faces[0].size.height) + ", " + megabytes(face_bytes))
                         + (light->faces_left_out.empty() ? std::string() : "; left out: " + light->faces_left_out) + ".");
+                    const FaceMaterials &materials = light->materials;
+                    log(reshade::log::level::info, materials.faces == 0 ? std::string("the faces' materials are not kept: no face has its G-buffer.")
+                        : "the faces' materials, for Surface detail: " + std::to_string(materials.faces) + " faces at " + std::to_string(materials.size.width) + "x"
+                            + std::to_string(materials.size.height) + ", " + megabytes(materials.words.size() * 4) + ".");
                 }
                 break;
             case TraceState::ready:

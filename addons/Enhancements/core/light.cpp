@@ -277,6 +277,46 @@ namespace enhancements
         return out;
     }
 
+    FaceMaterials face_materials(const std::vector<FaceImages> &faces, const std::vector<FaceLight> &lights)
+    {
+        FaceMaterials out;
+        std::vector<const FaceImages *> order;
+        for (const FaceLight &l : lights)
+            for (const FaceImages &f : faces)
+                if (f.face == l.face)
+                {
+                    order.push_back(&f);
+                    break;
+                }
+        if (order.empty())
+            return out;
+        out.size = order[0]->size;
+        out.faces = static_cast<uint32_t>(order.size());
+        const size_t pixels = size_t(out.size.width) * out.size.height;
+        out.words.assign(pixels * 4 * order.size(), 0u);
+        bool any = false;
+        for (size_t k = 0; k < order.size(); k++)
+        {
+            const FaceImages &f = *order[k];
+            if (f.size != out.size || f.depth.size() != pixels || f.albedo.size() != pixels * 4 || f.normals.size() != pixels * 4
+                || f.specular.size() != pixels * 4 || f.smoothness.size() != pixels || f.material.size() != pixels)
+                continue;
+            any = true;
+            uint32_t *slice = out.words.data() + pixels * 4 * k;
+            for (size_t i = 0; i < pixels; i++)
+            {
+                if (!(f.depth[i] > 0.0f))
+                    continue;
+                const uint8_t *a = &f.albedo[i * 4], *n = &f.normals[i * 4], *sp = &f.specular[i * 4];
+                slice[i * 4] = uint32_t(a[0]) | uint32_t(a[1]) << 8 | uint32_t(a[2]) << 16 | uint32_t(f.material[i] & 0x3Fu) << 24;
+                slice[i * 4 + 1] = uint32_t(n[0]) | uint32_t(n[1]) << 8 | uint32_t(n[2]) << 16 | uint32_t(n[3]) << 24;
+                slice[i * 4 + 2] = uint32_t(sp[0]) | uint32_t(sp[1]) << 8 | uint32_t(sp[2]) << 16 | uint32_t(f.smoothness[i]) << 24;
+                std::memcpy(&slice[i * 4 + 3], &f.depth[i], 4);
+            }
+        }
+        return any ? out : FaceMaterials {};
+    }
+
     Vec3f hdr_rgb(uint32_t stored)
     {
         return { small_float(stored & 0x7FFu, 6), small_float(stored >> 11 & 0x7FFu, 6), small_float(stored >> 22, 5) };
@@ -874,6 +914,8 @@ namespace enhancements
             light.cascade = *inputs.cascade;
         light.view_mean = view_mean_luminance(inputs.faces);
         light.faces = face_lights(inputs.faces, reference, &light.faces_left_out);
+        if (inputs.materials)
+            light.materials = face_materials(inputs.faces, light.faces);
         return light;
     }
 

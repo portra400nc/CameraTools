@@ -7,7 +7,7 @@
 
 #include <stdint.h>
 
-#define ENHANCEMENTS_VERSION 66
+#define ENHANCEMENTS_VERSION 67
 
 // The native tests compile this header on macOS, where there is nothing to export.
 #ifdef _WIN32
@@ -862,6 +862,10 @@ typedef struct EnhancementsShot
                                 // reflections and characters' shadows stay as they were and carry over too. Version 56 added it.
     uint32_t method;            // ENHANCEMENTS_BOUNCE_*; unknown values, and a caller without it, HYBRID. The PHYSICAL bounce's
                                 // strength multiplies the bounce. Version 63 added it.
+    uint32_t materials;         // 1: the traced light's and reflections' hits take the albedo, normal, F0 and smoothness of the
+                                // scene capture's face that shows them, where one does, in place of their triangle's one color;
+                                // a scene captured without every face's G-buffer keeps the triangles'. 0, and a caller without
+                                // it, keep the triangles'. Version 67 added it.
 } EnhancementsShot;
 
 // A light a traced shot traces: one of CameraTools' own, which the caller switches off in the game while the shot traces. The

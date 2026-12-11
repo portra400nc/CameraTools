@@ -149,12 +149,12 @@ namespace enhancements
     {
         float rows[kFaceCount][4][4];   // each face's scene_to_clip
         float w[kFaceCount][4];         // each face's depth_to_w
-        uint32_t info[4];               // the faces, their width and their height, 0
+        uint32_t info[4];               // the faces, their width and their height, and the faces' materials' width | height << 16, 0 without
     };
     static_assert(sizeof(GatherFaces) == 576);
 
-    // The first kFaceCount faces' cameras; all zero for none.
-    GatherFaces gather_faces(const std::vector<FaceLight> &faces);
+    // The first kFaceCount faces' cameras, and the size of their materials when there are any; all zero for none.
+    GatherFaces gather_faces(const std::vector<FaceLight> &faces, const FaceMaterials *materials = nullptr);
 
     // shaders/gather.cbuffer.hlsli's GatherApply at b2, which the gather's draws read: 176 bytes.
     struct GatherApplyConstants
@@ -259,6 +259,7 @@ namespace enhancements
         GatherLights lights {};     // the traced lights; any change starts the samples again
         ReflectConstants reflect;   // and the reflections'
         uint64_t sky = 0;           // TraceGpu::sky_version: the sky map the gather's rays meet
+        bool materials = false;     // the gather's and reflections' hits take the faces' materials; TraceGpu::preview sets it
     };
     // gather is null while the gather is off, or its scene has no light. sky is TraceGpu::sky_version.
     TraceKey trace_key(uint64_t generation, Size render, const Camera &camera, const Vec3 &toward_sun, const TraceSettings &settings,
@@ -266,7 +267,7 @@ namespace enhancements
 
     // Why a frame's samples start again, ENHANCEMENTS_TRACE_RESTART_*: the first of these that holds. A new scene, which a
     // scene's first samples are too; another render size; a setting the rays depend on, which is the ao distance, the sun
-    // size, the casters, the gather switched on or off, the hit's share of the ambient light, which scales the
+    // size, the casters, the gather switched on or off, the faces' materials at hits on or off, the hit's share of the ambient light, which scales the
     // gather's ambient rows, or another sky map; a camera matrix element differing by more than 1e-6 of the matrix's largest, but for a shift
     // of the projection's center of up to a pixel, which a supersampled shot's frames make; the direction
     // toward the sun, the shadows' or the gather's shading direction, differing by more than 1e-5; or the gather's sun
@@ -416,7 +417,30 @@ namespace enhancements
     GatherPixel gather_pixel(const Bvh &bvh, const TraceImage &image, const TraceConstants &constants, const GatherConstants &gather,
         const std::vector<float> &sky, uint32_t x, uint32_t y, const std::array<float, 4> &history, const std::array<float, 4> &hit,
         const std::array<float, 4> &sky_sums, const std::vector<uint32_t> *alpha = nullptr, const std::vector<FaceLight> *faces = nullptr,
-        const GatherLights *lights = nullptr);
+        const GatherLights *lights = nullptr, const FaceMaterials *materials = nullptr);
+
+    // The gather's and reflections' hits the calling thread's kernel met since its last call, with materials set (Surface
+    // detail): how many a face showed, and there the triangle's albedo, the face's, and their difference, linear sums.
+    struct MaterialHits
+    {
+        uint64_t hits = 0, shown = 0;
+        double triangle[3] {}, face[3] {}, error[3] {};
+        double luminance_error = 0;     // the sum of |the triangle's luminance - the face's|
+        MaterialHits &operator+=(const MaterialHits &o)
+        {
+            hits += o.hits;
+            shown += o.shown;
+            for (int k = 0; k < 3; k++)
+            {
+                triangle[k] += o.triangle[k];
+                face[k] += o.face[k];
+                error[k] += o.error[k];
+            }
+            luminance_error += o.luminance_error;
+            return *this;
+        }
+    };
+    MaterialHits kernel_material_hits();
 
     // How much a light source must outshine the view's mean luminance before it counts as one: windows and lanterns at the
     // indoor test spot reach 6 to 20 times its mean, and sunlit snow by day 1.5 times.
@@ -434,7 +458,8 @@ namespace enhancements
     };
     ReflectPixel reflect_pixel(const Bvh &bvh, const TraceImage &image, const TraceConstants &constants, const GatherConstants &gather,
         const ReflectConstants &reflect, const std::vector<float> &sky, uint32_t x, uint32_t y, const std::array<float, 4> &sum,
-        const std::vector<uint32_t> *alpha = nullptr, const std::vector<FaceLight> *faces = nullptr, const GatherLights *lights = nullptr);
+        const std::vector<uint32_t> *alpha = nullptr, const std::vector<FaceLight> *faces = nullptr, const GatherLights *lights = nullptr,
+        const FaceMaterials *materials = nullptr);
 
     // shaders/gather.hlsli's sky_texel_of: the sky map's texel a direction reads.
     uint32_t sky_texel(const Vec3 &direction);

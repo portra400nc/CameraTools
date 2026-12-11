@@ -146,6 +146,8 @@ namespace enhancements
         faces_.Reset();
         faces_srv_.Reset();
         faces_constants_.Reset();
+        materials_.Reset();
+        materials_srv_.Reset();
         gathering_ = false;
         target_ = 0;
         alpha_bytes_ = 0;
@@ -412,7 +414,7 @@ namespace enhancements
 
     bool TraceGpu::make_shader()
     {
-        if (cs_ && gather_cs_ && reflect_cs_ && refract_cs_ && band_cs_ && reproject_cs_ && constants_ && gather_constants_ && lights_constants_ && reflect_constants_ && reproject_constants_)
+        if (cs_ && gather_cs_ && reflect_cs_ && refract_cs_ && band_cs_ && gather_material_cs_ && reflect_material_cs_ && reproject_cs_ && constants_ && gather_constants_ && lights_constants_ && reflect_constants_ && reproject_constants_)
             return true;
         HRESULT hr = device_->CreateComputeShader(kTraceCs, sizeof kTraceCs, nullptr, cs_.ReleaseAndGetAddressOf());
         if (SUCCEEDED(hr))
@@ -425,6 +427,10 @@ namespace enhancements
             hr = device_->CreateComputeShader(kRefractCs, sizeof kRefractCs, nullptr, refract_cs_.ReleaseAndGetAddressOf());
         if (SUCCEEDED(hr))
             hr = device_->CreateComputeShader(kBandCs, sizeof kBandCs, nullptr, band_cs_.ReleaseAndGetAddressOf());
+        if (SUCCEEDED(hr))
+            hr = device_->CreateComputeShader(kGatherMaterialCs, sizeof kGatherMaterialCs, nullptr, gather_material_cs_.ReleaseAndGetAddressOf());
+        if (SUCCEEDED(hr))
+            hr = device_->CreateComputeShader(kReflectMaterialCs, sizeof kReflectMaterialCs, nullptr, reflect_material_cs_.ReleaseAndGetAddressOf());
         if (FAILED(hr))
         {
             fail("the trace kernels could not be made (" + hresult_text("CreateComputeShader", hr) + ")");
@@ -497,7 +503,7 @@ namespace enhancements
         if (SUCCEEDED(hr) && light && light->sky.texels.size() == size_t(kSkyMapSide) * kSkyMapSide * 4)
         {
             hr = raw_buffer(device_.Get(), static_cast<UINT>(light->sky.texels.size() * 4), light->sky.texels.data(), sky_buffer_, sky_srv_);
-            const GatherFaces cameras = gather_faces(light->faces);
+            const GatherFaces cameras = gather_faces(light->faces, &light->materials);
             D3D11_BUFFER_DESC desc = {};
             desc.ByteWidth = sizeof cameras;
             desc.Usage = D3D11_USAGE_IMMUTABLE;
@@ -521,6 +527,17 @@ namespace enhancements
             hr = device_->CreateTexture2D(&desc, nullptr, faces_.ReleaseAndGetAddressOf());
             if (SUCCEEDED(hr))
                 hr = device_->CreateShaderResourceView(faces_.Get(), nullptr, faces_srv_.ReleaseAndGetAddressOf());
+            // The faces' materials, when the scene captured every face's G-buffer: gather_faces put their size in face_info.w.
+            const FaceMaterials &materials = light->materials;
+            if (SUCCEEDED(hr) && materials.faces == face_count && materials.words.size() == size_t(materials.size.width) * materials.size.height * 4 * face_count)
+            {
+                desc.Width = materials.size.width;
+                desc.Height = materials.size.height;
+                desc.Format = DXGI_FORMAT_R32G32B32A32_UINT;
+                hr = device_->CreateTexture2D(&desc, nullptr, materials_.ReleaseAndGetAddressOf());
+                if (SUCCEEDED(hr))
+                    hr = device_->CreateShaderResourceView(materials_.Get(), nullptr, materials_srv_.ReleaseAndGetAddressOf());
+            }
         }
         if (FAILED(hr))
         {
@@ -547,8 +564,8 @@ namespace enhancements
         if (state_ != TraceState::uploading || !uploading_)
             return false;
         upload_presents_++;
-        // The nodes, then the triangles, then the alpha buffer, then each face's picture, as one run of bytes. A picture
-        // goes up in whole rows: a texture's box is rows.
+        // The nodes, then the triangles, then the alpha buffer, then each face's picture, then each face's materials, as one
+        // run of bytes. A picture goes up in whole rows: a texture's box is rows.
         struct Part
         {
             ID3D11Resource *resource;
@@ -556,6 +573,7 @@ namespace enhancements
             const uint8_t *data;
             uint64_t bytes;
             uint64_t row = 0;       // bytes of a texture's row, 0 for a buffer
+            uint64_t texel = 0;     // bytes of a texture's texel
         };
         std::vector<Part> parts = {
             { node_buffer_.Get(), 0, reinterpret_cast<const uint8_t *>(uploading_->nodes.data()), uploading_->nodes.size() * sizeof(BvhNode) },
@@ -568,7 +586,16 @@ namespace enhancements
             faces_->GetDesc(&desc);
             for (UINT i = 0; i < desc.ArraySize; i++)
                 parts.push_back({ faces_.Get(), i, reinterpret_cast<const uint8_t *>(light_->faces[i].pixels.data()), light_->faces[i].pixels.size() * 4,
-                    uint64_t(desc.Width) * 8 });
+                    uint64_t(desc.Width) * 8, 8 });
+        }
+        if (materials_)
+        {
+            D3D11_TEXTURE2D_DESC desc;
+            materials_->GetDesc(&desc);
+            const uint64_t slice = uint64_t(desc.Width) * desc.Height * 16;
+            for (UINT i = 0; i < desc.ArraySize; i++)
+                parts.push_back({ materials_.Get(), i, reinterpret_cast<const uint8_t *>(light_->materials.words.data()) + i * slice, slice,
+                    uint64_t(desc.Width) * 16, 16 });
         }
         uint64_t total = 0;
         for (const Part &part : parts)
@@ -593,7 +620,7 @@ namespace enhancements
                 const uint64_t first = (uploaded_ - base) / part->row;
                 const uint64_t last = std::max(first + 1, (stop - base) / part->row);
                 stop = base + last * part->row;
-                const D3D11_BOX box = { 0, static_cast<UINT>(first), 0, static_cast<UINT>(part->row / 8), static_cast<UINT>(last), 1 };
+                const D3D11_BOX box = { 0, static_cast<UINT>(first), 0, static_cast<UINT>(part->row / part->texel), static_cast<UINT>(last), 1 };
                 context_->UpdateSubresource(part->resource, part->slice, &box, part->data + first * part->row, static_cast<UINT>(part->row), 0);
             }
             uploaded_ = stop;
@@ -627,14 +654,16 @@ namespace enhancements
             if (settings.reproject && !settings.anchor)
                 f.reflect.params[2] = 0;
             f.reflecting = f.reflect.params[1] > 0 || f.reflect.params[2] > 0;
+            f.materials = gather_settings.materials && materials_srv_ != nullptr;
         }
+        f.key.materials = f.materials;
         f.target = trace_target(settings, gather_settings, f.gathering);
         const uint32_t tiles = static_cast<uint32_t>(((key.render.width + kTileSize - 1) / kTileSize) * ((key.render.height + kTileSize - 1) / kTileSize));
         // An anchored shot's lens samples keep the anchor's light: the world is held, but a layered sky's clouds drift on and
         // move the sky map, and the sun and sky colors with it, and starting the samples again lost the anchor, after which
         // every move started them again too. So it compares its moves against the anchor's sky, sun and light, from the frame
         // it asks for the anchor: a sky map that moved between that frame and the anchor's lost the converged light too.
-        TraceKey compared = key;
+        TraceKey compared = f.key;
         if (settings.reproject && settings.anchor && key_)
         {
             compared.sky = key_->sky;
@@ -950,7 +979,7 @@ namespace enhancements
             holes ? hole_list_srv_.Get() : tiles_srv_.Get(), alpha_srv_.Get(),
             frame.gathering ? sky_srv() : nullptr, frame.gathering ? faces_srv_.Get() : nullptr,
             frame.reflecting ? smoothness : nullptr, frame.reflecting ? material : nullptr, water_stamp != 0 ? water_marks : nullptr,
-            frame.reflecting && water_stamp != 0 ? water_mirror : nullptr };
+            frame.reflecting && water_stamp != 0 ? water_mirror : nullptr, frame.materials ? materials_srv_.Get() : nullptr };
         ID3D11UnorderedAccessView *const uavs[] = { history_uav_.Get(), counters_uav_.Get(), frame.gathering ? gather_hit_uav_.Get() : nullptr,
             frame.gathering ? gather_sky_uav_.Get() : nullptr, frame.lights.info[0] != 0 ? light_history_uav_.Get() : nullptr,
             frame.reflecting ? reflect_sum_uav_.Get() : nullptr };
@@ -988,6 +1017,8 @@ namespace enhancements
         c->Begin(flight.disjoint.Get());
         bool uploaded = true;
         const std::vector<TraceDispatch> parts = holes ? std::vector<TraceDispatch>() : trace_chunks(*frame.dispatch, tile_count_, schedule_.chunk);
+        ID3D11ComputeShader *const gather_kernel = frame.materials ? gather_material_cs_.Get() : gather_cs_.Get();
+        ID3D11ComputeShader *const reflect_kernel = frame.materials ? reflect_material_cs_.Get() : reflect_cs_.Get();
         if (holes && (uploaded = upload(0)))
         {
             c->End(flight.begin.Get());
@@ -999,12 +1030,12 @@ namespace enhancements
             c->End(flight.middle.Get());
             if (frame.gathering)
             {
-                c->CSSetShader(gather_cs_.Get(), nullptr, 0);
+                c->CSSetShader(gather_kernel, nullptr, 0);
                 c->DispatchIndirect(hole_args_.Get(), 0);
             }
             if (frame.reflecting)
             {
-                c->CSSetShader(reflect_cs_.Get(), nullptr, 0);
+                c->CSSetShader(reflect_kernel, nullptr, 0);
                 for (uint32_t ray = 0; ray < static_cast<uint32_t>(frame.reflect.params[3]); ray++)
                     c->DispatchIndirect(hole_args_.Get(), 0);
             }
@@ -1029,13 +1060,13 @@ namespace enhancements
                 c->End(flight.middle.Get());
             if (frame.gathering)
             {
-                c->CSSetShader(gather_cs_.Get(), nullptr, 0);
+                c->CSSetShader(gather_kernel, nullptr, 0);
                 c->Dispatch(kGroupsPerTile, parts[i].count, 1);
             }
             if (frame.reflecting)
             {
                 // A ray a pixel each run: a loop of them in the kernel took it from 51 temporaries to 69.
-                c->CSSetShader(reflect_cs_.Get(), nullptr, 0);
+                c->CSSetShader(reflect_kernel, nullptr, 0);
                 for (uint32_t ray = 0; ray < static_cast<uint32_t>(frame.reflect.params[3]); ray++)
                     c->Dispatch(kGroupsPerTile, parts[i].count, 1);
             }

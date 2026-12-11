@@ -152,6 +152,50 @@ float4 face_light_of(float3 q)
     return float4(light.x, light.y, light.z, float(shown_by));
 }
 
+#if ENHANCEMENTS_FACE_MATERIALS
+// Phase A of docs/genshin-path-tracer-world-design.md: the surface at q as the first face that shows it saw it, found as
+// face_light_of finds its face but at the materials' size (face_info.w): core/light.h's FaceMaterials words, the last the
+// depth's bits, all 0 where no face shows q, and with no materials up (face_info.w 0, as the Mac's kernel runs without them).
+uint4 face_material_of(float3 q)
+{
+    float4 p = float4(q.x, q.y, q.z, 1.0f);
+    float width = float(face_info.w & 0xFFFFu);
+    float height = float(face_info.w >> 16);
+    uint faces = face_info.w != 0u ? face_info.x : 0u;
+    LOOP for (uint i = 0u; i < faces; i++)
+    {
+        float w = dot(face_rows[i][3], p);
+        float column = (dot(face_rows[i][0], p) / w * 0.5f + 0.5f) * width;
+        float row = (0.5f - 0.5f * dot(face_rows[i][1], p) / w) * height;
+        if (w > 1.0e-3f && column >= 0.0f && column < width && row >= 0.0f && row < height)
+        {
+            uint2 at = uint2(uint(column), uint(row));
+            uint4 t = face_material_texel(i, at);
+            float4 c = float4((float(at.x) + 0.5f) / width * 2.0f - 1.0f, 1.0f - (float(at.y) + 0.5f) / height * 2.0f, asfloat(t.w), 1.0f);
+            float shown = 1.0f / dot(face_w[i], c);
+            if (asfloat(t.w) > 0.0f && abs(shown - w) <= max(0.05f, 0.01f * w))
+                return t;
+        }
+    }
+    return uint4(0u, 0u, 0u, 0u);
+}
+
+// An sRGB byte's linear value.
+float srgb_linear_of(uint stored)
+{
+    float c = float(stored & 255u) * (1.0f / 255.0f);
+    return c <= 0.04045f ? c * (1.0f / 12.92f) : pow((c + 0.055f) * (1.0f / 1.055f), 2.4f);
+}
+
+// The Mac's kernel counts the hits and their two albedos here (core/kernel.cpp); the GPU's does nothing.
+#ifndef FACE_MATERIAL_HIT
+#define FACE_MATERIAL_HIT(triangle_albedo, face_albedo, shown)
+#endif
+#define SHADE_N ns
+#else
+#define SHADE_N hn
+#endif
+
 struct GatherData
 {
     float4 light;       // this sample's light; w: 1 from a hit, 2 from the sky
@@ -348,6 +392,25 @@ GatherData gather_ray_of(GatherData r, float3 o, float3 d, float3 eye, uint seed
                 sunk = water_through_of(water_absorb_of(), max(level - q.y, 0.0f) / sun_down) * (1.0f - water_fresnel_of(sun_y));
             }
             float3 albedo = albedo_of(r1.w);
+#if ENHANCEMENTS_FACE_MATERIALS
+            // The surface a face saw here: its albedo, and its normal, which shades the hit while the ray leaves from the
+            // triangle's side, so no bounce starts under the surface. A hit no face shows keeps its triangle's.
+            float3 ns = hn;
+            uint4 surface_seen = face_material_of(q);
+            if (surface_seen.w != 0u)
+            {
+                float3 seen_albedo = float3(srgb_linear_of(surface_seen.x), srgb_linear_of(surface_seen.x >> 8), srgb_linear_of(surface_seen.x >> 16));
+                FACE_MATERIAL_HIT(albedo, seen_albedo, 1u);
+                albedo = seen_albedo;
+                float3 stored = float3(float(surface_seen.y & 1023u), float((surface_seen.y >> 10) & 1023u), float((surface_seen.y >> 20) & 1023u))
+                    * (2.0f / 1023.0f) + -1.0f;
+                float stored_length = length(stored);
+                if (stored_length > 1.0e-3f)
+                    ns = dot(stored, hn) < 0.0f ? -stored / stored_length : stored / stored_length;
+            }
+            else
+                FACE_MATERIAL_HIT(albedo, albedo, 0u);
+#endif
             uint cls = (r0.w >> 24) & 15u;
             bool card = cls == 1u || cls == 2u;
             // Leaves and grass reflect what the game shows of them: brightened toward 0.9 as the rest, a purple canopy cast
@@ -368,9 +431,9 @@ GatherData gather_ray_of(GatherData r, float3 o, float3 d, float3 eye, uint seed
             }
             // core/light.h keeps the rows from going below zero for any unit normal.
             float3 here = albedo * sunk * (XYZ(gather_ambient[0])
-                + XYZ(gather_ambient[1]) * hn.x
-                + XYZ(gather_ambient[2]) * hn.y
-                + XYZ(gather_ambient[3]) * hn.z);
+                + XYZ(gather_ambient[1]) * SHADE_N.x
+                + XYZ(gather_ambient[2]) * SHADE_N.y
+                + XYZ(gather_ambient[3]) * SHADE_N.z);
             float4 shown = face_light_of(q);
             if (pictures && shown.w > 0.5f)
             {
@@ -414,7 +477,7 @@ GatherData gather_ray_of(GatherData r, float3 o, float3 d, float3 eye, uint seed
                 {
                     float3 seen = XYZ(shown);
                     seen = float3(min(seen.x, kBrightestSource), min(seen.y, kBrightestSource), min(seen.z, kBrightestSource));
-                    float facing = card ? 0.5f : max(dot(hn, XYZ(gather_shade)), 0.0f);
+                    float facing = card ? 0.5f : max(dot(SHADE_N, XYZ(gather_shade)), 0.0f);
                     float lit = kSourceAbove * luminance_of(albedo * XYZ(gather_sun) * facing + ambient_here * gather_ambient[0].w + lamps);
                     float total = luminance_of(seen);
                     here = here + seen * (total > 0.0f ? max(1.0f - lit / total, 0.0f) : 0.0f);
@@ -423,7 +486,7 @@ GatherData gather_ray_of(GatherData r, float3 o, float3 d, float3 eye, uint seed
                 through = through * albedo;
                 // Vegetation and foliage take the sun on either side at the middle of the game's wrapped cosine, from the side
                 // that faces it.
-                float cosine = card ? 0.5f : dot(hn, XYZ(gather_shade));
+                float cosine = card ? 0.5f : dot(SHADE_N, XYZ(gather_shade));
                 direct = cosine > 0.0f && sun_cone.w > 0.0f ? XYZ(gather_sun) * cosine : float3(0.0f, 0.0f, 0.0f);
                 // The one shadow ray goes to the sun or to a traced light: one light, taken at random, weighed against the sun by
                 // their light here unshadowed (the light's times the count of lights), and what the ray finds is divided by the
@@ -435,7 +498,7 @@ GatherData gather_ray_of(GatherData r, float3 o, float3 d, float3 eye, uint seed
                 float2 u = float2(float(coin >> 8), float(hash32(coin) >> 8)) * (1.0f / 16777216.0f);
                 float count = float(light_info.x);
                 uint k = min(uint(u.y * count), light_info.x - 1u);
-                float geometry = light_info.x > 0u ? local_geometry_of(k, q, hn) * count : 0.0f;
+                float geometry = light_info.x > 0u ? local_geometry_of(k, q, SHADE_N) * count : 0.0f;
                 float weight = light_rows[k * 4u + 3u].y * geometry;
                 float total = share + weight;
                 if (total > 0.0f)
