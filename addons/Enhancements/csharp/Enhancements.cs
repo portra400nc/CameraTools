@@ -160,7 +160,7 @@ namespace CameraToolsEnhancements
 
     // ENHANCEMENTS_DOF_PLACE_* in enhancements.h: in the HDR scene at the bloom step, or on the back buffer after the ReShade
     // effects that read the depth buffer.
-    internal enum EnhancementsDofPlace : uint { Scene, Display }
+    internal enum EnhancementsDofPlace : uint { Scene, Display, Focus }
 
     // EnhancementsDepthOfField in enhancements.h, field for field; focus_point is FocusX and FocusY.
     [StructLayout(LayoutKind.Sequential)]

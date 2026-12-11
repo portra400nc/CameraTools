@@ -413,6 +413,13 @@ internal static class EnhancementsModelTests
                 && EnhancementsModel.DepthOfField(fresh.With(Enhancement.DepthOfField, 1f), inside with { Shot = ShotStage.Countdown }).Place == EnhancementsDofPlace.Scene
                 && EnhancementsModel.DepthOfField(fresh.With(Enhancement.DepthOfField, 1f), inside with { Shot = ShotStage.Capture }).Place == EnhancementsDofPlace.Display
                 && EnhancementsModel.Settings(fresh.With(Enhancement.DepthOfField, 1f), inside with { Shot = ShotStage.Capture }).DepthOfField is { Enabled: 1, Place: EnhancementsDofPlace.Display });
+            check("a lens-sampled capture before its samples runs the autofocus alone, and with them the gap fill in the scene",
+                EnhancementsModel.DepthOfField(fresh.With(Enhancement.DepthOfField, 1f), inside with { Shot = ShotStage.Capture, LensPending = true }) is
+                    { Enabled: 1, Place: EnhancementsDofPlace.Focus }
+                && EnhancementsModel.DepthOfField(fresh.With(Enhancement.DepthOfField, 1f), inside with { Shot = ShotStage.Countdown, LensPending = true }).Place
+                    == EnhancementsDofPlace.Scene
+                && EnhancementsModel.DepthOfField(fresh.With(Enhancement.DepthOfField, 1f), inside with { Shot = ShotStage.Capture, LensSampled = true, LensFill = 0.5f })
+                    .Place == EnhancementsDofPlace.Scene);
             check("outside the free camera the depth of field does not run", EnhancementsModel.DepthOfField(fresh.With(Enhancement.DepthOfField, 1f), outside).Enabled == 0);
             var softened = fresh.With(Enhancement.LensSoftness, 0.8f);
             check("the lens softness sends its radius in the free camera, with the depth of field and the master switch off, which the add-on's switch then holds on with every effect off",

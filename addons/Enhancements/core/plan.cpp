@@ -101,7 +101,8 @@ namespace enhancements
             && ENHANCEMENTS_FLARE_SOURCE_COUNT == static_cast<int>(FlareSource::count));
         static_assert(ENHANCEMENTS_FLARE_PLACE_DISPLAY == static_cast<int>(FlarePlace::display)
             && ENHANCEMENTS_FLARE_PLACE_COUNT == static_cast<int>(FlarePlace::count));
-        static_assert(ENHANCEMENTS_DOF_PLACE_DISPLAY == static_cast<int>(DofPlace::display) && ENHANCEMENTS_DOF_PLACE_COUNT == static_cast<int>(DofPlace::count));
+        static_assert(ENHANCEMENTS_DOF_PLACE_DISPLAY == static_cast<int>(DofPlace::display)
+            && ENHANCEMENTS_DOF_PLACE_FOCUS == static_cast<int>(DofPlace::focus) && ENHANCEMENTS_DOF_PLACE_COUNT == static_cast<int>(DofPlace::count));
         static_assert(ENHANCEMENTS_DIFFUSION_BLACK_MIST_EIGHTH == static_cast<int>(Diffusion::black_mist_eighth)
             && ENHANCEMENTS_DIFFUSION_BLACK_MIST_HALF == static_cast<int>(Diffusion::black_mist_half) && ENHANCEMENTS_DIFFUSION_COUNT == static_cast<int>(Diffusion::count));
         static_assert(sizeof(EnhancementsCamera) == 52 * sizeof(float));

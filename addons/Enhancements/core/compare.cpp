@@ -220,7 +220,7 @@ namespace enhancements
                 + number(d.blade_roundness) + '\t' + number(d.blade_rotation) + '\t' + number(d.spherical_aberration) + '\t' + number(d.cat_eye) + '\t'
                 + number(d.swirl) + '\t' + number(d.anamorphic) + '\t' + number(d.chromatic) + '\t' + std::to_string(d.samples) + '\t'
                 + number(d.highlight_threshold) + '\t' + number(d.highlight_gain) + '\t' + (d.scatter ? "1" : "0") + '\t' + number(d.bokeh_contrast) + '\t'
-                + (d.place == DofPlace::display ? "display" : "scene") + '\t' + number(d.eye_distance) + '\t' + number(d.eye_size) + '\t'
+                + (d.place == DofPlace::display ? "display" : d.place == DofPlace::focus ? "focus" : "scene") + '\t' + number(d.eye_distance) + '\t' + number(d.eye_size) + '\t'
                 + (l.enabled ? "1" : "0") + '\t' + (l.source == FlareSource::manual ? "manual" : "sun") + '\t' + number(l.position[0]) + '\t'
                 + number(l.position[1]) + '\t' + number(l.strength) + '\t' + number(l.arcs) + '\t' + number(l.ghosts) + '\t' + number(l.streaks) + '\t'
                 + number(l.glare) + '\t' + number(l.size) + '\t' + number(l.warmth) + '\t' + number(l.chromatic) + '\t' + number(l.visibility_seconds) + '\t' + number(l.filled_arcs) + '\t' + (l.place == FlarePlace::display ? "display" : "scene") + '\t' + number(l.rainbow) + '\t' + number(l.texture) + '\t'

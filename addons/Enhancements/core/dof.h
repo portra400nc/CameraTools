@@ -187,7 +187,7 @@ namespace enhancements
     enum class DofAtBloom : uint8_t
     {
         blur,       // the whole chain in the HDR scene: the scene place
-        focus,      // the autofocus only: the display place while the accumulator adds, whose frames are never shown
+        focus,      // the autofocus only: the focus place, and the display place while the accumulator adds, whose frames are never shown
         defer,      // the autofocus and a copy of the main depth, for the display's chain later in the frame
     };
     // shutter_presents: the frame's lens sample presents the shutter's average, the only shutter frame shown.
