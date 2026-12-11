@@ -293,13 +293,20 @@ namespace enhancements
         ComPtr<ID3D11UnorderedAccessView> old_reflect_uav_;
         ComPtr<ID3D11ShaderResourceView> old_reflect_srv_;
         // The anchor's and the view before's refracted rays, which move as the reflections do.
-        ComPtr<ID3D11Buffer> old_refract_, last_refract_;
-        ComPtr<ID3D11UnorderedAccessView> old_refract_uav_, last_refract_uav_;
-        ComPtr<ID3D11ShaderResourceView> old_refract_srv_, last_refract_srv_;
-        // An anchored move's copies of the view before it, whose samples fill what the anchor did not see.
-        ComPtr<ID3D11Buffer> last_history_, last_hit_, last_sky_, last_lights_, last_reflect_;
-        ComPtr<ID3D11UnorderedAccessView> last_history_uav_, last_hit_uav_, last_sky_uav_, last_lights_uav_, last_reflect_uav_;
-        ComPtr<ID3D11ShaderResourceView> last_history_srv_, last_hit_srv_, last_sky_srv_, last_lights_srv_, last_reflect_srv_;
+        ComPtr<ID3D11Buffer> old_refract_;
+        ComPtr<ID3D11UnorderedAccessView> old_refract_uav_;
+        ComPtr<ID3D11ShaderResourceView> old_refract_srv_;
+        // The view before an anchored move, whose samples fill what the anchor did not see: its source maps in the hole
+        // list's buffer name the anchor's pixel each of its pixels took, and these hold the samples of the rest
+        // (trace_carry.hlsli), carry_slots_ of them, copied before the move by carry_cs_. carry_map_ is the map the next
+        // move reads, of the two.
+        ComPtr<ID3D11ComputeShader> carry_cs_, carry_anchor_cs_;
+        ComPtr<ID3D11Buffer> carried_;
+        ComPtr<ID3D11UnorderedAccessView> carried_uav_;
+        ComPtr<ID3D11ShaderResourceView> carried_srv_;
+        uint32_t carry_slots_ = 0, carry_map_ = 0;
+        uint32_t carry_lists(uint32_t which) const;     // a word offset in the hole list's buffer: 0 the carried list, 1 and 2 the maps
+        bool write_reproject(const ReprojectConstants &constants);
         bool anchor(ID3D11ShaderResourceView *depth);
         std::optional<TraceKey> key_;           // what the samples started with
         std::optional<TraceConstants> started_constants_;   // the constants of the frame that started them, and its gather's,
@@ -350,7 +357,7 @@ namespace enhancements
         struct HolePace
         {
             uint32_t moves = 0, frames = 0;
-            uint64_t pixels = 0;
+            uint64_t pixels = 0, carried = 0, past = 0;     // pixels carried to the next move, and past the carried list's capacity
             double trace_ms = 0, rest_ms = 0, frame_ms = 0;
         };
         static constexpr uint32_t kHoleMoves = 64;
