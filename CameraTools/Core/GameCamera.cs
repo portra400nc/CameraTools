@@ -123,14 +123,14 @@ namespace CameraTools
 
         private static (CameraStateMgr manager, string path) Resolve()
         {
-            var controller = DHPNFMGLGGH.FCEOONOPENO.GKNMLJGMMGK();
-            string path = "GKNMLJGMMGK";
+            var controller = MCHNIBLMCJO.ELHPPHAMHMO.KGDEMEKKLCH();
+            string path = "KGDEMEKKLCH";
             if (controller == null)
             {
-                controller = DHPNFMGLGGH.FCEOONOPENO.IBLBAMNAFOC()?.FJIBMABNJKL;
-                path = "IBLBAMNAFOC.FJIBMABNJKL";
+                controller = MCHNIBLMCJO.ELHPPHAMHMO.MOEEDJLIDCH()?.INEPOOJDEGL;
+                path = "MOEEDJLIDCH.INEPOOJDEGL";
             }
-            return (controller?.NFHJDNEFJOH, path);
+            return (controller?.ENDJIINGIAC, path);
         }
     }
 }

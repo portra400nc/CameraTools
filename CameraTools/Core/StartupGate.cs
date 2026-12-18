@@ -8,7 +8,12 @@ namespace CameraTools
     // in case the button moves.
     internal static class StartupGate
     {
-        private const string StartButton = "/Canvas/Pages/LoginMainPage/GrpLogin/Center/BtnStart";
+        // 7.3 hides BtnStart and shows the start button under SwitchServer; older builds show BtnStart.
+        private static readonly string[] StartButtons =
+        [
+            "/Canvas/Pages/LoginMainPage/GrpLogin/Center/SwitchServer/BtnPressStart",
+            "/Canvas/Pages/LoginMainPage/GrpLogin/Center/BtnStart",
+        ];
         private const float LookInterval = 1f;
         private const float Fallback = 120f;
 
@@ -35,6 +40,12 @@ namespace CameraTools
         }
 
         // GameObject.Find also returns the button while the panel holding it is still hidden.
-        private static bool StartButtonShown() => GameObject.Find(StartButton) is { } button && button.activeInHierarchy;
+        private static bool StartButtonShown()
+        {
+            foreach (string path in StartButtons)
+                if (GameObject.Find(path) is { } button && button.activeInHierarchy)
+                    return true;
+            return false;
+        }
     }
 }

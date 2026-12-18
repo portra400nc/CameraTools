@@ -8,13 +8,13 @@ namespace CameraTools
     // Machinery in newer regions, such as Nod-Krai's and Snezhnaya's gears and wheels, turns on MonoLiteMachineGearAnim,
     // which samples a curve at a wall clock (the server's, the scene's or the local time) so every player sees the same
     // angle. Time.timeScale never reaches that clock, so a paused game kept them turning. The hook on the sampler
-    // (EHFMMPFPBOK.DHDFMAGKMOA, which inlines the clock read) holds those clocks back by the time the game speed took
+    // (FBNDCHJNCLG.EANAOJIOBAI, which inlines the clock read) holds those clocks back by the time the game speed took
     // away, so they follow the game's own time. At game speed 1 with no capture running, nothing is added to the lag.
     internal static class SceneClock
     {
-        private const int SampleRva = 0xBC523D0, ClockRva = 0xBC522B0;
-        private const string SampleBytes = "5657534883ec500f297c24400f297424", ClockBytes = "4883ec2889ca803dc2c4bff9000f85b5";
-        // EHFMMPFPBOK.GEGHDDNCOHM: Server 0, Local 1, Scene 2, Self 3. Self is the component's own stamp, which the
+        private const int SampleRva = 0xA35DBC0, ClockRva = 0xA35DD70;
+        private const string SampleBytes = "5657534883ec500f297c24400f297424", ClockBytes = "4883ec2889ca803d248236fb01740d85";
+        // FBNDCHJNCLG.FHCNOMEFDCN: Server 0, Local 1, Scene 2, Self 3. Self is the component's own stamp, which the
         // sampler reads as given.
         private const int Self = 3;
 

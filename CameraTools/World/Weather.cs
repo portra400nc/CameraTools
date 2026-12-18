@@ -1,8 +1,8 @@
 using MelonLoader;
 using MoleMole;
-using Climate = EFNOHOGBLMP;
-using WeatherManager = KFINCLCDAJA;
-using WeatherSource = KFINCLCDAJA.EKFAKPFJMKD;
+using Climate = BLLEFILAHJH;
+using WeatherManager = PGHNHLEJKGD;
+using WeatherSource = PGHNHLEJKGD.BCHNPKDIJKM;
 
 namespace CameraTools
 {
@@ -98,11 +98,11 @@ namespace CameraTools
 
         private static void Request(WeatherManager manager, EnviroSky sky, int index, string preset)
         {
-            var before = manager.KNKAEDIADAI();
-            bool accepted = manager.AGIAOBOKCMB(preset, Source, TransitionFirst, TransitionSecond, null, false);
+            var before = manager.HBDJEIIEPCC();
+            bool accepted = manager.BBIFFDINOGB(preset, Source, TransitionFirst, TransitionSecond, null, false);
             held = new Held(index, preset, manager.Pointer, sky.Pointer);
             Log($"asked for \"{preset}\" ({Options[index].Label}) under source {(int)Source} with ({TransitionFirst}, {TransitionSecond}); "
-                + $"returned {accepted}; manager climate {before} -> {manager.KNKAEDIADAI()}; sky heading to \"{sky.targetWeatherPresetName}\".");
+                + $"returned {accepted}; manager climate {before} -> {manager.HBDJEIIEPCC()}; sky heading to \"{sky.targetWeatherPresetName}\".");
         }
 
         private static void Clear()
@@ -116,10 +116,10 @@ namespace CameraTools
                 Log("back to the game's weather; no weather manager to clear.");
                 return;
             }
-            var before = manager.KNKAEDIADAI();
-            bool cleared = manager.ALKIOOLLMGB(Source, TransitionFirst);
+            var before = manager.HBDJEIIEPCC();
+            bool cleared = manager.FHALKHONMNK(Source, TransitionFirst);
             var sky = EnviroSky.Instance;
-            Log($"cleared source {(int)Source} with ({TransitionFirst}); returned {cleared}; manager climate {before} -> {manager.KNKAEDIADAI()}; "
+            Log($"cleared source {(int)Source} with ({TransitionFirst}); returned {cleared}; manager climate {before} -> {manager.HBDJEIIEPCC()}; "
                 + $"sky heading to \"{(sky != null ? sky.targetWeatherPresetName : "no sky")}\".");
         }
 
@@ -147,7 +147,7 @@ namespace CameraTools
             try
             {
                 var manager = Manager();
-                return manager != null && manager.KNKAEDIADAI() == Climate.CLIMATE_CLOUDY;
+                return manager != null && manager.HBDJEIIEPCC() == Climate.CLIMATE_CLOUDY;
             }
             catch (Exception e)
             {
@@ -163,12 +163,12 @@ namespace CameraTools
             {
                 var manager = Singleton<WeatherManager>._instance;
                 if (manager == null)
-                    CameraTools.LogOnce("Weather: Singleton<KFINCLCDAJA>._instance is null; no weather manager yet.");
+                    CameraTools.LogOnce("Weather: Singleton<PGHNHLEJKGD>._instance is null; no weather manager yet.");
                 return manager;
             }
             catch (Exception e)
             {
-                CameraTools.LogOnce($"Weather: Singleton<KFINCLCDAJA>._instance failed ({e.GetType().Name}: {e.Message}).");
+                CameraTools.LogOnce($"Weather: Singleton<PGHNHLEJKGD>._instance failed ({e.GetType().Name}: {e.Message}).");
                 return null;
             }
         }
