@@ -167,9 +167,13 @@ namespace CameraTools
     // only by the gap fill's share of the lens's CoC (LensFill) at the locked focus (LensFocus), so the copies of a point
     // the samples leave merge; then the add-on's depth of field stays off over the average. Before its samples begin
     // (LensPending), while it settles and a traced one converges, only the autofocus runs: none of those frames is saved,
-    // and the blur's 4K chain took 750 MB on the Deck, whose GPU memory comes out of the RAM the trace needs.
+    // and the blur's 4K chain took 750 MB on the Deck, whose GPU memory comes out of the RAM the trace needs. While its
+    // samples are added (LensSampling), each takes the lens softness, glare and diffusion filter in the scene, in HDR, and
+    // the average holds them, so they are off outside the samples: put on again over the average at the display as the
+    // shot was saved, they spread twice, and the depth of field's display textures pushed a 4K traced shot past the
+    // Deck's GPU memory.
     internal readonly record struct LensView(bool FreeCamera, float Aspect, int Miniature, ShotStage Shot, EyeSight? Eye = null, float GameSpeed = 1f,
-        bool LensSampled = false, float LensFill = 0f, float LensFocus = 0f, bool LensPending = false);
+        bool LensSampled = false, float LensFill = 0f, float LensFocus = 0f, bool LensPending = false, bool LensSampling = false);
 
     // One of Clouds' Types: its row's name, the shape rows it sets, and the stretch, volume cloud type and pattern it gives
     // the add-on, which have no rows, with Painted the Azurite pattern it falls back to (ProbePaintedClouds). Custom keeps
@@ -449,10 +453,11 @@ namespace CameraTools
             settings.Gather.Enabled = 0;
             settings.DepthOfField = DepthOfField(values, lens);
             // The lens softness, glare and diffusion filter are the lens's, so they hold with the depth of field switched off, while
-            // the free camera is on.
-            settings.LensSoftness.Radius = lens.FreeCamera ? values[Enhancement.LensSoftness] : 0f;
-            settings.LensGlare.Strength = lens.FreeCamera ? values[Enhancement.LensGlare] : 0f;
-            settings.LensGlare.Diffusion = lens.FreeCamera ? (EnhancementsDiffusion)(uint)values[Enhancement.DiffusionFilter] : EnhancementsDiffusion.None;
+            // the free camera is on. A lens-sampled shot's samples take them (LensView), so they are off over its average.
+            bool filters = lens.FreeCamera && (!lens.LensSampled || lens.LensSampling);
+            settings.LensSoftness.Radius = filters ? values[Enhancement.LensSoftness] : 0f;
+            settings.LensGlare.Strength = filters ? values[Enhancement.LensGlare] : 0f;
+            settings.LensGlare.Diffusion = filters ? (EnhancementsDiffusion)(uint)values[Enhancement.DiffusionFilter] : EnhancementsDiffusion.None;
             // Weather's look in place of the user's clouds, haziness and Haze effect, as the game's weather has it now.
             if (weather != null && WeatherRuns(values))
             {
@@ -686,7 +691,8 @@ namespace CameraTools
             dof.BokehContrast = values[Enhancement.BokehContrast];
             dof.Samples = lens.Shot != ShotStage.None ? ShotSamples : LiveSamples;
             // Live play and the countdown blur in the scene, so the HUD, the panel and the countdown's toast stay sharp.
-            dof.Place = lens.Shot != ShotStage.Capture ? EnhancementsDofPlace.Scene : lens.LensPending ? EnhancementsDofPlace.Focus : EnhancementsDofPlace.Display;
+            dof.Place = lens.Shot != ShotStage.Capture || lens.LensSampling ? EnhancementsDofPlace.Scene
+                : lens.LensPending ? EnhancementsDofPlace.Focus : EnhancementsDofPlace.Display;
             if (lens.LensSampled && lens.LensFill > 0f)
             {
                 // The gap fill: the lens's CoC times the fill is the CoC at the f-number over the fill. In the scene, so each

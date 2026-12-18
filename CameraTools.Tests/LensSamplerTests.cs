@@ -76,6 +76,20 @@ internal static class LensSamplerTests
             sampling.Enabled == 1 && MathF.Abs(sampling.FNumber - 2.8f / 0.0554f) < 1e-3f && sampling.FocusDistance == 15.6f && sampling.FocusSeconds == 0f
             && sampling.Place == EnhancementsDofPlace.Scene && sampling.Chromatic == 0f && sampling.CatEye == 0f && sampling.Scatter == 0
             && after.Enabled == 0 && plain.Enabled == 1 && plain.Place == EnhancementsDofPlace.Display && plain.Chromatic == 1f);
+        // A lens-sampled shot's samples each take the diffusion filter, glare and softness in the scene, in HDR; over their
+        // average the filters are off, or the save spread them a second time at the display.
+        var misted = on.With(Enhancement.DiffusionFilter, 2f).With(Enhancement.LensGlare, 0.5f).With(Enhancement.LensSoftness, 0.5f);
+        var misty = EnhancementsModel.Settings(misted, new LensView(true, 16f / 9f, 1, ShotStage.Capture, LensSampled: true, LensFill: 0.1108f,
+            LensFocus: 1.7f, LensSampling: true));
+        var unfilled = EnhancementsModel.Settings(misted, new LensView(true, 16f / 9f, 1, ShotStage.Capture, LensSampled: true, LensSampling: true));
+        var averaged = EnhancementsModel.Settings(misted, new LensView(true, 16f / 9f, 1, ShotStage.Capture, LensSampled: true));
+        var single = EnhancementsModel.Settings(misted, new LensView(true, 16f / 9f, 1, ShotStage.Capture));
+        check("a lens-sampled shot's samples take black mist 1/4, glare 0.5 and softness 0.5 in the scene, also with the gap fill off; its average takes none; a plain shot takes them at the display",
+            misty.LensGlare.Diffusion == EnhancementsDiffusion.BlackMistQuarter && misty.LensGlare.Strength == 0.5f && misty.LensSoftness.Radius == 0.5f
+            && misty.DepthOfField.Place == EnhancementsDofPlace.Scene
+            && unfilled.LensGlare.Diffusion == EnhancementsDiffusion.BlackMistQuarter && unfilled.DepthOfField.Enabled == 0 && unfilled.DepthOfField.Place == EnhancementsDofPlace.Scene
+            && averaged.LensGlare.Diffusion == EnhancementsDiffusion.None && averaged.LensGlare.Strength == 0f && averaged.LensSoftness.Radius == 0f
+            && single.LensGlare.Diffusion == EnhancementsDiffusion.BlackMistQuarter && single.DepthOfField.Place == EnhancementsDofPlace.Display);
         check("under spherical aberration 0.25 at focus 15 m, the center zone focuses at 13.33 m and the rim at 17.14 m, nearer and farther",
             MathF.Abs(LensSampler.ZoneFocus(15f, 0f, 0f, 0.25f) - 13.333f) < 1e-3f && MathF.Abs(LensSampler.ZoneFocus(15f, 0.6f, 0.8f, 0.25f) - 17.143f) < 1e-3f
             && LensSampler.ZoneFocus(15f, 0.6f, 0.8f, 0f) == 15f);
