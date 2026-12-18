@@ -271,6 +271,14 @@ float4 reflected_scene(float3 p, float3 r, float level)
             was_behind = false;
             continue;
         }
+        // A character is a thin thing in front of the water, never a deck: a ray far behind one passes behind it. Taken
+        // as meeting its unseen side, the water behind a character standing near the camera mirrored its clothes in
+        // dark streaks, which moved with every lens sample as the near character shifted against the far water.
+        if (behind > kSolid && character_at(pixel))
+        {
+            was_behind = false;
+            continue;
+        }
         if (was_behind)
             continue;
         was_behind = true;
