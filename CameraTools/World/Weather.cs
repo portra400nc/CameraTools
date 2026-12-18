@@ -139,22 +139,10 @@ namespace CameraTools
             }
         }
 
-        // Whether the climate shown is cloudy: the World tab's while it asks for one, else the game's.
-        public static bool Cloudy()
-        {
-            if (held != null)
-                return Options[held.Choice].Climate == Climate.CLIMATE_CLOUDY;
-            try
-            {
-                var manager = Manager();
-                return manager != null && manager.HBDJEIIEPCC() == Climate.CLIMATE_CLOUDY;
-            }
-            catch (Exception e)
-            {
-                CameraTools.LogOnce($"Weather: reading the climate failed ({e.GetType().Name}: {e.Message}).");
-                return false;
-            }
-        }
+        // Whether the World tab asks for a cloudy climate, which the game draws with the clear-sky preset. The game's own
+        // climate is not asked: the official server turns it cloudy for minutes at a time while the sky draws exactly as on
+        // a sunny day (2026-12-18, Mondstadt), and its Cloudy look replaced the user's clouds, whose Type then did nothing.
+        public static bool Cloudy() => held != null && Options[held.Choice].Climate == Climate.CLIMATE_CLOUDY;
 
         // The stored instance, not Instance, which may create a second manager when there is none.
         private static WeatherManager Manager()
