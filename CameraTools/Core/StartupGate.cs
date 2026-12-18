@@ -8,7 +8,8 @@ namespace CameraTools
     // in case the button moves.
     internal static class StartupGate
     {
-        // 7.3 hides BtnStart and shows the start button under SwitchServer; older builds show BtnStart.
+        // The official server first shows SwitchServer/BtnPressStart, which starts its verification, and BtnStart after it.
+        // Solace verifies at once and shows only BtnStart.
         private static readonly string[] StartButtons =
         [
             "/Canvas/Pages/LoginMainPage/GrpLogin/Center/SwitchServer/BtnPressStart",
