@@ -113,15 +113,7 @@ namespace CameraTools
                     CharacterWorld = null;
                     Openness.Reset();
                 }
-                if (sky != null && sky.Pointer == fogOffIn)
-                {
-                    sky.SetFogEnable(true, FogOwner);
-                    Log("the game's fog is back.");
-                }
-                fogOffIn = IntPtr.Zero;
-                Release();
-                Sky = null;
-                Light = null;
+                Stop();
                 return;
             }
             if (sky.Pointer != fogOffIn)
@@ -196,6 +188,23 @@ namespace CameraTools
             LampLight = lamps;
             SkyOpenness = open;
             Enhancements.SetCelestial(bodies);
+        }
+
+        // Gives the game back its fog and its main light: when the physical sky stops, and when CameraTools unloads. The sky
+        // keeps its fog off while any owner is in its set, and a copy of CameraTools loaded after this one has an owner of
+        // its own: left in, this copy's owner kept the fog off for good after a hot reload.
+        public static void Stop()
+        {
+            var sky = EnviroSky.Instance;
+            if (sky != null && sky.Pointer == fogOffIn)
+            {
+                sky.SetFogEnable(true, FogOwner);
+                Log("the game's fog is back.");
+            }
+            fogOffIn = IntPtr.Zero;
+            Release();
+            Sky = null;
+            Light = null;
         }
 
         // Moon day: the day of the moon's cycle from the new moon, 0 to MoonDays - 1, from where the moon stands against the

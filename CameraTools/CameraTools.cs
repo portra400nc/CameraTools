@@ -71,6 +71,7 @@ namespace CameraTools
             SetFreecam(false);
             // The HUD shows again only in a frame's update, and the old copy gets no more frames.
             GameHud.Update(false);
+            NightSky.Stop();
             if (preCull != null)
                 Camera.onPreCull = Camera.onPreCull - preCull;
             if (willRender != null)
