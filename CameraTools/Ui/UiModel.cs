@@ -767,7 +767,6 @@ namespace CameraTools
             new ToggleRow("Path traced lighting", () => EnhancementsShot.Enabled, on => EnhancementsShot.Enabled = on,
                 () => CameraToolsEnhancements.Enhancements.Connected)
             {
-                Shown = () => EnhancementsShot.Shown,
                 Detail = () => "Pauses the game and traces the light before saving",
             },
             new ChoiceRow("Bounce method", new[] { "Hybrid", "Physical" }, () => (int)EnhancementsShot.BounceMethod,

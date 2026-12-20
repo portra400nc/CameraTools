@@ -70,7 +70,8 @@ namespace CameraTools
         // The scene of the last traced shot, while the next one may use it again.
         private static SceneFacts? kept;
 
-        private static MelonPreferences_Entry<bool> shown;
+        // Whether the Live path tracing row is unlocked.
+        private static MelonPreferences_Entry<bool> liveTraceShown;
         private static readonly PadButtons[] Sequence =
         {
             PadButtons.DpadUp, PadButtons.DpadUp, PadButtons.DpadDown, PadButtons.DpadDown,
@@ -84,8 +85,7 @@ namespace CameraTools
         // Each press with the game speed from before it: the arrow keys and the d-pad also change the speed.
         private static readonly List<(PadButtons Pad, float Speed, float LastSpeed)> entered = new();
 
-        // Whether the Path traced lighting row is in the ReShade tab. Off, the traced shot is off too.
-        public static bool Shown => shown.Value;
+        public static bool LiveTraceShown => liveTraceShown.Value;
 
         public static bool SaveScene
         {
@@ -100,7 +100,7 @@ namespace CameraTools
         // The Path traced lighting row.
         public static bool Enabled
         {
-            get => shown.Value && enabled.Value;
+            get => enabled.Value;
             set
             {
                 enabled.Value = value;
@@ -239,11 +239,12 @@ namespace CameraTools
         // The shot captures or traces: no time limit holds meanwhile.
         public static bool Busy => run is { Phase: ShotPhase.Requesting or ShotPhase.Capturing or ShotPhase.Tracing or ShotPhase.Finishing };
 
-        // Over the plain free camera, as the screenshot hotkey reads: the arrow keys or the d-pad, in order. speed and
-        // lastSpeed are the game speed before this frame's hotkeys, which the sequence puts back once it is complete.
+        // Over the plain free camera, as the screenshot hotkey reads: the arrow keys or the d-pad, in order, unlock the Live
+        // path tracing row. speed and lastSpeed are the game speed before this frame's hotkeys, which the sequence puts back
+        // once it is complete.
         public static void ReadSequence(float speed, float lastSpeed)
         {
-            if (shown.Value)
+            if (liveTraceShown.Value)
                 return;
             if (!freecamActive || Controls.TextCapture || CameraUi.PanelOpen || Lights.Moving || Posing.Editing || Posing.Moving || Posing.Reaching
                 || !PathPlayback.Idle || !ReplayPlayer.Idle || !ReplayRecorder.Idle)
@@ -264,16 +265,16 @@ namespace CameraTools
                 Time.timeScale = entered[0].Speed;
                 lastTimeScale = entered[0].LastSpeed;
                 entered.Clear();
-                shown.Value = true;
+                liveTraceShown.Value = true;
                 MelonPreferences.Save();
-                CameraUi.Toast("Path tracer unlocked.", whileHidden: true);
+                CameraUi.Toast("Live path tracing unlocked.", whileHidden: true);
                 return;
             }
         }
 
         public static void Load()
         {
-            shown = MelonPreferences.CreateCategory("CameraToolsEnhancements").CreateEntry("TracedShotShown", false, dont_save_default: true);
+            liveTraceShown = MelonPreferences.CreateCategory("CameraToolsEnhancements").CreateEntry("LiveTraceShown", false, dont_save_default: true);
             enabled = MelonPreferences.CreateCategory("CameraToolsEnhancements").CreateEntry("TracedShot", false,
                 description: "Light the screenshot with the Enhancements add-on's path tracer: the shot pauses the game, captures the scene around "
                     + "the camera and waits for the traced lighting. Needs CameraToolsEnhancements.addon64.");
