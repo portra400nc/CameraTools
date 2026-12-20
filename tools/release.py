@@ -24,6 +24,7 @@ BUILT = [
     REPO / "CameraTools/bin/Release/CameraTools.pdb",
     REPO / "addons/ReShadeBridge/bin/CameraToolsReShadeBridge.addon64",
     REPO / "addons/Enhancements/bin/CameraToolsEnhancements.addon64",
+    REPO / "addons/Enhancements/bin/CameraToolsEnhancementsImpl.dll",
 ]
 
 

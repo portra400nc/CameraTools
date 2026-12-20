@@ -81,11 +81,11 @@ This mod requires a [custom build of MelonLoader](https://github.com/portra400nc
 
 1. Download the latest release from the [Releases](https://github.com/portra400nc/CameraTools/releases) page.
 2. Copy `CameraTools.dll` into MelonLoader's `Mods` folder.
-3. Optional, with ReShade: copy `CameraToolsReShadeBridge.addon64` and `CameraToolsEnhancements.addon64` into the folder ReShade loads add-ons from: `reshade-shaders/Addons`, or the folder that `AddonPath` in `ReShade.ini` names.
+3. Optional, with ReShade: copy `CameraToolsReShadeBridge.addon64`, `CameraToolsEnhancements.addon64` and `CameraToolsEnhancementsImpl.dll` into the folder ReShade loads add-ons from: `reshade-shaders/Addons`, or the folder that `AddonPath` in `ReShade.ini` names.
    To render videos, also copy `ffmpeg.exe` into `Mods/CameraTools`.
 4. Start the game, load into the world, and press <kbd>Insert</kbd> or <kbd>L3</kbd>+<kbd>R3</kbd>. See [Getting started](#getting-started).
 
-Take all three files from the same release. CameraTools checks each add-on's version, and if one does not match, the tab that needs it says which version it found and which it needs. Without ReShade and the add-ons, the free camera, paths, replays, lights and posing still work.
+Take all four files from the same release. CameraTools checks each add-on's version, and if one does not match, the tab that needs it says which version it found and which it needs. Without ReShade and the add-ons, the free camera, paths, replays, lights and posing still work.
 
 To update, replace the files with the ones from the new release. To uninstall, delete them. Your settings stay in `UserData/MelonPreferences.cfg`, and your camera paths, lights and poses in `UserData/CameraTools/`.
 
