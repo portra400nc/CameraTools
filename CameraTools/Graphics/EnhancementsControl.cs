@@ -113,11 +113,11 @@ namespace CameraTools
                         Shown = shown, Sub = true,
                     },
                 };
-                // Last in Experimental features, once the hidden traced shot is unlocked.
+                // Last in Experimental features, once the live path tracing row is unlocked.
                 if (field.Id == Enhancement.WeatherRain)
                     yield return new ToggleRow("Live path tracing", () => LiveTrace.On, on => { if (on != LiveTrace.On) LiveTrace.Toggle(); })
                     {
-                        Shown = () => !Folded && !ExperimentalFolded && EnhancementsShot.Shown,
+                        Shown = () => !Folded && !ExperimentalFolded && EnhancementsShot.LiveTraceShown,
                         Detail = () => LiveTrace.On ? "Traced light that follows the camera" : "Pause the game to start",
                     };
                 if (field.Id == Enhancement.NightBrightness)

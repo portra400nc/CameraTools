@@ -1,8 +1,8 @@
 using MelonLoader;
 using MoleMole;
-using Climate = EFNOHOGBLMP;
-using WeatherManager = KFINCLCDAJA;
-using WeatherSource = KFINCLCDAJA.EKFAKPFJMKD;
+using Climate = BLLEFILAHJH;
+using WeatherManager = PGHNHLEJKGD;
+using WeatherSource = PGHNHLEJKGD.BCHNPKDIJKM;
 
 namespace CameraTools
 {
@@ -98,11 +98,11 @@ namespace CameraTools
 
         private static void Request(WeatherManager manager, EnviroSky sky, int index, string preset)
         {
-            var before = manager.KNKAEDIADAI();
-            bool accepted = manager.AGIAOBOKCMB(preset, Source, TransitionFirst, TransitionSecond, null, false);
+            var before = manager.HBDJEIIEPCC();
+            bool accepted = manager.BBIFFDINOGB(preset, Source, TransitionFirst, TransitionSecond, null, false);
             held = new Held(index, preset, manager.Pointer, sky.Pointer);
             Log($"asked for \"{preset}\" ({Options[index].Label}) under source {(int)Source} with ({TransitionFirst}, {TransitionSecond}); "
-                + $"returned {accepted}; manager climate {before} -> {manager.KNKAEDIADAI()}; sky heading to \"{sky.targetWeatherPresetName}\".");
+                + $"returned {accepted}; manager climate {before} -> {manager.HBDJEIIEPCC()}; sky heading to \"{sky.targetWeatherPresetName}\".");
         }
 
         private static void Clear()
@@ -116,10 +116,10 @@ namespace CameraTools
                 Log("back to the game's weather; no weather manager to clear.");
                 return;
             }
-            var before = manager.KNKAEDIADAI();
-            bool cleared = manager.ALKIOOLLMGB(Source, TransitionFirst);
+            var before = manager.HBDJEIIEPCC();
+            bool cleared = manager.FHALKHONMNK(Source, TransitionFirst);
             var sky = EnviroSky.Instance;
-            Log($"cleared source {(int)Source} with ({TransitionFirst}); returned {cleared}; manager climate {before} -> {manager.KNKAEDIADAI()}; "
+            Log($"cleared source {(int)Source} with ({TransitionFirst}); returned {cleared}; manager climate {before} -> {manager.HBDJEIIEPCC()}; "
                 + $"sky heading to \"{(sky != null ? sky.targetWeatherPresetName : "no sky")}\".");
         }
 
@@ -139,22 +139,10 @@ namespace CameraTools
             }
         }
 
-        // Whether the climate shown is cloudy: the World tab's while it asks for one, else the game's.
-        public static bool Cloudy()
-        {
-            if (held != null)
-                return Options[held.Choice].Climate == Climate.CLIMATE_CLOUDY;
-            try
-            {
-                var manager = Manager();
-                return manager != null && manager.KNKAEDIADAI() == Climate.CLIMATE_CLOUDY;
-            }
-            catch (Exception e)
-            {
-                CameraTools.LogOnce($"Weather: reading the climate failed ({e.GetType().Name}: {e.Message}).");
-                return false;
-            }
-        }
+        // Whether the World tab asks for a cloudy climate, which the game draws with the clear-sky preset. The game's own
+        // climate is not asked: the official server turns it cloudy for minutes at a time while the sky draws exactly as on
+        // a sunny day (2026-12-18, Mondstadt), and its Cloudy look replaced the user's clouds, whose Type then did nothing.
+        public static bool Cloudy() => held != null && Options[held.Choice].Climate == Climate.CLIMATE_CLOUDY;
 
         // The stored instance, not Instance, which may create a second manager when there is none.
         private static WeatherManager Manager()
@@ -163,12 +151,12 @@ namespace CameraTools
             {
                 var manager = Singleton<WeatherManager>._instance;
                 if (manager == null)
-                    CameraTools.LogOnce("Weather: Singleton<KFINCLCDAJA>._instance is null; no weather manager yet.");
+                    CameraTools.LogOnce("Weather: Singleton<PGHNHLEJKGD>._instance is null; no weather manager yet.");
                 return manager;
             }
             catch (Exception e)
             {
-                CameraTools.LogOnce($"Weather: Singleton<KFINCLCDAJA>._instance failed ({e.GetType().Name}: {e.Message}).");
+                CameraTools.LogOnce($"Weather: Singleton<PGHNHLEJKGD>._instance failed ({e.GetType().Name}: {e.Message}).");
                 return null;
             }
         }

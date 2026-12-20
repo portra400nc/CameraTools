@@ -20,7 +20,7 @@ namespace CameraTools
                 foreach (var type in new[]
                 {
                     typeof(Mathf), typeof(Matrix4x4), typeof(Vector2), typeof(Cursor), typeof(GL), typeof(CinemachineBrain),
-                    typeof(MiHoYoLodLoader), typeof(CameraStateMgr), typeof(BGMCJLBBGJF),
+                    typeof(MiHoYoLodLoader), typeof(CameraStateMgr), typeof(HHIKNMLNICD),
                 })
                     RuntimeHelpers.RunClassConstructor(type.TypeHandle);
             }),

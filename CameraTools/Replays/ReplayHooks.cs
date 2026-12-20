@@ -30,15 +30,16 @@ namespace CameraTools
     // stub at the world origin.
     internal sealed class LineMesh
     {
-        public byte[] Triangles, Positions, Normals, Uv0, Colors, Uv1;
-        public int TriangleCount, PositionCount, NormalCount, Uv0Count, ColorCount, Uv1Count;
+        public byte[] Triangles, Positions, Normals, Uv0, Colors, Uv1, Tangents;
+        public int TriangleCount, PositionCount, NormalCount, Uv0Count, ColorCount, Uv1Count, TangentCount;
         private Il2CppStructArray<ushort> triangles;
         private Il2CppStructArray<Vector3> positions, normals;
         private Il2CppStructArray<Vector2> uv0, uv1;
         private Il2CppStructArray<Color32> colors;
+        private Il2CppStructArray<Vector4> tangents;
 
         public static LineMesh Read(IntPtr triangles, int triangleCount, IntPtr positions, int positionCount, IntPtr normals, int normalCount,
-            IntPtr uv0, int uv0Count, IntPtr colors, int colorCount, IntPtr uv1, int uv1Count) => new()
+            IntPtr uv0, int uv0Count, IntPtr colors, int colorCount, IntPtr uv1, int uv1Count, IntPtr tangents, int tangentCount) => new()
         {
             Triangles = Bytes(triangles, triangleCount, 2), TriangleCount = triangleCount,
             Positions = Bytes(positions, positionCount, 12), PositionCount = positionCount,
@@ -46,6 +47,7 @@ namespace CameraTools
             Uv0 = Bytes(uv0, uv0Count, 8), Uv0Count = uv0Count,
             Colors = Bytes(colors, colorCount, 4), ColorCount = colorCount,
             Uv1 = Bytes(uv1, uv1Count, 8), Uv1Count = uv1Count,
+            Tangents = Bytes(tangents, tangentCount, 16), TangentCount = tangentCount,
         };
 
         // An IL2CPP array's length sits at +0x18 and its elements from +0x20; count can be less than the length.
@@ -78,9 +80,10 @@ namespace CameraTools
             uv0 ??= Array<Vector2>(Uv0, 8);
             colors ??= Array<Color32>(Colors, 4);
             uv1 ??= Array<Vector2>(Uv1, 8);
+            tangents ??= Array<Vector4>(Tangents, 16);
             line.SetCustomMeshDataWithSize(triangles, triangles == null ? 0 : TriangleCount, positions, positions == null ? 0 : PositionCount,
                 normals, normals == null ? 0 : NormalCount, uv0, uv0 == null ? 0 : Uv0Count, colors, colors == null ? 0 : ColorCount,
-                uv1, uv1 == null ? 0 : Uv1Count);
+                uv1, uv1 == null ? 0 : Uv1Count, tangents, tangents == null ? 0 : TangentCount);
         }
     }
 
@@ -108,45 +111,45 @@ namespace CameraTools
 
         public static readonly Setter[] Setters =
         {
-            new("set_useHIZAABBScale", 0x145E770, "48895c2408574883ec200fb6fa488bd9", false),
-            new("set_perObjectHIZBoundScale", 0x145E7B0, "40534883ec300f297424200f28f1488b", true),
-            new("set_skipGPUCulling", 0x145E820, "48895c2408574883ec200fb6fa488bd9", false),
-            new("set_enableBlockFlare", 0x145E870, "48895c2408574883ec200fb6fa488bd9", false),
-            new("set_useSpecialOrderWhenInSortingGroup", 0x145E8C0, "48895c2408574883ec200fb6fa488bd9", false),
-            new("set_kodamaShadowVisibilityMask", 0x145E910, "48895c2408574883ec208bfa488bd948", false),
-            new("set_forceDisableEarlyZ", 0x145E960, "48895c2408574883ec200fb6fa488bd9", false),
-            new("set_inWaterShadowCullingOption", 0x145E9E0, "48895c2408574883ec208bfa488bd948", false),
-            new("set_streamingUseHighestMip", 0x145F0A0, "48895c2408574883ec200fb6fa488bd9", false),
-            new("set_receiveDecals", 0x145FB10, "48895c2408574883ec200fb6fa488bd9", false),
-            new("set_enableDither", 0x145FBD0, "48895c2408574883ec200fb6fa488bd9", false),
-            new("set_matLayer", 0x145FC50, "48895c2408574883ec208bfa488bd948", false),
-            new("set_cullingBoundGroupID", 0x145FCC0, "48895c2408574883ec208bfa488bd948", false),
-            new("set_customeRenderingObjectID", 0x145FD10, "48895c2408574883ec208bfa488bd948", false),
-            new("set_perObjectShadowGroupID", 0x145FD90, "48895c2408574883ec208bfa488bd948", false),
-            new("set_characterGroupID", 0x145FDE0, "48895c2408574883ec208bfa488bd948", false),
-            new("set_characterGroupRendererType", 0x145FE50, "48895c2408574883ec208bfa488bd948", false),
-            new("set_allowHalfResolution", 0x145FED0, "48895c2408574883ec200fb6fa488bd9", false),
-            new("set_enableDragonizeOutline", 0x145FF20, "48895c2408574883ec200fb6fa488bd9", false),
-            new("set_enableBrowStencilDraw", 0x145FF70, "48895c2408574883ec200fb6fa488bd9", false),
-            new("set_viewDistanceRatio", 0x145FFF0, "40534883ec300f297424200f28f1488b", true),
-            new("set_enableReflectionAndRefraction", 0x1460030, "48895c2408574883ec200fb6fa488bd9", false),
-            new("set_disableShadowRendering", 0x1460080, "48895c2408574883ec200fb6fa488bd9", false),
-            new("set_reflectionAndRefractionMode", 0x14600D0, "48895c2408574883ec208bda488bf948", false),
-            new("set_enableRenderToReflectionAndRefractionTexture", 0x1460120, "48895c2408574883ec200fb6fa488bd9", false),
-            new("set_renderDecalAfterLocalLightMobile", 0x1460170, "48895c2408574883ec200fb6fa488bd9", false),
-            new("set_enablePerMaterialCustomPropBatching", 0x14601C0, "48895c2408574883ec200fb6fa488bd9", false),
-            new("set_useScaledThreshForWaterTextures", 0x1460210, "48895c2408574883ec200fb6fa488bd9", false),
-            new("set_enableRenderingObjectMask", 0x1460260, "48895c2408574883ec200fb6fa488bd9", false),
-            new("set_renderingObjectMaskMode", 0x14602C0, "48895c2408574883ec208bfa488bd948", false),
-            new("set_renderingObjectBehindOccMode", 0x1460320, "48895c2408574883ec208bda488bf948", false),
-            new("set_disableOutputDepthWithSSR", 0x1460390, "48895c2408574883ec200fb6fa488bd9", false),
-            new("set_castHeightfieldDeformation", 0x14603E0, "48895c2408574883ec200fb6fa488bd9", false),
-            new("set_receiveHeightfieldDeformation", 0x1460430, "48895c2408574883ec200fb6fa488bd9", false),
-            new("set_perObjectShadowZExtendScale", 0x1460480, "40534883ec400f297424300f28f1488b", true),
+            new("set_useHIZAABBScale", 0x4E9030, "48895c2408574883ec200fb6fa488bd9", false),
+            new("set_perObjectHIZBoundScale", 0x4E8FF0, "40534883ec300f297424200f28f1488b", true),
+            new("set_skipGPUCulling", 0x4DC390, "48895c2408574883ec200fb6fa488bd9", false),
+            new("set_enableBlockFlare", 0xFC34B0, "48895c2408574883ec200fb6fa488bd9", false),
+            new("set_useSpecialOrderWhenInSortingGroup", 0xFC3500, "48895c2408574883ec200fb6fa488bd9", false),
+            new("set_kodamaShadowVisibilityMask", 0x4B9110, "48895c2408574883ec208bfa488bd948", false),
+            new("set_forceDisableEarlyZ", 0x4DB520, "48895c2408574883ec200fb6fa488bd9", false),
+            new("set_inWaterShadowCullingOption", 0x4E91C0, "48895c2408574883ec208bfa488bd948", false),
+            new("set_streamingUseHighestMip", 0xFC36C0, "48895c2408574883ec200fb6fa488bd9", false),
+            new("set_receiveDecals", 0x4DB4D0, "48895c2408574883ec200fb6fa488bd9", false),
+            new("set_enableDither", 0x4DBC80, "48895c2408574883ec200fb6fa488bd9", false),
+            new("set_matLayer", 0x4DB330, "48895c2408574883ec208bfa488bd948", false),
+            new("set_cullingBoundGroupID", 0x4DB250, "48895c2408574883ec208bfa488bd948", false),
+            new("set_customeRenderingObjectID", 0x4DAFE0, "48895c2408574883ec208bfa488bd948", false),
+            new("set_perObjectShadowGroupID", 0x4DAF60, "48895c2408574883ec208bfa488bd948", false),
+            new("set_characterGroupID", 0x4DB2A0, "48895c2408574883ec208bfa488bd948", false),
+            new("set_characterGroupRendererType", 0x4DB590, "48895c2408574883ec208bfa488bd948", false),
+            new("set_allowHalfResolution", 0x4DB2E0, "48895c2408574883ec200fb6fa488bd9", false),
+            new("set_enableDragonizeOutline", 0xFC3A40, "48895c2408574883ec200fb6fa488bd9", false),
+            new("set_enableBrowStencilDraw", 0x4DBAE0, "48895c2408574883ec200fb6fa488bd9", false),
+            new("set_viewDistanceRatio", 0x4DB5D0, "40534883ec300f297424200f28f1488b", true),
+            new("set_enableReflectionAndRefraction", 0x4DB720, "48895c2408574883ec200fb6fa488bd9", false),
+            new("set_disableShadowRendering", 0x4E9210, "48895c2408574883ec200fb6fa488bd9", false),
+            new("set_reflectionAndRefractionMode", 0xFC3A90, "48895c2408574883ec208bda488bf948", false),
+            new("set_enableRenderToReflectionAndRefractionTexture", 0x4DB950, "48895c2408574883ec200fb6fa488bd9", false),
+            new("set_renderDecalAfterLocalLightMobile", 0x4DC3E0, "48895c2408574883ec200fb6fa488bd9", false),
+            new("set_enablePerMaterialCustomPropBatching", 0x4DAC10, "48895c2408574883ec200fb6fa488bd9", false),
+            new("set_useScaledThreshForWaterTextures", 0x4DC430, "48895c2408574883ec200fb6fa488bd9", false),
+            new("set_enableRenderingObjectMask", 0xFC3AE0, "48895c2408574883ec200fb6fa488bd9", false),
+            new("set_renderingObjectMaskMode", 0xFC3B40, "48895c2408574883ec208bda488bf948", false),
+            new("set_renderingObjectBehindOccMode", 0xFC3BA0, "48895c2408574883ec208bda488bf948", false),
+            new("set_disableOutputDepthWithSSR", 0xFC3C10, "48895c2408574883ec200fb6fa488bd9", false),
+            new("set_castHeightfieldDeformation", 0x4DAE70, "48895c2408574883ec200fb6fa488bd9", false),
+            new("set_receiveHeightfieldDeformation", 0x4DAEC0, "48895c2408574883ec200fb6fa488bd9", false),
+            new("set_perObjectShadowZExtendScale", 0xFC3C60, "40534883ec300f297424200f28f1488b", true),
             // Genshin's LineRenderer: whether it draws a mesh the game gives it instead of its points, and how.
-            new("LineRenderer.set_useCustomMeshData", 0x1460AA0, "48895c2408574883ec200fb6fa488bd9", false),
-            new("LineRenderer.set_customUVMode", 0x1460AE0, "48895c2408574883ec208bfa488bd948", false),
-            new("LineRenderer.set_customAddSegmentNum", 0x1460B20, "48895c2408574883ec208bfa488bd948", false),
+            new("LineRenderer.set_useCustomMeshData", 0x4C8EB0, "48895c2408574883ec200fb6fa488bd9", false),
+            new("LineRenderer.set_customUVMode", 0xFC3FA0, "48895c2408574883ec208bfa488bd948", false),
+            new("LineRenderer.set_customAddSegmentNum", 0x4C84B0, "48895c2408574883ec208bfa488bd948", false),
         };
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate void IntSetter(IntPtr self, int value);
@@ -314,7 +317,8 @@ namespace CameraTools
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate void KeywordIdCall(IntPtr self, int id, byte didModify);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate void CustomCall(IntPtr self, int id, float value, byte updateHash);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate void LineMeshCall(IntPtr self, IntPtr triangles, int triangleCount, IntPtr positions,
-            int positionCount, IntPtr normals, int normalCount, IntPtr uv0, int uv0Count, IntPtr colors, int colorCount, IntPtr uv1, int uv1Count);
+            int positionCount, IntPtr normals, int normalCount, IntPtr uv0, int uv0Count, IntPtr colors, int colorCount, IntPtr uv1, int uv1Count,
+            IntPtr tangents, int tangentCount);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate void CustomPointerCall(IntPtr self, int id, IntPtr value, byte updateHash);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate void MaterialFloatCall(IntPtr self, int material, int id, float value, byte updateHash);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate void MaterialPointerCall(IntPtr self, int material, int id, IntPtr value, byte updateHash);
@@ -382,7 +386,7 @@ namespace CameraTools
             try
             {
                 var bytes = new byte[16];
-                Marshal.Copy(GetModuleHandleW("GenshinImpact.exe") + 0x144F840, bytes, 0, bytes.Length);
+                Marshal.Copy(GetModuleHandleW("GenshinImpact.exe") + 0x4CAEE0, bytes, 0, bytes.Length);
                 return Convert.ToHexString(bytes).ToLowerInvariant() == "48895c2408574883ec300f297424200f";
             }
             catch
@@ -416,7 +420,7 @@ namespace CameraTools
                         Add(new Raw { Self = self, Kind = CallKind.RendererSet, Id = index, Int = value });
                     }, report)));
             }
-            enableProperty = Hook<EnableCall>(module, 0x145F9C0, "48895c241048896c2418488974242057", "SetRenderersEnableProperty", (renderers, enable) =>
+            enableProperty = Hook<EnableCall>(module, 0x4DA8C0, "48895c241048896c2418488974242057", "SetRenderersEnableProperty", (renderers, enable) =>
             {
                 enableProperty.Trampoline(renderers, enable);
                 foreach (var renderer in Elements(renderers))
@@ -426,7 +430,7 @@ namespace CameraTools
                     Add(new Raw { Self = renderer, Kind = CallKind.EnableProperty, Int = enable });
                 }
             }, report);
-            enablePropertyArray = Hook<EnableArrayCall>(module, 0x145FA40, "48896c24184889742420574883ec2048", "SetRenderersEnablePropertyArray", (renderers, enables) =>
+            enablePropertyArray = Hook<EnableArrayCall>(module, 0x4DAB30, "48896c24184889742420574883ec2048", "SetRenderersEnablePropertyArray", (renderers, enables) =>
             {
                 enablePropertyArray.Trampoline(renderers, enables);
                 int i = 0;
@@ -441,27 +445,27 @@ namespace CameraTools
             }, report);
             settable.Add(("SetRenderersEnableProperty", enableProperty));
             settable.Add(("SetRenderersEnablePropertyArray", enablePropertyArray));
-            setFloat = Hook<FloatCall>(module, 0x144F840, "48895c2408574883ec300f297424200f", "SetFloat", (self, id, value) =>
+            setFloat = Hook<FloatCall>(module, 0x4CAEE0, "48895c2408574883ec300f297424200f", "SetFloat", (self, id, value) =>
             {
                 setFloat.Trampoline(self, id, value);
                 Add(new Raw { Self = self, Kind = CallKind.Float, Id = id, Value = new Vector4(value, 0, 0, 0) });
             }, report);
-            setInt = Hook<IntCall>(module, 0x144F890, "48895c24084889742410574883ec2041", "SetInt", (self, id, value) =>
+            setInt = Hook<IntCall>(module, 0x4CB410, "48895c24084889742410574883ec2041", "SetInt", (self, id, value) =>
             {
                 setInt.Trampoline(self, id, value);
                 Add(new Raw { Self = self, Kind = CallKind.Int, Id = id, Value = new Vector4(value, 0, 0, 0) });
             }, report);
-            setColor = Hook<PointerCall>(module, 0x144F8E0, "48895c24084889742410574883ec2049", "SetColor", (self, id, value) =>
+            setColor = Hook<PointerCall>(module, 0x4CB5F0, "48895c24084889742410574883ec2049", "SetColor", (self, id, value) =>
             {
                 setColor.Trampoline(self, id, value);
                 Add(new Raw { Self = self, Kind = CallKind.Color, Id = id, Value = Marshal.PtrToStructure<Vector4>(value) });
             }, report);
-            setVector = Hook<PointerCall>(module, 0x144F930, "48895c2408574883ec308bfa488bd941", "SetVector", (self, id, value) =>
+            setVector = Hook<PointerCall>(module, 0x4CB150, "48895c24084889742410574883ec3049", "SetVector", (self, id, value) =>
             {
                 setVector.Trampoline(self, id, value);
                 Add(new Raw { Self = self, Kind = CallKind.Vector, Id = id, Value = Marshal.PtrToStructure<Vector4>(value) });
             }, report);
-            setTexture = Hook<PointerCall>(module, 0x144F9D0, "48895c24084889742410574883ec208b", "SetTexture", (self, id, value) =>
+            setTexture = Hook<PointerCall>(module, 0x4CB460, "48895c240848896c2410488974241857", "SetTexture", (self, id, value) =>
             {
                 setTexture.Trampoline(self, id, value);
                 Add(new Raw { Self = self, Kind = CallKind.Texture, Id = id, Ref = value });
@@ -469,46 +473,46 @@ namespace CameraTools
             // A texture's offset and scale, which some effects scroll from code each frame.
             // Found with REA behind Material's INTERNAL_CALL_SetTextureOffsetImpl and SetTextureScaleImpl; the value comes
             // by pointer.
-            setTextureOffset = Hook<PointerCall>(module, 0x1450860, "48895c24104889742418574883ec3049", "SetTextureOffset", (self, id, value) =>
+            setTextureOffset = Hook<PointerCall>(module, 0x4CBA80, "48895c24104889742418574883ec3049", "SetTextureOffset", (self, id, value) =>
             {
                 var read = ReadVector2(value);
                 setTextureOffset.Trampoline(self, id, value);
                 Add(new Raw { Self = self, Kind = CallKind.TextureOffset, Id = id, Value = read });
             }, report);
-            setTextureScale = Hook<PointerCall>(module, 0x1450910, "48895c24104889742418574883ec3049", "SetTextureScale", (self, id, value) =>
+            setTextureScale = Hook<PointerCall>(module, 0x4CBB30, "48895c24104889742418574883ec3049", "SetTextureScale", (self, id, value) =>
             {
                 var read = ReadVector2(value);
                 setTextureScale.Trampoline(self, id, value);
                 Add(new Raw { Self = self, Kind = CallKind.TextureScale, Id = id, Value = read });
             }, report);
-            setShader = Hook<ObjectCall>(module, 0x144F7E0, "48895c2408574883ec20488bd94885d2", "set_shader", (self, value) =>
+            setShader = Hook<ObjectCall>(module, 0x4CBCA0, "48895c24084889742410574883ec2048", "set_shader", (self, value) =>
             {
                 setShader.Trampoline(self, value);
                 Add(new Raw { Self = self, Kind = CallKind.Shader, Ref = value });
             }, report);
-            enableKeyword = Hook<ObjectCall>(module, 0x1451310, "40534883ec50488bd94889542460488d", "EnableKeyword", (self, value) =>
+            enableKeyword = Hook<ObjectCall>(module, 0x4CB580, "48895c2410574883ec50488954246048", "EnableKeyword", (self, value) =>
             {
                 enableKeyword.Trampoline(self, value);
                 if (Recording)
                     Add(new Raw { Self = self, Kind = CallKind.KeywordOn, Text = IL2CPP.Il2CppStringToManaged(value) });
             }, report);
-            disableKeyword = Hook<ObjectCall>(module, 0x1451380, "40534883ec50488bd94889542460488d", "DisableKeyword", (self, value) =>
+            disableKeyword = Hook<ObjectCall>(module, 0x4CB510, "48895c2410574883ec50488954246048", "DisableKeyword", (self, value) =>
             {
                 disableKeyword.Trampoline(self, value);
                 if (Recording)
                     Add(new Raw { Self = self, Kind = CallKind.KeywordOff, Text = IL2CPP.Il2CppStringToManaged(value) });
             }, report);
-            enableKeywordId = Hook<KeywordIdCall>(module, 0x1451470, "48895c24084889742410574883ec2041", "EnableKeywordID", (self, id, didModify) =>
+            enableKeywordId = Hook<KeywordIdCall>(module, 0x4CB7F0, "48895c24084889742410574883ec2041", "EnableKeywordID", (self, id, didModify) =>
             {
                 enableKeywordId.Trampoline(self, id, didModify);
                 Add(new Raw { Self = self, Kind = CallKind.KeywordIdOn, Id = id });
             }, report);
-            disableKeywordId = Hook<KeywordIdCall>(module, 0x14514C0, "48895c24084889742410574883ec2041", "DisableKeywordID", (self, id, didModify) =>
+            disableKeywordId = Hook<KeywordIdCall>(module, 0x4CB700, "48895c24084889742410574883ec2041", "DisableKeywordID", (self, id, didModify) =>
             {
                 disableKeywordId.Trampoline(self, id, didModify);
                 Add(new Raw { Self = self, Kind = CallKind.KeywordIdOff, Id = id });
             }, report);
-            setCustom = Hook<CustomCall>(module, 0x145F500, "48895c24084889742410574883ec300f", "Renderer.SetCustomPropertyFloat", (self, id, value, updateHash) =>
+            setCustom = Hook<CustomCall>(module, 0x4DA130, "48895c24084889742410574883ec300f", "Renderer.SetCustomPropertyFloat", (self, id, value, updateHash) =>
             {
                 setCustom.Trampoline(self, id, value, updateHash);
                 lock (gate)
@@ -522,52 +526,56 @@ namespace CameraTools
             // The engine bindings behind Renderer's other custom property setters, found with REA from the managed methods'
             // jumps. Vectors and colors come by pointer, textures as the object.
             const string Prologue = "48895c240848896c2410488974241857";
-            setCustomVector = Hook<CustomPointerCall>(module, 0x145F6A0, Prologue, "Renderer.SetCustomPropertyVector", (self, id, value, updateHash) =>
+            setCustomVector = Hook<CustomPointerCall>(module, 0x4DA1E0, Prologue, "Renderer.SetCustomPropertyVector", (self, id, value, updateHash) =>
             {
                 var read = ReadVector(value);
                 setCustomVector.Trampoline(self, id, value, updateHash);
                 RememberCustom(self, CallKind.CustomVector, -1, id, read, IntPtr.Zero);
             }, report);
-            setCustomColor = Hook<CustomPointerCall>(module, 0x145F7E0, Prologue, "Renderer.SetCustomPropertyColor", (self, id, value, updateHash) =>
+            setCustomColor = Hook<CustomPointerCall>(module, 0x4DA280, Prologue, "Renderer.SetCustomPropertyColor", (self, id, value, updateHash) =>
             {
                 var read = ReadVector(value);
                 setCustomColor.Trampoline(self, id, value, updateHash);
                 RememberCustom(self, CallKind.CustomColor, -1, id, read, IntPtr.Zero);
             }, report);
-            setCustomTexture = Hook<CustomPointerCall>(module, 0x145F8D0, Prologue, "Renderer.SetCustomPropertyTexture", (self, id, value, updateHash) =>
+            setCustomTexture = Hook<CustomPointerCall>(module, 0x4DA690, "48895c240848896c2410488974241848", "Renderer.SetCustomPropertyTexture", (self, id, value, updateHash) =>
             {
                 setCustomTexture.Trampoline(self, id, value, updateHash);
                 RememberCustom(self, CallKind.CustomTexture, -1, id, default, value);
             }, report);
-            setMaterialFloat = Hook<MaterialFloatCall>(module, 0x145F270, "48895c24084889742410574883ec400f", "Renderer.SetPerMaterialCustomPropertyFloat",
+            setMaterialFloat = Hook<MaterialFloatCall>(module, 0x4E0090, "48895c24084889742410574883ec400f", "Renderer.SetPerMaterialCustomPropertyFloat",
                 (self, material, id, value, updateHash) =>
                 {
                     setMaterialFloat.Trampoline(self, material, id, value, updateHash);
                     RememberCustom(self, CallKind.CustomFloat, material, id, new Vector4(value, 0, 0, 0), IntPtr.Zero);
                 }, report);
-            setMaterialVector = Hook<MaterialPointerCall>(module, 0x145F2E0, Prologue, "Renderer.SetPerMaterialCustomPropertyVector", (self, material, id, value, updateHash) =>
+            setMaterialVector = Hook<MaterialPointerCall>(module, 0xFC3700, Prologue, "Renderer.SetPerMaterialCustomPropertyVector", (self, material, id, value, updateHash) =>
             {
                 var read = ReadVector(value);
                 setMaterialVector.Trampoline(self, material, id, value, updateHash);
                 RememberCustom(self, CallKind.CustomVector, material, id, read, IntPtr.Zero);
             }, report);
-            setMaterialColor = Hook<MaterialPointerCall>(module, 0x145F350, Prologue, "Renderer.SetPerMaterialCustomPropertyColor", (self, material, id, value, updateHash) =>
+            setMaterialColor = Hook<MaterialPointerCall>(module, 0x4DBB80, Prologue, "Renderer.SetPerMaterialCustomPropertyColor", (self, material, id, value, updateHash) =>
             {
                 var read = ReadVector(value);
                 setMaterialColor.Trampoline(self, material, id, value, updateHash);
                 RememberCustom(self, CallKind.CustomColor, material, id, read, IntPtr.Zero);
             }, report);
-            setMaterialTexture = Hook<MaterialPointerCall>(module, 0x145F3C0, Prologue, "Renderer.SetPerMaterialCustomPropertyTexture", (self, material, id, value, updateHash) =>
+            setMaterialTexture = Hook<MaterialPointerCall>(module, 0xFC3770, "48895c240848896c2410488974241848", "Renderer.SetPerMaterialCustomPropertyTexture", (self, material, id, value, updateHash) =>
             {
                 setMaterialTexture.Trampoline(self, material, id, value, updateHash);
                 RememberCustom(self, CallKind.CustomTexture, material, id, default, value);
             }, report);
-            // Both SetCustomMeshDataWithSize overloads reach this binding, found with REA.
-            setLineMesh = Hook<LineMeshCall>(module, 0x1460B60, "488bc4535556574881ec88000000488b", "LineRenderer.SetCustomMeshDataWithSize",
-                (self, triangles, triangleCount, positions, positionCount, normals, normalCount, uv0, uv0Count, colors, colorCount, uv1, uv1Count) =>
+            // Every SetCustomMeshDataWithSize overload reaches this binding, found with REA. Since 7.3 it also takes the
+            // tangents; the shorter overloads pass null and 0.
+            setLineMesh = Hook<LineMeshCall>(module, 0x4C8830, "488bc4535556574881eca8000000488b", "LineRenderer.SetCustomMeshDataWithSize",
+                (self, triangles, triangleCount, positions, positionCount, normals, normalCount, uv0, uv0Count, colors, colorCount, uv1, uv1Count,
+                    tangents, tangentCount) =>
                 {
-                    var mesh = LineMesh.Read(triangles, triangleCount, positions, positionCount, normals, normalCount, uv0, uv0Count, colors, colorCount, uv1, uv1Count);
-                    setLineMesh.Trampoline(self, triangles, triangleCount, positions, positionCount, normals, normalCount, uv0, uv0Count, colors, colorCount, uv1, uv1Count);
+                    var mesh = LineMesh.Read(triangles, triangleCount, positions, positionCount, normals, normalCount, uv0, uv0Count, colors, colorCount, uv1, uv1Count,
+                        tangents, tangentCount);
+                    setLineMesh.Trampoline(self, triangles, triangleCount, positions, positionCount, normals, normalCount, uv0, uv0Count, colors, colorCount, uv1, uv1Count,
+                        tangents, tangentCount);
                     lock (gate)
                         LineMeshes[self] = mesh;
                     Add(new Raw { Self = self, Kind = CallKind.LineMesh, Line = mesh });

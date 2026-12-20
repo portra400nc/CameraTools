@@ -59,8 +59,8 @@ namespace CameraTools
                 : WeatherKind.Sunny;
         }
 
-        // The preset's weather, or Cloudy where the climate is cloudy and the preset a clear sky: in Inazuma the game draws
-        // its cloudy climate, and the World tab's Cloudy, with "BigWorld/Weather_ClearSky" (2026-11-26).
+        // The preset's weather, or Cloudy where the World tab asks for a cloudy climate and the preset is a clear sky: the
+        // game draws the World tab's Cloudy with "BigWorld/Weather_ClearSky" (2026-11-26, Inazuma).
         public static WeatherKind Of(string preset, bool cloudy)
         {
             var kind = OfPreset(preset);

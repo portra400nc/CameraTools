@@ -1,7 +1,7 @@
 using MelonLoader;
 using UnityEngine;
 using UnityEngine.Rendering.PostProcessing;
-using SettingKey = OJBCBBBGDMN;
+using SettingKey = GNIMKLEAKOA;
 
 namespace CameraTools
 {
@@ -828,58 +828,58 @@ namespace CameraTools
         {
             try
             {
-                var saved = DMLIPKCKBNL.FIPDGIJGAPI(key);
-                return saved != null ? saved.index : DMLIPKCKBNL.CAKGFPFOJMM(key);
+                var saved = ELIEJGNGHPL.AHAKIFINMPD(key);
+                return saved != null ? saved.index : ELIEJGNGHPL.KNHGMEGOKPE(key);
             }
             catch (Exception e)
             {
-                CameraTools.LogOnce($"Graphics: reading setting {(int)key} (DMLIPKCKBNL.FIPDGIJGAPI, CAKGFPFOJMM) failed: {e.Message}");
+                CameraTools.LogOnce($"Graphics: reading setting {(int)key} (ELIEJGNGHPL.AHAKIFINMPD, KNHGMEGOKPE) failed: {e.Message}");
                 return null;
             }
         }
 
         public static string Describe(SettingKey key) => Call($"describing setting {(int)key}", () =>
         {
-            var saved = DMLIPKCKBNL.FIPDGIJGAPI(key);
-            return $"saved {(saved != null ? saved.index.ToString() : "none")}, default {DMLIPKCKBNL.CAKGFPFOJMM(key)}";
+            var saved = ELIEJGNGHPL.AHAKIFINMPD(key);
+            return $"saved {(saved != null ? saved.index.ToString() : "none")}, default {ELIEJGNGHPL.KNHGMEGOKPE(key)}";
         }, "unreadable");
 
         // The settings menu's dropdown handler: the index in the current store, the 1-based grade in the older store, then
         // apply.
         public static bool Set(SettingKey key, int index) => Call($"setting {(int)key} to {index}", () =>
         {
-            DMLIPKCKBNL.EFFAMAECGHF(key, index, true, true);
-            MAEPPPPNGJD.JFLFPNEAJFM(key, index + 1, true, false);
-            MAEPPPPNGJD.OJNOEONDIGH(key);
-            CameraTools.LogOnce("Graphics: settings are set with DMLIPKCKBNL.EFFAMAECGHF(key, index, true, true), "
-                + "MAEPPPPNGJD.JFLFPNEAJFM(key, index + 1, true, false) and MAEPPPPNGJD.OJNOEONDIGH(key).");
+            ELIEJGNGHPL.PNPLKAJHLIB(key, index, true, true);
+            FKMMDMDCIDB.APMJDHJGDNG(key, index + 1, true, false);
+            FKMMDMDCIDB.KOKCKJDNFBP(key);
+            CameraTools.LogOnce("Graphics: settings are set with ELIEJGNGHPL.PNPLKAJHLIB(key, index, true, true), "
+                + "FKMMDMDCIDB.APMJDHJGDNG(key, index + 1, true, false) and FKMMDMDCIDB.KOKCKJDNFBP(key).");
             return true;
         }, false);
 
-        public static bool Reapply(SettingKey key) => Call($"re-applying setting {(int)key} (MAEPPPPNGJD.OJNOEONDIGH)", () =>
+        public static bool Reapply(SettingKey key) => Call($"re-applying setting {(int)key} (FKMMDMDCIDB.KOKCKJDNFBP)", () =>
         {
-            MAEPPPPNGJD.OJNOEONDIGH(key);
+            FKMMDMDCIDB.KOKCKJDNFBP(key);
             return true;
         }, false);
 
         public static bool Save() => Call("saving the settings", () =>
         {
-            DMLIPKCKBNL.DLLCGDACHOP(true);
-            MAEPPPPNGJD.DLLCGDACHOP();
-            CameraTools.LogOnce("Graphics: settings are saved with DMLIPKCKBNL.DLLCGDACHOP(true) and MAEPPPPNGJD.DLLCGDACHOP().");
+            ELIEJGNGHPL.BHNEJMBCFKD(true);
+            FKMMDMDCIDB.BHNEJMBCFKD();
+            CameraTools.LogOnce("Graphics: settings are saved with ELIEJGNGHPL.BHNEJMBCFKD(true) and FKMMDMDCIDB.BHNEJMBCFKD().");
             return true;
         }, false);
 
-        // MFMHKNLODKB returns a setting's last option index, or -1 for a setting the game has no options for. The options are
-        // stored in the order they were added to the game; AFOGBJCGKNM maps an option index to its position in the menu, and
+        // LGHLCCFPNBO returns a setting's last option index, or -1 for a setting the game has no options for. The options are
+        // stored in the order they were added to the game; DDKCADKHCNG maps an option index to its position in the menu, and
         // returns the index itself for a setting whose menu shows the stored order.
         public static Dictionary<SettingKey, OptionList> OptionLists(IEnumerable<SettingKey> keys) => Call(
-            "reading the options (DMLIPKCKBNL.MFMHKNLODKB, CNIOMGKAIJM.KMFKHGLKGHC.AFOGBJCGKNM)", () =>
+            "reading the options (ELIEJGNGHPL.LGHLCCFPNBO, ODLENDHPHLL.OIOLMDLANFO.DDKCADKHCNG)", () =>
         {
             var lists = new Dictionary<SettingKey, OptionList>();
             foreach (var key in keys)
             {
-                int count = DMLIPKCKBNL.MFMHKNLODKB(key) + 1;
+                int count = ELIEJGNGHPL.LGHLCCFPNBO(key) + 1;
                 if (count > 0)
                     lists[key] = new OptionList(Menu(key, count));
             }
@@ -892,7 +892,7 @@ namespace CameraTools
             Array.Fill(menu, -1);
             for (int index = 0; index < count; index++)
             {
-                int position = CNIOMGKAIJM.KMFKHGLKGHC.AFOGBJCGKNM(index, key);
+                int position = ODLENDHPHLL.OIOLMDLANFO.DDKCADKHCNG(index, key);
                 if (position < 0 || position >= count || menu[position] >= 0)
                 {
                     CameraTools.LogOnce($"Graphics: setting {(int)key}'s menu positions are not one per option (index {index} -> {position}); using the stored order.");

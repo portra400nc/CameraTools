@@ -8,7 +8,13 @@ namespace CameraTools
     // in case the button moves.
     internal static class StartupGate
     {
-        private const string StartButton = "/Canvas/Pages/LoginMainPage/GrpLogin/Center/BtnStart";
+        // The official server first shows SwitchServer/BtnPressStart, which starts its verification, and BtnStart after it.
+        // Solace verifies at once and shows only BtnStart.
+        private static readonly string[] StartButtons =
+        [
+            "/Canvas/Pages/LoginMainPage/GrpLogin/Center/SwitchServer/BtnPressStart",
+            "/Canvas/Pages/LoginMainPage/GrpLogin/Center/BtnStart",
+        ];
         private const float LookInterval = 1f;
         private const float Fallback = 120f;
 
@@ -35,6 +41,12 @@ namespace CameraTools
         }
 
         // GameObject.Find also returns the button while the panel holding it is still hidden.
-        private static bool StartButtonShown() => GameObject.Find(StartButton) is { } button && button.activeInHierarchy;
+        private static bool StartButtonShown()
+        {
+            foreach (string path in StartButtons)
+                if (GameObject.Find(path) is { } button && button.activeInHierarchy)
+                    return true;
+            return false;
+        }
     }
 }

@@ -1849,10 +1849,13 @@ namespace enhancements
 
         // The game's water pixel shaders, as FrameCensus captures of 2026-11-15 and 16 found them drawing rivers, lakes and
         // the sea after the deferred lighting: each reads the scene's depth and a reflection cubemap. Their vertex shaders
-        // drew nothing else in any capture, so a variant of the pixel shaders not seen yet is known by them.
-        static constexpr uint64_t kWaterShaders[] = { 0xd0cbb44c71ad2188ull, 0x9a78a24d5649b66aull, 0xbf3f16de3240e952ull, 0xa90d4039bf47bcdeull,
-            0x7d0d356e359a7d33ull };
-        static constexpr uint64_t kWaterVertexShaders[] = { 0xf33198578260cbc6ull, 0x4f8bfd2796105d86ull, 0x65aaa919ea82fe42ull };
+        // drew nothing else in any capture, so a variant of the pixel shaders not seen yet is known by them. Game 7.3 built
+        // the lakes' two shader families again (a capture of 2026-12-18 by the Wangshu Inn's lake): they read the same
+        // inputs in the same slots, but their code is new, so the game drew its own water while its under-layer, still
+        // left out, was missing: opaque water with a dark band along the shore.
+        static constexpr uint64_t kWaterShaders[] = { 0xbf3f16de3240e952ull, 0x1674a86d28c6d141ull, 0xe3e54388129b5c61ull, 0x376bd2a687e0906eull,
+            0x2ba45d2037be950aull };
+        static constexpr uint64_t kWaterVertexShaders[] = { 0x4f8bfd2796105d86ull, 0x57778d4c2ae31cafull, 0x96b51c8474d2953eull };
         // The game's sky dome. The sky objects, its sun, moon and stars, are the draws after it until the game binds other
         // targets; the see-through things it draws later, such as the giant tree over Snezhnaya, are drawn over the sky at
         // depth 0 too and stay. The game draws it with either pixel shader, the second in the free camera on 2026-11-21.

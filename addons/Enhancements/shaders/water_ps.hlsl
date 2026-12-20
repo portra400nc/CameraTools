@@ -94,30 +94,56 @@ float poisson_of(float m, float u, float w)
     return k;
 }
 
-// The sparkles of one cell of side cell at level, mean of them on average, that cover the pixel: the cell o from cell c,
-// where the pixel lies at inside, in cells. Each is a point at its own place in the cell, seen over the pixel's footprint, an ellipse of the pixel's area with semi-axes across and along
-// the view (axis), and each with its own brightness, as facets curve more or less: by kGlintOctaves' law over octaves
-// octaves from 1, divided by its mean so the sparkles average 1. A cell draws again kGlintTwinkle times a second at its
-// own moments.
-float glint_cell(float2 inside, int2 c, int2 o, float cell, uint level, float mean, float octaves, float2 axis, float2 radii, uint salt)
+// The sparkles of one cell of sides cell along x and z at level, mean of them on average, that lie in the pixel: the cell o from cell c,
+// where the pixel lies at inside, in cells. Each is a point at its own place in the cell, and lights the one pixel whose
+// patch of the surface holds it: to_pixel takes meters on the surface to the pixel's steps, and the patch is the half
+// step around the pixel either way. An ellipse of the pixel's area around it lit a sparkle in two pixels where the
+// ellipses overlap and in none where they leave a gap, so as a lens sample moved the pixels over the waves, a sparkle
+// came and went. Each has its own brightness, as facets curve more or less: by kGlintOctaves' law over octaves octaves
+// from 1, divided by its mean so the sparkles average 1. A cell draws again kGlintTwinkle times a second at its own moments.
+float glint_cell(float2 inside, int2 c, int2 o, float2 cell, uint level, float mean, float octaves, float2x2 to_pixel, uint salt)
 {
     float faint = exp2(-octaves), average = octaves > 1e-3 ? octaves * 0.6931472 / (1 - faint) : 1;
     c += o;
     uint h = glint_hash(c, level, salt);
     uint slot = uint(floor(water_time * kGlintTwinkle + unit_of(h)));
-    uint seed = glint_hash(c, level ^ (slot << 5), salt ^ 0x68E31DA4u);
+    uint seed = glint_hash(c, level ^ (slot << 8), salt ^ 0x68E31DA4u);
     float count = min(poisson_of(mean, unit_of(seed), unit_of(glint_hash(c, level, seed))), float(kGlintMost)), lit = 0;
     [loop] for (uint i = 0; i < uint(count); i++)
     {
-        uint r = glint_hash(c, level ^ (slot << 5) ^ ((i + 1) << 24), salt);
+        uint r = glint_hash(c, level ^ (slot << 8) ^ ((i + 1) << 24), salt);
         // Measured from the pixel within the cell: the cell's world corner less the pixel's world place cancelled two
         // large numbers, and no sparkle ever landed in a footprint, so the glint was its mean everywhere.
         float2 at = (float2(o) + float2(unit_of(r), unit_of(glint_hash(int2(r, i), 1u, salt))) - inside) * cell;
-        float2 e = float2(dot(at, float2(-axis.y, axis.x)), dot(at, axis)) / radii;
-        if (dot(e, e) <= 1)
+        float2 e = mul(to_pixel, at);
+        if (all(abs(e) <= 0.5))
             lit += 1 / ((1 - unit_of(glint_hash(int2(r, i), 2u, salt)) * (1 - faint)) * average);
     }
     return lit;
+}
+
+// The mean glint of a light of irradiance light off waves of normal n and slope variance hidden (see glint), and the
+// density of its sparkles on a square meter, D (n.h)^4 curved.
+float glint_lobe(float3 n, float3 v, float3 l, float3 light, float hidden, float curved, out float3 mean_glint)
+{
+    float nv = max(dot(n, v), 0.05);
+    float3 h = normalize(l + v);
+    float a2 = 1e-4 + hidden, nh = max(dot(n, h), 1e-3), nh2 = nh * nh;
+    float d = exp(-(1 - nh2) / (nh2 * a2)) / (kSkyPi * a2 * nh2 * nh2);
+    mean_glint = light * d * water_fresnel_of(dot(v, h)) / (4 * nv);
+    return d * nh2 * nh2 * curved;
+}
+
+// The share of the glint's octaves drawn as points where the sparkles have density on a square meter, and how many of
+// them a square meter holds. The brightest octaves are drawn as points, as many as an eighth of kGlintMost in a square
+// as wide as the footprint is long (budget); the fainter ones, too many to draw, are their mean. Averaging every sparkle
+// where a pixel held more than eight drew a smooth white sheen over near water, where real glitter keeps its brightest
+// points. The budget follows the footprint, not the cell, so the share of points does not jump where the cells change level.
+float2 glint_drawn(float density, float budget, out float octaves)
+{
+    float brightest = max(density, 1e-20) / (exp2(kGlintOctaves) - 1);
+    octaves = min(log2(0.125 * float(kGlintMost) / (brightest * budget * budget) + 1), kGlintOctaves);
+    return float2(octaves / kGlintOctaves, brightest * (exp2(octaves) - 1));
 }
 
 // A light's glint off the waves: Beckmann's Gaussian slopes of the variance hidden, the ripples too small to draw, and
@@ -128,46 +154,62 @@ float glint_cell(float2 inside, int2 c, int2 o, float cell, uint level, float me
 // ripple's slope is the one that mirrors the light's disc into the eye: by Longuet-Higgins their number on a square
 // meter is the density of that slope, D (n.h)^4, times the ripples' curvature, curved its variance. A made-up
 // facet of a centimeter and a half left some 26 sparkles a square meter where real water shows tens of thousands. They
-// are scattered as points over cells in a Poisson count, and the pixel shows those whose place its footprint covers, at
-// the mean's radiance over the sparkles a pixel holds on average, so their mean is the glint's. The footprint is an ellipse of the pixel's area, pixel_m across the view and
-// stretch times that along it (axis, the view's level direction), so a sparkle lights a single pixel as a point does.
-// The cells are the smallest of kGlintCell times a power of two no narrower than the footprint is long, and the pixel
-// looks in the four of them its footprint can reach.
-float3 glint(float3 n, float3 v, float3 l, float3 light, float hidden, float curved, float2 xz, float pixel_m, float stretch,
-    float2 axis, uint salt)
+// are scattered as points over cells in a Poisson count on the surface the pixel sees (xz), and the pixel shows those in
+// its own patch of it, the half steps dx and dy around it, at the mean's radiance over the sparkles a pixel holds on
+// average, so their mean is the glint's: a sparkle lights a single pixel as a point does. The cells' sides are the
+// smallest of kGlintCell times a power of two no narrower than the patch along x and along z, each its own, and the
+// pixel looks in the four of them it can reach.
+float3 glint(float3 n, float3 v, float3 l, float3 light, float hidden, float curved, float2 xz, float2 dx, float2 dy,
+    float pixel_m, float stretch, uint salt)
 {
-    float nl = dot(n, l), nv = max(dot(n, v), 0.05);
-    if (nl <= 0)
-        return 0;
-    float3 h = normalize(l + v);
-    float a2 = 1e-4 + hidden, nh = max(dot(n, h), 1e-3), nh2 = nh * nh;
-    float d = exp(-(1 - nh2) / (nh2 * a2)) / (kSkyPi * a2 * nh2 * nh2);
-    float f = water_fresnel_of(dot(v, h));
-    float3 mean_glint = light * d * f / (4 * nv);
-    float density = d * nh * nh * nh * nh * curved;
-    float area = pixel_m * pixel_m * stretch;
-    float2 radii = float2(1, stretch) * (pixel_m * 0.5641896);
-    uint level = uint(max(ceil(log2(2 * radii.y / kGlintCell)), 0));
-    float cell = kGlintCell * exp2(float(level));
-    // Below one sparkle in a hundred thousand pixels the glint is too faint to matter; with the sparkles off, every glint
-    // is its mean.
-    [branch] if (density * area < 1e-5 || water_sparkles == 0)
+    // The sparkles are drawn wherever the light is up, whatever the pixel's own slope: a pixel on the back of a wave,
+    // turned from a low sun, or one too far from the light's lobe to sparkle, dropped the sparkles of its cells, which
+    // follow their own slopes, and they came and went as the lens samples moved the pixels over the waves.
+    [branch] if (water_sparkles == 0 || l.y <= 0)
+    {
+        float3 mean_glint = 0;
+        if (dot(n, l) > 0)
+            glint_lobe(n, v, l, light, hidden, curved, mean_glint);
         return mean_glint;
-    // The brightest octaves are drawn as points, as many as an eighth of kGlintMost in a square as wide as the footprint
-    // is long; the fainter ones, too many to draw, are their mean. Averaging every sparkle where a pixel held more than
-    // eight drew a smooth white sheen over near water, where real glitter keeps its brightest points. The budget follows
-    // the footprint, not the cell, so the share of points does not jump where the cells change level.
-    float brightest = density / (exp2(kGlintOctaves) - 1);
+    }
+    float2 radii = float2(1, stretch) * (pixel_m * 0.5641896);
+    // The cells are no narrower than the pixel's patch spans along x and along z, so the four the pixel looks in hold it,
+    // and no wider either way than they need: square, as wide as the patch is long, the low view's long patches made the
+    // cells many pixels across, and the glitter between the sparkles, blended between their middles, smeared sideways.
+    float2 span = abs(dx) + abs(dy);
+    uint2 levels = uint2(max(ceil(log2(span / kGlintCell)), 0));
+    float2 cell = kGlintCell * exp2(float2(levels));
+    uint level = levels.x | (levels.y << 4);
     float budget = max(2 * radii.y, kGlintCell);
-    float octaves = min(log2(0.125 * float(kGlintMost) / (brightest * budget * budget) + 1), kGlintOctaves);
-    float drawn = brightest * (exp2(octaves) - 1), share = octaves / kGlintOctaves, mean = drawn * cell * cell;
     float2 cells = xz / cell, inside = frac(cells);
     int2 c = int2(floor(cells)), o = int2(inside > 0.5) * 2 - 1;
-    float lit = glint_cell(inside, c, int2(0, 0), cell, level, mean, octaves, axis, radii, salt)
-        + glint_cell(inside, c, int2(o.x, 0), cell, level, mean, octaves, axis, radii, salt)
-        + glint_cell(inside, c, int2(0, o.y), cell, level, mean, octaves, axis, radii, salt)
-        + glint_cell(inside, c, o, cell, level, mean, octaves, axis, radii, salt);
-    return mean_glint * (share * lit / max(drawn * area, 1e-12) + 1 - share);
+    float patch = dx.x * dy.y - dy.x * dx.y;
+    float2x2 to_pixel = float2x2(dy.y, -dy.x, -dx.y, dx.x) / (abs(patch) > 1e-12 ? patch : 1e-12);
+    // Each cell's sparkles, how many and how bright, follow the waves at the cell's own middle. Taken from the slope at
+    // the middle of the pixel that saw them, a sparkle came and went as the pixel's middle moved over the ripples, as the
+    // sun's narrow lobe made a small change of slope a large one of light: the lens samples of a screenshot each saw the
+    // sun's path through other pixels and glittered differently, and averaged it into a blotchy smear where each sparkle
+    // should spread into its own disc. The share of the glint too faint to draw as points is the cells' too, each cell's
+    // mean taken at its middle and blended between the four middles around the pixel: taken at the pixel's own middle,
+    // the sun's narrow lobe over the ripples a pixel wide broke it into specks of a pixel, which every lens sample drew
+    // anew as it moved the pixels over the waves, so the glitter between the sparkles changed with each.
+    float3 points = 0, unresolved = 0;
+    float2 toward = abs(inside - 0.5);
+    [unroll] for (uint k = 0; k < 4; k++)
+    {
+        int2 at = k == 0 ? int2(0, 0) : k == 1 ? int2(o.x, 0) : k == 2 ? int2(0, o.y) : o;
+        float2 weights = at != 0 ? toward : 1 - toward;
+        float cell_hidden, cell_curved;
+        float2 slope = surface_slope((float2(c + at) + 0.5) * cell, dx, dy, cell_hidden, cell_curved);
+        float3 cell_n = normalize(float3(-slope.x, 1, -slope.y)), cell_mean = 0;
+        float cell_density = dot(cell_n, l) > 0 ? glint_lobe(cell_n, v, l, light, cell_hidden, cell_curved, cell_mean) : 0;
+        float cell_octaves;
+        float2 drawn = glint_drawn(cell_density, budget, cell_octaves);
+        float lit = glint_cell(inside, c, at, cell, level, drawn.y * cell.x * cell.y, cell_octaves, to_pixel, salt);
+        points += cell_mean * (drawn.x * lit / max(drawn.y * abs(patch), 1e-12));
+        unresolved += cell_mean * ((1 - drawn.x) * weights.x * weights.y);
+    }
+    return unresolved + points;
 }
 
 // How far behind the frame's surface view space point q lies, in meters, and that surface's pixel: below 0 in front of
@@ -236,6 +278,14 @@ float4 reflected_scene(float3 p, float3 r, float level)
         if (behind <= 0)
         {
             hidden = false;
+            was_behind = false;
+            continue;
+        }
+        // A character is a thin thing in front of the water, never a deck: a ray far behind one passes behind it. Taken
+        // as meeting its unseen side, the water behind a character standing near the camera mirrored its clothes in
+        // dark streaks, which moved with every lens sample as the near character shifted against the far water.
+        if (behind > kSolid && character_at(pixel))
+        {
             was_behind = false;
             continue;
         }
@@ -589,7 +639,6 @@ float4 main(float4 position : SV_Position) : SV_Target0
     // One surface for the reflections, the glints, the bed through it and, in caustics.hlsli, the caustics.
     float hidden, curved;
     float stretch = 1 / max(abs(v_world.y), 0.15);
-    float2 level_view = v_world.xz / max(length(v_world.xz), 1e-6);
     float2 seen_xz = surface_seen(world, water_world_of(float3(0, 0, 0)), world_dx, world_dy);
     float2 slope = surface_slope(seen_xz, world_dx, world_dy, hidden, curved);
     float3 n_world = normalize(float3(-slope.x, 1, -slope.y));
@@ -891,8 +940,8 @@ float4 main(float4 position : SV_Position) : SV_Target0
 
     float3 sun = sky_light_at(sky_viewer_radius(), sky_toward_sun.y) * sky_scale * water_sun_gain;
     float3 moon = sky_light_at(sky_viewer_radius(), sky_toward_moon.y) * sky_moon_illuminance * sky_scale;
-    float3 glints = lit_surface * (glint(n_world, v_world, sky_toward_sun, sun, hidden, curved, world.xz, pixel_m, stretch, level_view, 0x2C1B3C6Du)
-        + glint(n_world, v_world, sky_toward_moon, moon, hidden, curved, world.xz, pixel_m, stretch, level_view, 0x297A2D39u));
+    float3 glints = lit_surface * (glint(n_world, v_world, sky_toward_sun, sun, hidden, curved, world.xz, world_dx, world_dy, pixel_m, stretch, 0x2C1B3C6Du)
+        + glint(n_world, v_world, sky_toward_moon, moon, hidden, curved, world.xz, world_dx, world_dy, pixel_m, stretch, 0x297A2D39u));
     // The blend adds the change the water makes to the opaque scene, so what the game drew over that scene first, such as
     // ice it sorts before the water in some frames and after it in others, stays as it was.
     // The bed's light leaves the water into the wider cone above it, its radiance 1 / n^2 of what it was under the
