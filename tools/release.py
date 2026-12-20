@@ -25,6 +25,10 @@ BUILT = [
     REPO / "addons/ReShadeBridge/bin/CameraToolsReShadeBridge.addon64",
     REPO / "addons/Enhancements/bin/CameraToolsEnhancements.addon64",
     REPO / "addons/Enhancements/bin/CameraToolsEnhancementsImpl.dll",
+    # tools/ffmpeg/build.py --out-dir tools/ffmpeg/bin: GPL, so its license and sources go with it.
+    REPO / "tools/ffmpeg/bin/ffmpeg.exe",
+    REPO / "tools/ffmpeg/bin/ffmpeg-COPYING.GPLv2.txt",
+    REPO / "tools/ffmpeg/bin/ffmpeg-SOURCES.txt",
 ]
 
 
